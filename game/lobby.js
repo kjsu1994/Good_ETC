@@ -1,10 +1,14 @@
 (() => {
   const {
+    DEFAULT_CLOUD_HUB_HOST,
     GAME_CATALOG,
     escapeHtml,
     detectEnvironment,
     normalizeWsOrigin,
     buildGameLaunchUrl,
+    buildGameShareUrl,
+    copyText,
+    wakeCloudOrigin,
   } = window.GoodEtcGame;
   const storage = window.goodEtcStorage || localStorage;
   const fx = window.GoodEtcFx;
@@ -31,27 +35,55 @@
     storage.getItem("lan_socket_name_v1") ||
     storage.getItem("lan_arena_name") ||
     "플레이어";
-  const savedServer = env.isGithubPages
-    ? storage.getItem("arcade_online_server_v1") || env.defaultOriginWs || ""
-    : env.defaultOriginWs || storage.getItem("arcade_online_server_v1") || "";
+
+  function sanitizeSavedServer(raw) {
+    const val = String(raw || "").trim();
+    if (!val || /game\.example\.com/i.test(val)) return "";
+    return val;
+  }
+
+  function resolveInitialServer() {
+    if (!env.isGithubPages && env.defaultOriginWs) {
+      return env.defaultOriginWs;
+    }
+    const storedOnline = sanitizeSavedServer(
+      storage.getItem("arcade_online_server_v1"),
+    );
+    if (storedOnline) return storedOnline;
+    const cloudHost = sanitizeSavedServer(
+      storage.getItem("goodetc_cloud_hub_host_v1"),
+    );
+    if (cloudHost) {
+      return /^(?:https?|wss?):\/\//i.test(cloudHost)
+        ? normalizeWsOrigin(cloudHost)
+        : `wss://${cloudHost}`;
+    }
+    return (
+      env.defaultOriginWs ||
+      `wss://${DEFAULT_CLOUD_HUB_HOST || "good-etc-hub.onrender.com"}`
+    );
+  }
+
+  const savedServer = resolveInitialServer();
 
   let activeFilter = "all";
+  let activeModalTab = "create"; // create | join
   let hubSocket = null;
   let hubRooms = [];
   let selectedMultiGame = "arena";
 
   function envDescription() {
     if (env.isGithubPages) {
-      return "GitHub Pages 온라인 웹 · 솔로 8종 즉시 실행 · 클라우드 멀티 기본 연결 준비 완료";
+      return "GitHub Pages 온라인 · 솔로 8종 즉시 실행 · 클라우드 멀티 자동 준비";
     }
     if (env.isLanIp) {
-      return `LAN 서버(${env.hostname}) 자동 연결 준비 완료 · 같은 네트워크 멀티 즉시 참가`;
+      return `로컬 LAN 서버(${env.hostname}) 자동 연결 · 같은 네트워크 멀티 즉시 참가`;
     }
     if (env.isExe) {
-      return "단일 EXE 런처 모드 · 로컬 서버 내장 · 솔로/멀티 모두 즉시 실행";
+      return "단일 EXE 런처 · 로컬 서버 내장 · 솔로/멀티 즉시 실행";
     }
     if (env.isFile) {
-      return "로컬 파일 직접 실행 · 솔로 8종 즉시 실행 · 멀티는 서버 주소 입력";
+      return "로컬 파일 실행 · 솔로 8종 즉시 실행 · 클라우드/로컬 멀티 지원";
     }
     return "로컬 웹 서버 연결됨 · 솔로/멀티 즉시 실행";
   }
@@ -68,16 +100,34 @@
     return clean;
   }
 
+  function normalizeServerInput(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return "";
+    if (/^(?:https?|wss?):\/\//i.test(text)) return normalizeWsOrigin(text);
+    const isIpOrLocal =
+      /^(?:localhost|127\.|192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[0-1])\.)/i.test(
+        text,
+      );
+    if (isIpOrLocal && !env.isHttps) {
+      return `ws://${text.includes(":") ? text : `${text}:7000`}`;
+    }
+    return `wss://${text}`;
+  }
+
+  function getActiveServerOrigin() {
+    const input = document.getElementById("lobbyMultiServer")?.value;
+    return normalizeServerInput(input || savedServer);
+  }
+
   function launchGame(gameId, mode, extra = {}) {
     fx?.audio.play("go", 0.75);
     persistNickname(document.getElementById("lobbyNickname")?.value);
-    const serverInput =
-      document.getElementById("lobbyMultiServer")?.value.trim() || savedServer;
-    if (mode === "multi" && serverInput) {
-      storage.setItem("arcade_online_server_v1", serverInput);
+    const serverOrigin = extra.server || getActiveServerOrigin();
+    if (mode === "multi" && serverOrigin && env.isGithubPages) {
+      storage.setItem("arcade_online_server_v1", serverOrigin);
     }
     const url = buildGameLaunchUrl(gameId, mode, {
-      server: mode === "multi" ? serverInput : "",
+      server: mode === "multi" ? serverOrigin : "",
       ...extra,
     });
     window.location.href = url;
@@ -112,11 +162,11 @@
           <p class="arcade-card-ctrl">${escapeHtml(isTouch ? g.mobileControls : g.controls)}</p>
           <div class="arcade-card-actions">
             <button type="button" class="arcade-btn is-primary" data-launch-solo="${g.id}">
-              ${g.id === "rpg" ? "모험 시작" : "바로 플레이"}
+              ${g.id === "rpg" ? "모험 시작" : "혼자하기"}
             </button>
             ${
               g.multiSupported
-                ? `<button type="button" class="arcade-btn is-ghost" data-open-multi="${g.id}">멀티 방</button>`
+                ? `<button type="button" class="arcade-btn is-ghost" data-open-multi="${g.id}">함께하기 (멀티)</button>`
                 : ""
             }
           </div>
@@ -143,98 +193,99 @@
       try {
         hubSocket.close();
       } catch {
-        // Ignore close errors.
+        // ignore
       }
       hubSocket = null;
     }
   }
 
+  function setMultiStatus(text, tone = "info") {
+    const bar = document.getElementById("lobbyStatusBar");
+    const label = document.getElementById("lobbyStatusText");
+    if (bar) bar.dataset.tone = tone;
+    if (label) label.textContent = text;
+  }
+
   function renderMultiRooms() {
     const list = document.getElementById("lobbyRoomList");
+    const countBadge = document.getElementById("lobbyRoomCount");
     if (!list) return;
     const gameRooms = hubRooms.filter((r) => r.feature !== "drop");
+    if (countBadge) countBadge.textContent = String(gameRooms.length);
+
     if (!gameRooms.length) {
       list.innerHTML =
-        '<div class="arcade-room-empty">열린 방이 없습니다. 아래에서 새 방을 만들어 바로 시작해 보세요.</div>';
+        '<div class="arcade-room-empty">현재 열린 멀티 방이 없습니다.<br/><strong>새 방 만들기</strong> 탭에서 방을 만들거나, 친구의 5자리 방 코드를 입력하세요.</div>';
       return;
     }
     list.innerHTML = gameRooms
       .map((room) => {
         const spec = GAME_CATALOG.find((g) => g.id === room.feature);
-        const label = spec ? spec.name : room.feature;
-        const isSpectator =
-          room.feature === "fortress" && Number(room.playerCount || 0) >= 2;
+        const count = Number(room.gameCount || room.count || 0);
         return `
-          <div class="arcade-room-row">
-            <div>
-              <strong>${escapeHtml(room.name || room.id)}</strong>
-              <small>${escapeHtml(label)} · 코드 ${escapeHtml(room.id)} · ${Number(room.playerCount || 0)}명</small>
-            </div>
-            <button type="button" class="arcade-btn is-primary is-sm" data-join-room="${escapeHtml(room.id)}" data-join-game="${escapeHtml(room.feature)}" data-join-role="${isSpectator ? "spectator" : "client"}">
-              ${isSpectator ? "관전하기" : "입장"}
-            </button>
+        <div class="arcade-room-row">
+          <div>
+            <strong>${escapeHtml(room.name || room.id)}</strong>
+            <small>${escapeHtml(spec ? spec.name : room.feature)} · 방 코드 <code>${escapeHtml(room.id)}</code> · ${count}명</small>
           </div>
-        `;
+          <button type="button" class="arcade-btn is-primary" data-join-room="${escapeHtml(room.id)}" data-join-game="${escapeHtml(room.feature || "arena")}">입장하기</button>
+        </div>
+      `;
       })
       .join("");
 
     list.querySelectorAll("[data-join-room]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        launchGame(btn.getAttribute("data-join-game"), "multi", {
-          room: btn.getAttribute("data-join-room"),
-          role: btn.getAttribute("data-join-role"),
+        const roomId = btn.getAttribute("data-join-room");
+        const gameId = btn.getAttribute("data-join-game") || "arena";
+        launchGame(gameId, "multi", {
+          room: roomId,
+          role: gameId === "fortress" ? "client" : "",
         });
       });
     });
   }
 
-  function setMultiStatus(text, tone = "info") {
-    const el = document.getElementById("lobbyMultiStatus");
-    if (!el) return;
-    el.textContent = text;
-    el.dataset.tone = tone;
-  }
-
-  function connectHub() {
+  async function connectHub() {
     disconnectHub();
-    const raw = document.getElementById("lobbyMultiServer")?.value.trim() || "";
-    if (!raw) {
-      setMultiStatus(
-        env.isGithubPages
-          ? "온라인 멀티 서버 주소(예: wss://your-server.example.com)를 입력하세요."
-          : "서버 주소를 입력하거나 같은 LAN 호스트 IP:7000으로 연결하세요.",
-        "warn",
-      );
-      return;
-    }
-    let normalized = raw;
-    if (!/^(?:https?|wss?):\/\//i.test(normalized)) {
-      const proto = env.isHttps ? "wss://" : "ws://";
-      normalized =
-        proto +
-        normalized +
-        (normalized.includes(":") || env.isHttps ? "" : ":7000");
-    }
-    const origin = normalizeWsOrigin(normalized);
+    const origin = getActiveServerOrigin();
     if (!origin) {
-      setMultiStatus("서버 주소 형식이 올바르지 않습니다.", "error");
+      setMultiStatus("서버 주소를 입력해주세요.", "warn");
       return;
     }
     if (env.isHttps && origin.startsWith("ws://")) {
       setMultiStatus(
-        "HTTPS(GitHub Pages)에서는 보안 정책상 ws://가 차단됩니다. wss:// 서버를 입력하세요.",
+        "GitHub Pages에서는 보안상 wss:// 서버만 연결됩니다. 기본 클라우드 서버를 사용하세요.",
         "error",
       );
       return;
     }
-    storage.setItem("arcade_online_server_v1", origin);
-    setMultiStatus(`연결 중: ${origin}/hub ...`, "info");
 
+    // Friendly wake-up probe for sleeping free cloud servers (Render)
+    if (
+      wakeCloudOrigin &&
+      origin.startsWith("wss://") &&
+      /onrender\.com|fly\.dev|railway\.app/i.test(origin)
+    ) {
+      setMultiStatus("⏳ 클라우드 서버 깨우는 중... (최대 30초)", "warn");
+      const wake = await wakeCloudOrigin(origin);
+      if (!wake.ok) {
+        setMultiStatus(
+          `서버 응답 대기 실패 (${wake.error}) — 새로고침을 다시 눌러보세요.`,
+          "error",
+        );
+        return;
+      }
+    }
+
+    setMultiStatus(`연결 중...`, "info");
     try {
       const ws = new WebSocket(`${origin}/hub`);
       hubSocket = ws;
       ws.addEventListener("open", () => {
-        setMultiStatus(`연결됨: ${origin}`, "ok");
+        const shortHost = origin.replace(/^wss?:\/\//, "");
+        const tag = origin.startsWith("wss://") ? "클라우드 서버" : "로컬 서버";
+        setMultiStatus(`● ${tag} 연결됨 (${shortHost})`, "ok");
         ws.send(
           JSON.stringify({
             type: "hello",
@@ -262,19 +313,41 @@
               msg.type === "hub_room_created") &&
             msg.room
           ) {
-            launchGame(msg.room.feature || selectedMultiGame, "multi", {
+            const gId = msg.room.feature || selectedMultiGame;
+            const wsPath =
+              gId === "fortress"
+                ? "/fortress"
+                : gId === "defense"
+                  ? "/defense"
+                  : ["kart", "bomb", "snake", "coin"].includes(gId)
+                    ? "/party"
+                    : "/ws";
+            const shareUrl = buildGameShareUrl(
+              `${origin}${wsPath}?room=${encodeURIComponent(msg.room.id)}`,
+              {
+                game: gId === "arena" ? "" : gId,
+                mode: "multi",
+                role: gId === "fortress" ? "client" : "",
+                auto: true,
+                fallbackRoom: msg.room.id,
+              },
+            );
+            if (shareUrl) {
+              copyText(shareUrl).catch(() => {});
+            }
+            launchGame(gId, "multi", {
               room: msg.room.id,
-              role: msg.room.feature === "fortress" ? "host" : "",
+              role: gId === "fortress" ? "host" : "",
               server: origin,
             });
           }
         } catch {
-          // Ignore malformed messages.
+          // ignore
         }
       });
       ws.addEventListener("error", () => {
         setMultiStatus(
-          "서버에 연결하지 못했습니다. 서버 실행 여부와 방화벽/주소를 확인하세요.",
+          "서버에 연결하지 못했습니다. 잠시 후 '다시 연결'을 누르거나 서버 주소를 확인하세요.",
           "error",
         );
       });
@@ -286,28 +359,40 @@
     }
   }
 
-  function openMultiModal(gameId = "arena") {
+  function setModalTab(tab) {
+    activeModalTab = tab === "join" ? "join" : "create";
+    document.querySelectorAll("[data-modal-tab]").forEach((btn) => {
+      btn.classList.toggle(
+        "is-active",
+        btn.getAttribute("data-modal-tab") === activeModalTab,
+      );
+    });
+    document
+      .getElementById("lobbyPaneCreate")
+      ?.classList.toggle("hidden", activeModalTab !== "create");
+    document
+      .getElementById("lobbyPaneJoin")
+      ?.classList.toggle("hidden", activeModalTab !== "join");
+  }
+
+  function openMultiModal(gameId = "arena", tab = "create") {
     fx?.audio.play("click", 0.8);
-    selectedMultiGame = gameId;
+    selectedMultiGame =
+      GAME_CATALOG.find((g) => g.id === gameId && g.multiSupported)?.id ||
+      "arena";
     const modal = document.getElementById("lobbyMultiModal");
     const select = document.getElementById("lobbyMultiGameSelect");
+    const joinSelect = document.getElementById("lobbyJoinGameSelect");
     const serverInput = document.getElementById("lobbyMultiServer");
-    if (select) select.value = gameId;
+    if (select) select.value = selectedMultiGame;
+    if (joinSelect) joinSelect.value = selectedMultiGame;
     if (serverInput && !serverInput.value && savedServer) {
       serverInput.value = savedServer;
     }
+    setModalTab(tab);
+    renderMultiRooms();
     modal?.classList.remove("hidden");
-    if (serverInput?.value) {
-      connectHub();
-    } else {
-      setMultiStatus(
-        env.isGithubPages
-          ? "온라인 멀티는 wss:// 서버 주소가 필요합니다. 서버가 없다면 솔로 모드로 바로 플레이할 수 있습니다."
-          : "호스트 IP:7000 또는 wss:// 서버 주소를 입력하고 연결하세요.",
-        "info",
-      );
-      renderMultiRooms();
-    }
+    connectHub();
   }
 
   function closeMultiModal() {
@@ -333,7 +418,7 @@
             <input id="lobbyNickname" maxlength="18" value="${escapeHtml(savedName)}" placeholder="플레이어" />
           </label>
           <button type="button" class="arcade-icon-btn" id="lobbySoundBtn" title="효과음 켜기/끄기">🔊</button>
-          <button type="button" class="arcade-icon-btn" id="lobbyMultiQuickBtn" title="열린 멀티 방 목록">🌐 멀티 방</button>
+          <button type="button" class="arcade-icon-btn" id="lobbyMultiQuickBtn" title="멀티 방 만들기 / 참가">🌐 함께하기</button>
           <a class="arcade-icon-btn" href="../index.html" title="대시보드로 돌아가기">대시보드</a>
         </div>
       </header>
@@ -351,30 +436,72 @@
     <div class="arcade-modal-backdrop hidden" id="lobbyMultiModal" role="dialog" aria-modal="true" aria-labelledby="lobbyMultiTitle">
       <div class="arcade-modal">
         <div class="arcade-modal-head">
-          <h2 id="lobbyMultiTitle">멀티플레이어 방 입장 / 생성</h2>
+          <h2 id="lobbyMultiTitle">멀티플레이어 함께하기</h2>
           <button type="button" class="arcade-icon-btn" id="lobbyMultiClose" aria-label="닫기">×</button>
         </div>
-        <div class="arcade-multi-row">
-          <input id="lobbyMultiServer" value="${escapeHtml(savedServer)}" placeholder="${env.isHttps ? "예: wss://good-etc-hub.onrender.com" : "예: 192.168.0.10:7000 또는 wss://..."}" />
-          <button type="button" class="arcade-btn is-primary" id="lobbyMultiConnect">연결</button>
+
+        <div class="arcade-status-bar" id="lobbyStatusBar" data-tone="info">
+          <span id="lobbyStatusText">서버 연결 준비 중...</span>
+          <button type="button" class="arcade-btn is-ghost" id="lobbyReconnectBtn" style="padding:5px 10px;min-height:28px;font-size:0.75rem;">다시 연결</button>
         </div>
-        <p class="arcade-multi-status" id="lobbyMultiStatus"></p>
-        <div class="arcade-multi-create">
-          <select id="lobbyMultiGameSelect">
-            ${GAME_CATALOG.filter((g) => g.multiSupported)
-              .map(
-                (g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`,
-              )
-              .join("")}
-          </select>
-          <input id="lobbyRoomName" maxlength="24" placeholder="방 이름 (선택)" />
-          <button type="button" class="arcade-btn is-primary" id="lobbyCreateRoomBtn">새 방 만들기</button>
+
+        <div class="arcade-modal-tabs">
+          <button type="button" class="arcade-modal-tab is-active" data-modal-tab="create">🏠 새 방 만들기 (방장)</button>
+          <button type="button" class="arcade-modal-tab" data-modal-tab="join">🚪 열린 방 들어가기 (<span id="lobbyRoomCount">0</span>)</button>
         </div>
-        <h3 class="arcade-subhead">열린 방 목록</h3>
-        <div class="arcade-room-list" id="lobbyRoomList"></div>
-        <div class="arcade-multi-foot">
-          <button type="button" class="arcade-btn is-ghost" id="lobbyDirectJoinBtn">방 없이 바로 멀티 접속</button>
-          <button type="button" class="arcade-btn is-ghost" id="lobbyFallbackSoloBtn">이 게임 혼자하기</button>
+
+        <!-- Tab 1: Create Room (Host) -->
+        <div class="arcade-modal-pane" id="lobbyPaneCreate">
+          <div class="arcade-guide-steps">
+            <div class="arcade-guide-step"><strong>① 방 만들기</strong>아래 버튼으로 방을 만들고 바로 입장</div>
+            <div class="arcade-guide-step"><strong>② 링크 자동 복사</strong>초대 링크가 클립보드에 자동 복사</div>
+            <div class="arcade-guide-step"><strong>③ 친구 초대</strong>카톡·메신저에 붙여넣으면 바로 합류</div>
+          </div>
+          <div class="arcade-multi-create">
+            <select id="lobbyMultiGameSelect">
+              ${GAME_CATALOG.filter((g) => g.multiSupported)
+                .map(
+                  (g) =>
+                    `<option value="${g.id}">${escapeHtml(g.name)}</option>`,
+                )
+                .join("")}
+            </select>
+            <input id="lobbyRoomName" maxlength="24" placeholder="방 이름 (비우면 자동 생성)" />
+          </div>
+          <button type="button" class="arcade-btn is-primary" id="lobbyCreateRoomBtn" style="width:100%;min-height:42px;margin-bottom:8px;">방 만들고 바로 입장</button>
+        </div>
+
+        <!-- Tab 2: Join Room (Guest) -->
+        <div class="arcade-modal-pane hidden" id="lobbyPaneJoin">
+          <div class="arcade-multi-create">
+            <select id="lobbyJoinGameSelect" style="flex:0 0 135px;">
+              ${GAME_CATALOG.filter((g) => g.multiSupported)
+                .map(
+                  (g) =>
+                    `<option value="${g.id}">${escapeHtml(g.name)}</option>`,
+                )
+                .join("")}
+            </select>
+            <input id="lobbyJoinCodeInput" maxlength="8" placeholder="방 코드 5자리 (예: AB12C)" style="text-transform:uppercase;" />
+            <button type="button" class="arcade-btn is-primary" id="lobbyJoinByCodeBtn">코드 입장</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin:8px 0;">
+            <h3 class="arcade-subhead" style="margin:0;">현재 열린 방 목록</h3>
+            <button type="button" class="arcade-btn is-ghost" id="lobbyRefreshRoomsBtn" style="padding:4px 10px;min-height:28px;font-size:0.75rem;">새로고침</button>
+          </div>
+          <div class="arcade-room-list" id="lobbyRoomList"></div>
+        </div>
+
+        <details class="arcade-server-details">
+          <summary>⚙ 서버 주소 변경 (기본: ${escapeHtml(savedServer.replace(/^wss?:\/\//, ""))})</summary>
+          <div class="arcade-multi-row" style="margin-bottom:0;">
+            <input id="lobbyMultiServer" value="${escapeHtml(savedServer)}" placeholder="wss://good-etc-hub.onrender.com" />
+            <button type="button" class="arcade-btn is-primary" id="lobbyMultiConnect">적용</button>
+          </div>
+        </details>
+
+        <div class="arcade-multi-foot" style="margin-bottom:0;">
+          <button type="button" class="arcade-btn is-ghost" id="lobbyFallbackSoloBtn" style="width:100%;">서버 없이 이 게임 혼자하기 (솔로)</button>
         </div>
       </div>
     </div>
@@ -407,9 +534,16 @@
     });
   });
 
+  document.querySelectorAll("[data-modal-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      fx?.audio.play("click", 0.7);
+      setModalTab(btn.getAttribute("data-modal-tab"));
+    });
+  });
+
   document
     .getElementById("lobbyMultiQuickBtn")
-    ?.addEventListener("click", () => openMultiModal("arena"));
+    ?.addEventListener("click", () => openMultiModal("arena", "create"));
   document
     .getElementById("lobbyMultiClose")
     ?.addEventListener("click", closeMultiModal);
@@ -419,13 +553,32 @@
       if (ev.target.id === "lobbyMultiModal") closeMultiModal();
     });
   document
-    .getElementById("lobbyMultiConnect")
+    .getElementById("lobbyReconnectBtn")
     ?.addEventListener("click", connectHub);
+  document
+    .getElementById("lobbyMultiConnect")
+    ?.addEventListener("click", () => {
+      const origin = getActiveServerOrigin();
+      if (origin && env.isGithubPages) {
+        storage.setItem("arcade_online_server_v1", origin);
+      }
+      connectHub();
+    });
+  document
+    .getElementById("lobbyRefreshRoomsBtn")
+    ?.addEventListener("click", () => {
+      if (hubSocket && hubSocket.readyState === WebSocket.OPEN) {
+        hubSocket.send(JSON.stringify({ type: "room_list" }));
+      } else {
+        connectHub();
+      }
+    });
   document
     .getElementById("lobbyMultiGameSelect")
     ?.addEventListener("change", (e) => {
       selectedMultiGame = e.target.value;
     });
+
   document
     .getElementById("lobbyCreateRoomBtn")
     ?.addEventListener("click", () => {
@@ -436,29 +589,48 @@
         document.getElementById("lobbyRoomName")?.value.trim() ||
         `${GAME_CATALOG.find((g) => g.id === gameId)?.name || "게임"} 방`;
       if (hubSocket && hubSocket.readyState === WebSocket.OPEN) {
+        setMultiStatus("방을 만들고 입장하는 중...", "info");
         hubSocket.send(
           JSON.stringify({
-            type: "hub_create_room",
+            type: "create_room",
             feature: gameId,
             name: roomName,
           }),
         );
       } else {
+        const roomId = Math.random().toString(36).slice(2, 7).toUpperCase();
         launchGame(gameId, "multi", {
+          room: roomId,
           role: gameId === "fortress" ? "host" : "",
         });
       }
     });
+
   document
-    .getElementById("lobbyDirectJoinBtn")
+    .getElementById("lobbyJoinByCodeBtn")
     ?.addEventListener("click", () => {
+      const code = String(
+        document.getElementById("lobbyJoinCodeInput")?.value || "",
+      )
+        .trim()
+        .toUpperCase();
+      if (!code) {
+        setMultiStatus("입장할 방 코드 5자리를 입력해주세요.", "warn");
+        return;
+      }
+      const matched = hubRooms.find(
+        (r) => String(r.id || "").toUpperCase() === code,
+      );
       const gameId =
-        document.getElementById("lobbyMultiGameSelect")?.value ||
+        matched?.feature ||
+        document.getElementById("lobbyJoinGameSelect")?.value ||
         selectedMultiGame;
       launchGame(gameId, "multi", {
+        room: code,
         role: gameId === "fortress" ? "client" : "",
       });
     });
+
   document
     .getElementById("lobbyFallbackSoloBtn")
     ?.addEventListener("click", () => {
@@ -468,9 +640,16 @@
       launchGame(gameId, "solo");
     });
 
-  window.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") closeMultiModal();
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeMultiModal();
   });
 
   renderCards();
+
+  // Auto-open Multi Modal if launched from Dashboard (?multi=<gameId>)
+  const urlParams = new URLSearchParams(window.location.search);
+  const autoMultiGame = urlParams.get("multi");
+  if (autoMultiGame) {
+    openMultiModal(autoMultiGame, urlParams.get("tab") || "create");
+  }
 })();

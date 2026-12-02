@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>LAN Arena</title>
-    <link rel="stylesheet" href="./style.css?v=20260601storage" />
+    <link rel="stylesheet" href="./style.css?v=20261202v4" />
   </head>
   <body>
     <main class="arena-shell">
@@ -108,25 +108,25 @@
       </div>
     </main>
 
-    <script src="./storage.js?v=20260601storage"></script>
-    <script src="./common.js?v=20260601storage"></script>
-    <script src="./fx.js?v=20260601storage"></script>
-    <script src="./hud.js?v=20260601storage"></script>
+    <script src="./storage.js?v=20261202v4"></script>
+    <script src="./common.js?v=20261202v4"></script>
+    <script src="./fx.js?v=20261202v4"></script>
+    <script src="./hud.js?v=20261202v4"></script>
     <script>
       (() => {
         const params = new URLSearchParams(window.location.search);
-        const version = encodeURIComponent(
-          params.get("v") || "20260601storage",
-        );
         const game = params.get("game");
+        const version = encodeURIComponent(
+          params.get("v") ||
+            (game === "rpg" ? "20260601storage" : "20261202v4"),
+        );
         const partyGames = ["kart", "bomb", "snake", "coin"];
         const hasDirectArenaIntent =
           params.has("mode") ||
           params.has("auto") ||
           params.has("room") ||
           params.has("ws") ||
-          params.has("host") ||
-          params.has("server");
+          params.has("host");
         const showLobby =
           params.get("lobby") === "1" || (!game && !hasDirectArenaIntent);
         const script = document.createElement("script");

@@ -126,6 +126,12 @@
       .join("");
 
     const canFullscreen = Boolean(document.documentElement.requestFullscreen);
+    const params = new URLSearchParams(window.location.search);
+    const isMultiMode = params.get("mode") === "multi";
+    const inviteMarkup = isMultiMode
+      ? `<button type="button" class="topbar-btn topbar-invite-btn" id="topbarInviteBtn" title="친구 초대 링크 복사" aria-label="초대 링크 복사">🔗 초대</button>`
+      : "";
+
     bar.innerHTML = `
       <div class="topbar-left">
         <button type="button" class="topbar-btn topbar-lobby-btn" id="topbarLobbyBtn" title="아케이드 로비로 이동" aria-label="아케이드 로비">◀ 로비</button>
@@ -133,12 +139,35 @@
         <div class="topbar-stats">${statsMarkup}</div>
       </div>
       <div class="topbar-right">
+        ${inviteMarkup}
         ${actionsMarkup}
         <button type="button" class="topbar-btn" id="topbarMuteBtn" title="효과음 켜기/끄기" aria-label="효과음 토글">🔊</button>
         ${canFullscreen ? `<button type="button" class="topbar-btn" id="topbarFullscreenBtn" data-topbar-fullscreen="1" title="전체화면" aria-label="전체화면">⛶</button>` : ""}
       </div>
     `;
     container.appendChild(bar);
+
+    const inviteBtn = bar.querySelector("#topbarInviteBtn");
+    if (inviteBtn) {
+      inviteBtn.addEventListener("click", () => {
+        window.GoodEtcFx?.audio.play("click", 0.8);
+        const copyTarget = document.getElementById("netInfoCopy");
+        if (copyTarget) {
+          copyTarget.click();
+          inviteBtn.textContent = "✓ 복사됨";
+          setTimeout(() => {
+            inviteBtn.textContent = "🔗 초대";
+          }, 1800);
+        } else if (window.GoodEtcGame?.copyText) {
+          window.GoodEtcGame.copyText(window.location.href).then(() => {
+            inviteBtn.textContent = "✓ 복사됨";
+            setTimeout(() => {
+              inviteBtn.textContent = "🔗 초대";
+            }, 1800);
+          });
+        }
+      });
+    }
 
     const lobbyBtn = bar.querySelector("#topbarLobbyBtn");
     if (lobbyBtn) {

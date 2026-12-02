@@ -110,18 +110,95 @@
     if (!copied) throw new Error("클립보드 복사 권한을 확인하세요.");
   }
 
+  function formatFriendlyNetValue(label, value) {
+    const raw = String(value || "").trim();
+    if (!raw || raw === "-") return "-";
+
+    // Solo / offline readable text
+    if (!/^(?:https?|wss?|file):\/\//i.test(raw)) {
+      return raw;
+    }
+
+    const parsed = safeUrl(raw);
+    if (!parsed) return raw;
+    const room = parsed.searchParams.get("room") || "";
+
+    if (label.includes("현재 화면") || label.includes("현재")) {
+      if (parsed.protocol === "file:") return "로컬 파일 (file://)";
+      if (parsed.hostname.endsWith(".github.io"))
+        return "GitHub Pages (온라인)";
+      if (isLoopbackHost(parsed.hostname)) return `내 PC 로컬 (${parsed.host})`;
+      return `로컬 LAN (${parsed.host})`;
+    }
+
+    if (label.includes("서버")) {
+      const isCloud = parsed.protocol === "wss:";
+      const hostTag = isCloud
+        ? `클라우드 (${parsed.host})`
+        : `로컬 서버 (${parsed.host})`;
+      return room ? `${hostTag} · 방 코드: ${room}` : hostTag;
+    }
+
+    if (label.includes("초대")) {
+      return room
+        ? `방 코드 ${room} 초대 링크 준비됨 (아래 버튼으로 복사)`
+        : `참가자 초대 링크 준비됨 (아래 버튼으로 복사)`;
+    }
+
+    return parsed.host || raw;
+  }
+
   function renderNetInfoValue(element, label, description, value) {
     if (!element) return;
-    const text = String(value || "-");
+    const raw = String(value || "-");
+    const friendly = formatFriendlyNetValue(label, raw);
+    const cleanDesc =
+      label.includes("초대") && /^https?:\/\//i.test(raw)
+        ? "이 링크를 친구에게 보내면 클릭 한 번으로 바로 같은 방에 입장합니다."
+        : label.includes("서버") && /^wss?:\/\//i.test(raw)
+          ? "실시간 멀티플레이 데이터를 주고받는 서버입니다."
+          : description;
+
     element.innerHTML =
       "<strong>" +
       escapeHtml(label) +
       "</strong><small>" +
-      escapeHtml(description) +
+      escapeHtml(cleanDesc) +
       "</small><code>" +
-      escapeHtml(text) +
+      escapeHtml(friendly) +
       "</code>";
-    element.title = text;
+    element.title = raw;
+  }
+
+  async function wakeCloudOrigin(wsOrigin, onStatus) {
+    const parsed = safeUrl(wsOrigin);
+    if (!parsed) return { ok: false, error: "주소 형식 오류" };
+    const isSecure = parsed.protocol === "wss:" || parsed.protocol === "https:";
+    const httpUrl = `${isSecure ? "https:" : "http:"}//${parsed.host}/health`;
+    if (typeof onStatus === "function") {
+      onStatus("클라우드 서버 상태 확인 / 깨우는 중... (최대 30초)");
+    }
+    const ctrl =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 38000) : null;
+    try {
+      const t0 = performance.now();
+      const res = await fetch(httpUrl, {
+        method: "GET",
+        mode: "cors",
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      return { ok: true, elapsedMs: Math.round(performance.now() - t0) };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      return {
+        ok: false,
+        error: err.name === "AbortError" ? "응답 시간 초과" : err.message,
+      };
+    }
   }
 
   function normalizeWsOrigin(raw) {
@@ -267,7 +344,7 @@
       target.protocol === "ws:"
     ) {
       warnings.push(
-        "HTTPS(GitHub Pages 등) 화면에서는 평문 ws:// 연결이 차단됩니다. 온라인 멀티는 wss:// 주소(Cloudflare Tunnel 등)를 사용하세요.",
+        `HTTPS(GitHub Pages) 화면에서는 평문 ws://가 차단됩니다. 기본 클라우드 서버(wss://${DEFAULT_CLOUD_HUB_HOST})를 사용하거나 로컬 LAN에서는 http://호스트IP:7000/으로 접속하세요.`,
       );
     }
     return warnings.join(" ");
@@ -535,6 +612,7 @@
   }
 
   window.GoodEtcGame = Object.freeze({
+    DEFAULT_CLOUD_HUB_HOST,
     GAME_CATALOG,
     escapeHtml,
     safeUrl,
@@ -546,6 +624,7 @@
     drawRoundRect,
     copyText,
     renderNetInfoValue,
+    wakeCloudOrigin,
     normalizeWsOrigin,
     buildGameWsUrl,
     buildGameShareUrl,

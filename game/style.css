@@ -2476,6 +2476,123 @@ button:hover {
   font-size: 1.04rem;
 }
 
+.arcade-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  margin-bottom: 12px;
+  font-size: 0.8rem;
+}
+
+.arcade-status-bar[data-tone="ok"] {
+  border-color: rgba(83, 226, 168, 0.35);
+  background: rgba(83, 226, 168, 0.1);
+  color: #7df2c1;
+}
+
+.arcade-status-bar[data-tone="warn"] {
+  border-color: rgba(255, 209, 102, 0.35);
+  background: rgba(255, 209, 102, 0.1);
+  color: #ffd97d;
+}
+
+.arcade-status-bar[data-tone="error"] {
+  border-color: rgba(255, 122, 136, 0.35);
+  background: rgba(255, 122, 136, 0.1);
+  color: #ff9aa5;
+}
+
+.arcade-modal-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(7, 13, 26, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 14px;
+}
+
+.arcade-modal-tab {
+  min-height: 36px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #9fb2c8;
+  font: 800 0.84rem/1 inherit;
+  cursor: pointer;
+}
+
+.arcade-modal-tab.is-active {
+  background: linear-gradient(135deg, #38e8a5, #22b8cf);
+  color: #061522;
+}
+
+.arcade-guide-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.arcade-guide-step {
+  padding: 8px 9px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 0.74rem;
+  color: #c2d3e6;
+  line-height: 1.4;
+}
+
+.arcade-guide-step strong {
+  display: block;
+  color: #53e2a8;
+  margin-bottom: 2px;
+}
+
+.arcade-server-details {
+  margin: 10px 0 12px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(7, 13, 26, 0.52);
+  font-size: 0.78rem;
+  color: #9fb2c8;
+}
+
+.arcade-server-details summary {
+  cursor: pointer;
+  font-weight: 700;
+  user-select: none;
+}
+
+.arcade-server-details[open] summary {
+  margin-bottom: 8px;
+}
+
+.arcade-modal-pane.hidden {
+  display: none;
+}
+
+.topbar-invite-btn {
+  background: rgba(83, 226, 168, 0.16) !important;
+  border-color: rgba(83, 226, 168, 0.4) !important;
+  color: #7df2c1 !important;
+  font-weight: 800;
+}
+
+@media (max-width: 520px) {
+  .arcade-guide-steps {
+    grid-template-columns: 1fr;
+  }
+}
+
 .arcade-multi-row,
 .arcade-multi-create,
 .arcade-multi-foot {
