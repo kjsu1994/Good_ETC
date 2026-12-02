@@ -11,26 +11,104 @@ function assert(condition, message) {
   }
 }
 
-function escapeRegExp(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-const scriptStart = html.indexOf("<script>");
-const scriptEnd = html.lastIndexOf("</script>");
+// 1. Validate index.html zero-build & offline safety rules
 assert(
-  scriptStart >= 0 && scriptEnd > scriptStart,
-  "index.html must contain one script block.",
-);
-
-assert(
-  !/<script\s+src="https?:\/\//i.test(html),
+  !/<script\s+[^>]*src="https?:\/\//i.test(html),
   "index.html must not contain blocking external CDN <script> tags.",
+);
+assert(
+  !/<link\s+[^>]*href="https?:\/\//i.test(html),
+  "index.html must not contain blocking external CDN <link> tags.",
+);
+assert(
+  !/type="module"/i.test(html),
+  "index.html must not use ES module scripts so file:// works cleanly.",
 );
 assert(
   !/\b(PIXI|gsap)\b/.test(html),
   "Stale PixiJS/GSAP references remain in index.html.",
 );
+assert(
+  html.includes('GAME_ASSET_VERSION = "20260601storage"'),
+  "index.html must keep GAME_ASSET_VERSION synced with game/rpg.js.",
+);
 
+// 2. Validate required App-Shell markup IDs
+[
+  "rail-scroll",
+  "topbar-clock",
+  "topbar-weather",
+  "btn-open-cmd",
+  "btn-theme-toggle",
+  "btn-open-settings",
+  "workspace-tabs",
+  "app-stage",
+  "home-stage",
+  "bento-home",
+  "tool-stage",
+  "section-search",
+  "section-todo",
+  "section-memo",
+  "quick-search-form",
+  "fav-grid",
+  "todo-list",
+  "memo-textarea",
+  "settings-drawer",
+  "mobile-hub-sheet",
+  "cmd-backdrop",
+  "toast-host",
+].forEach((id) =>
+  assert(
+    new RegExp(`\\bid="${id}"`).test(html),
+    `Missing required shell element id in index.html: ${id}`,
+  ),
+);
+
+// 3. Validate all CSS & JS modular assets exist and compile cleanly
+const appCssFiles = [
+  "app/styles/tokens.css",
+  "app/styles/shell.css",
+  "app/styles/widgets.css",
+  "app/styles/tools.css",
+];
+appCssFiles.forEach((rel) => {
+  const full = path.join(rootDir, rel);
+  assert(fs.existsSync(full), `Missing stylesheet: ${rel}`);
+  assert(
+    html.includes(`href="${rel}"`),
+    `index.html does not load stylesheet: ${rel}`,
+  );
+});
+
+const appJsFiles = [
+  "app/core/icons.js",
+  "app/core/state.js",
+  "app/core/ui.js",
+  "app/widgets/dashboard.js",
+  "app/tools/lan-center.js",
+  "app/tools/game-launcher.js",
+  "app/tools/markdown.js",
+  "app/tools/api-tester.js",
+  "app/tools/dev-tools.js",
+  "app/tools/wpf-workbench.js",
+  "app/tools/log-workbench.js",
+  "app/tools/ollama-chat.js",
+];
+
+let combinedAppSource = "";
+appJsFiles.forEach((rel) => {
+  const full = path.join(rootDir, rel);
+  assert(fs.existsSync(full), `Missing app module: ${rel}`);
+  assert(
+    html.includes(`src="${rel}"`),
+    `index.html does not load module: ${rel}`,
+  );
+  const src = fs.readFileSync(full, "utf8");
+  new Function(src);
+  combinedAppSource += `\n${src}`;
+});
+
+// 4. Validate game runtime files
 const storageSource = fs.readFileSync(
   path.join(rootDir, "game", "storage.js"),
   "utf8",
@@ -69,316 +147,11 @@ for (const [fileName, marker] of [
   );
 }
 
-const markup = html.slice(0, scriptStart);
-const script = html.slice(scriptStart + "<script>".length, scriptEnd);
-
-function hasAttributeValue(attribute, value) {
-  return new RegExp(
-    `\\b${escapeRegExp(attribute)}="${escapeRegExp(value)}"(?=[\\s>])`,
-  ).test(markup);
-}
-
-function hasId(id) {
-  return hasAttributeValue("id", id);
-}
-
-new Function(script);
-
-const markdownStartMatch = script.match(
-  /^\s*let Ee = null;\r?\n\s*function markdownSafeUrl/m,
+// 5. Validate all 36 legacy STORAGE_KEYS are preserved
+const stateSource = fs.readFileSync(
+  path.join(rootDir, "app", "core", "state.js"),
+  "utf8",
 );
-const markdownRuntimeStart = markdownStartMatch ? markdownStartMatch.index : -1;
-const markdownEndMatch =
-  markdownRuntimeStart >= 0
-    ? script.slice(markdownRuntimeStart).match(/^\s*const markdownInput =/m)
-    : null;
-const markdownRuntimeEnd = markdownEndMatch
-  ? markdownRuntimeStart + markdownEndMatch.index
-  : -1;
-assert(
-  markdownRuntimeStart >= 0 && markdownRuntimeEnd > markdownRuntimeStart,
-  "Markdown runtime block is missing.",
-);
-const markdownRuntimeSource = script.slice(
-  markdownRuntimeStart,
-  markdownRuntimeEnd,
-);
-const markdownEscapeHtml = (value) =>
-  String(value).replace(
-    /[&<>"']/g,
-    (character) =>
-      ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-      })[character],
-  );
-const { renderMarkdownOffline } = new Function(
-  "Me",
-  "window",
-  "DOMPurify",
-  `${markdownRuntimeSource}\nreturn { renderMarkdownOffline };`,
-)(markdownEscapeHtml, {}, undefined);
-const markdownFixture = renderMarkdownOffline(`# 제목
-
-| 항목 | 상태 |
-| --- | --- |
-| 오프라인 | 완료 |
-
-- [x] 작업 완료
-
-<script>alert(1)</script>
-
-[위험](javascript:alert(1))`);
-assert(markdownFixture.includes("<h1>제목</h1>"), "Markdown heading failed.");
-assert(markdownFixture.includes("<table>"), "Markdown table failed.");
-assert(
-  markdownFixture.includes('type="checkbox" disabled checked'),
-  "Markdown task list failed.",
-);
-assert(
-  markdownFixture.includes("&lt;script&gt;alert(1)&lt;/script&gt;"),
-  "Markdown HTML escaping failed.",
-);
-assert(
-  !markdownFixture.includes('href="javascript:'),
-  "Unsafe Markdown URL allowed.",
-);
-[
-  "clock",
-  "xl",
-  "x1o",
-  "uiDock",
-  "uiPanel",
-  "uiMasterToggle",
-  "masterToolToggle",
-  "x2n",
-  "charCodeToggle",
-  "jsonToggle",
-  "markdownToggle",
-  "markdownPanel",
-  "markdownHelp",
-  "markdownEditMode",
-  "markdownPreviewMode",
-  "markdownFullscreen",
-  "markdownEditView",
-  "markdownInput",
-  "markdownPreviewView",
-  "markdownPreviewShell",
-  "markdownFullscreenExit",
-  "markdownPreview",
-  "markdownOpenFile",
-  "markdownFileInput",
-  "markdownFileStatus",
-  "markdownPreviewTools",
-  "markdownSearch",
-  "markdownSearchPrev",
-  "markdownSearchNext",
-  "markdownSearchCount",
-  "markdownExportHtml",
-  "markdownPrint",
-  "markdownToc",
-  "dateToggle",
-  "regexToggle",
-  "diffToggle",
-  "textToolToggle",
-  "wpfToggle",
-  "logToggle",
-  "gameToggle",
-  "lanMasterToggle",
-  "lanToolMenu",
-  "lanCenterToggle",
-  "lanDropToggle",
-  "apiToggle",
-  "apiPanel",
-  "apiHelp",
-  "apiRuntimeInfo",
-  "apiMethod",
-  "apiUrl",
-  "apiMode",
-  "apiSend",
-  "apiQuery",
-  "apiHeaders",
-  "apiAuthType",
-  "apiBasicFields",
-  "apiBasicUser",
-  "apiBasicPassword",
-  "apiBearerFields",
-  "apiBearerToken",
-  "apiBodyType",
-  "apiBody",
-  "apiSaveHistory",
-  "apiClearHistory",
-  "apiHistory",
-  "apiResponse",
-  "apiResponseMeta",
-  "apiResponseHeaders",
-  "apiResponseBody",
-  "apiStatus",
-  "chatToggle",
-  "lanCenterPanel",
-  "lanName",
-  "lanHost",
-  "lanPort",
-  "lanShareUrl",
-  "lanConnect",
-  "lanDisconnect",
-  "lanCopyShare",
-  "lanStatus",
-  "lanRoomList",
-  "lanPeerList",
-  "lanDropPanel",
-  "dropRoomName",
-  "dropRoomPin",
-  "dropRoomId",
-  "dropShareUrl",
-  "dropCreateRoom",
-  "dropJoinRoom",
-  "dropCopyShare",
-  "dropStatus",
-  "dropRoomSummary",
-  "dropZone",
-  "dropFileInput",
-  "dropSendList",
-  "dropReceiveList",
-  "charCodePanel",
-  "jsonPanel",
-  "datePanel",
-  "regexPanel",
-  "diffPanel",
-  "textToolPanel",
-  "wpfPanel",
-  "wpfHelp",
-  "wpfTabBinding",
-  "wpfTabResource",
-  "wpfTabLayout",
-  "wpfTabMvvm",
-  "wpfTabProject",
-  "wpfPaneBinding",
-  "wpfPaneResource",
-  "wpfPaneLayout",
-  "wpfPaneMvvm",
-  "wpfPaneProject",
-  "wpfBindingInput",
-  "wpfBindingAnalyze",
-  "wpfBindingCopy",
-  "wpfBindingDownload",
-  "wpfBindingStats",
-  "wpfBindingOutput",
-  "wpfResourceInput",
-  "wpfResourceAnalyze",
-  "wpfResourceCopy",
-  "wpfResourceDownload",
-  "wpfResourceStats",
-  "wpfResourceOutput",
-  "wpfLayoutWidth",
-  "wpfLayoutHeight",
-  "wpfLayoutAuto",
-  "wpfLayoutDpi",
-  "wpfLayoutColumns",
-  "wpfLayoutRows",
-  "wpfLayoutRun",
-  "wpfLayoutCopy",
-  "wpfLayoutDownload",
-  "wpfLayoutStats",
-  "wpfLayoutOutput",
-  "wpfSnippetClass",
-  "wpfSnippetStyle",
-  "wpfSnippetProperties",
-  "wpfSnippetCommands",
-  "wpfSnippetRun",
-  "wpfSnippetCopy",
-  "wpfSnippetDownload",
-  "wpfSnippetStats",
-  "wpfSnippetOutput",
-  "wpfProjectInput",
-  "wpfProjectRun",
-  "wpfProjectCopy",
-  "wpfProjectDownload",
-  "wpfProjectStats",
-  "wpfProjectOutput",
-  "wpfClear",
-  "logPanel",
-  "gamePanel",
-  "gameHelpButton",
-  "gameTabArena",
-  "gameTabFortress",
-  "gameArenaPane",
-  "gameFortressPane",
-  "chatPanel",
-  "section-search",
-  "section-todo",
-  "section-memo",
-  "favAdd",
-  "favEditMode",
-  "favDeleteMode",
-  "favSave",
-  "favCancel",
-  "favIconToggle",
-  "favIconMenu",
-  "favName",
-  "favUrl",
-  "favKey",
-  "favIcon",
-  "x2e",
-  "x2m",
-  "todoDue",
-  "todoPriority",
-  "todoHelp",
-  "x2q",
-  "ch",
-  "x0",
-  "memo",
-  "x2d",
-  "x2b",
-  "x2c",
-  "memoHelp",
-  "memoSearchHits",
-  "xn",
-  "x1c",
-  "xo",
-  "x1p",
-  "x2p",
-  "x28",
-  "xf",
-  "x12",
-  "x1f",
-  "x2i",
-  "x9",
-  "x23",
-  "x24",
-  "x25",
-  "textToolHelp",
-  "textToolInput",
-  "textToolRun",
-  "textToolCopy",
-  "textToolDownload",
-  "textToolClear",
-  "textToolStats",
-  "textToolOutput",
-  "gameHelp",
-  "gameHost",
-  "gamePort",
-  "gameOpenServer",
-  "gameOpenLocal",
-  "gameOpenSolo",
-  "gameRemoteIp",
-  "gameRuleName",
-  "gameFirewallCommand",
-  "gameCopyFirewall",
-  "gameDownloadFirewall",
-  "gameStatus",
-  "fortressHelp",
-  "x2h",
-  "x1i",
-  "x1x",
-  "x16",
-  "x1g",
-  "x17",
-].forEach((id) => assert(hasId(id), `Missing required element id: ${id}`));
-
 [
   "theme",
   "ui_prefs_v1",
@@ -419,66 +192,75 @@ assert(
   "analysis_log_",
   "analysis_pattern_",
   "analysis_timeline_",
-].forEach((key) => assert(html.includes(key), `Missing storage key: ${key}`));
+].forEach((key) =>
+  assert(
+    stateSource.includes(`"${key}"`),
+    `Missing legacy storage key in app/core/state.js: ${key}`,
+  ),
+);
 
-[
-  ["data-sec", ["section-search", "section-todo", "section-memo"]],
-  ["data-a", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg".split("")],
-  ["data-c", ["D", "F", "h", "i", "j", "k"]],
-  ["data-ui-theme", ["light", "dark"]],
-  ["data-ui-accent", ["#4CAF50", "#2563eb", "#7c3aed", "#f97316", "#ef4444"]],
-  ["data-ui-preset", ["default", "focus", "wide", "compact"]],
-  ["data-ui-memo-mode", ["default", "wide", "focus"]],
-  ["data-section-visible", ["section-search", "section-todo", "section-memo"]],
-  [
-    "data-help-target",
-    [
-      "todoHelp",
-      "memoHelp",
-      "textToolHelp",
-      "wpfHelp",
-      "gameHelp",
-      "markdownHelp",
-      "apiHelp",
-    ],
-  ],
-  ["data-game-tab", ["arena", "fortress"]],
-  ["data-game-pane", ["arena", "fortress"]],
-].forEach(([attribute, values]) => {
-  values.forEach((value) =>
-    assert(
-      hasAttributeValue(attribute, value),
-      `Missing ${attribute}="${value}"`,
-    ),
-  );
-});
+// 6. Execute offline Markdown XSS safety suite against app/tools/markdown.js
+const markdownSource = fs.readFileSync(
+  path.join(rootDir, "app", "tools", "markdown.js"),
+  "utf8",
+);
+const mockWindow = {
+  GoodEtcApp: {
+    escapeHtml: (value) =>
+      String(value ?? "").replace(
+        /[&<>"']/g,
+        (ch) =>
+          ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;",
+          })[ch],
+      ),
+  },
+  GoodEtcIcons: { svg: () => "" },
+  GoodEtcUI: { registerTool: () => {} },
+};
+new Function("window", markdownSource)(mockWindow);
+const { renderMarkdownOffline } = mockWindow.GoodEtcMarkdown || {};
+assert(
+  typeof renderMarkdownOffline === "function",
+  "app/tools/markdown.js must export GoodEtcMarkdown.renderMarkdownOffline.",
+);
+const markdownFixture = renderMarkdownOffline(`# 제목
 
+| 항목 | 상태 |
+| --- | --- |
+| 오프라인 | 완료 |
+
+- [x] 작업 완료
+
+<script>alert(1)</script>
+
+[위험](javascript:alert(1))`);
+assert(markdownFixture.includes("<h1>제목</h1>"), "Markdown heading failed.");
+assert(markdownFixture.includes("<table>"), "Markdown table failed.");
+assert(
+  markdownFixture.includes('type="checkbox" disabled checked'),
+  "Markdown task list failed.",
+);
+assert(
+  markdownFixture.includes("&lt;script&gt;alert(1)&lt;/script&gt;"),
+  "Markdown HTML escaping failed.",
+);
+assert(
+  !markdownFixture.includes('href="javascript:'),
+  "Unsafe Markdown URL allowed.",
+);
+
+// 7. Verify key runtime & environment-guide markers exist across app modules
 [
-  'closest("[data-sec]")',
-  'closest("[data-td]")',
-  'closest("[data-copy]")',
-  'closest("[data-a]")',
-  'matches("[data-tt]")',
-  'matches("[data-tp]")',
-  'matches("[data-tdue]")',
-  "e.target.dataset.c",
-  "[data-command-index]",
-  "[data-fav-icon]",
-  "[data-help-target]",
-  ".favorite-card",
-  "todoClean",
-  "memoMatches",
-  "encodeBase64Text",
-  "decodeBase64Text",
-  "runTextTool",
-  "textToolMode",
-  "renderMarkdownOffline",
-  "renderMarkdownHtml",
-  "markdownEnterFullscreen",
-  "loadMarkdownFile",
-  "buildMarkdownToc",
-  "downloadMarkdownHtml",
-  "apiBuildRequest",
+  "detectAppEnvironment",
+  "parseNetworkEndpoint",
+  "goodetc:storage-synced",
+  "env-guide-grid",
+  "cloudflared tunnel",
   "apiDirectRequest",
   "apiProxyRequest",
   "apiHistorySafeHeaders",
@@ -486,27 +268,11 @@ assert(
   "showConfirm",
   "showPrompt",
   "ensureMarkdownLibs",
-  "parseNetworkEndpoint",
-  "goodetc:storage-synced",
 ].forEach((marker) =>
-  assert(script.includes(marker), `Missing event wiring marker: ${marker}`),
-);
-
-[
-  "Ct",
-  "It",
-  "linkStore",
-  "linkDefaults",
-  "linkClean",
-  "linkLoad",
-  "linkSaveAll",
-  "linkRender",
-  "linkBuildIconMenu",
-].forEach((symbol) =>
   assert(
-    !new RegExp(`\\b${escapeRegExp(symbol)}\\b`).test(script),
-    `Stale favorite-link symbol remains: ${symbol}`,
+    combinedAppSource.includes(marker),
+    `Missing required app feature marker: ${marker}`,
   ),
 );
 
-console.log("index.html validation passed");
+console.log("index.html and modular app/ validation passed");

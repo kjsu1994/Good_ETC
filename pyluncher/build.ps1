@@ -18,6 +18,7 @@ if (Test-Path $OutputExe) {
 }
 
 $HomeData = "--add-data=$((Join-Path $RootDir 'index.html')):."
+$AppData = "--add-data=$((Join-Path $RootDir 'app')):app"
 $GameData = "--add-data=$((Join-Path $RootDir 'game')):game"
 
 $PythonExe = "py"
@@ -41,6 +42,7 @@ if ($LASTEXITCODE -ne 0) {
   --name GoodETC_Launcher `
   --paths "$RootDir" `
   $HomeData `
+  $AppData `
   $GameData `
   --distpath "$DistDir" `
   --workpath "$BuildDir" `

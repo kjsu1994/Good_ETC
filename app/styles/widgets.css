@@ -1,0 +1,496 @@
+/* =========================================================================
+   Good ETC Studio OS — Bento Home Dashboard Widgets
+   ========================================================================= */
+.bento-home {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: calc(16px * var(--density));
+  align-items: start;
+}
+
+.widget-card {
+  grid-column: span 12;
+  background: var(--surface-1);
+  backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    transform 0.18s var(--ease-spring);
+}
+
+.widget-card:hover {
+  border-color: var(--border-2);
+}
+
+.widget-card.is-hidden {
+  display: none !important;
+}
+
+/* Bento PC Layout (>= 1040px): Quick Launch + Todo top row, Full-Width Spacious Memo below */
+@media (min-width: 1040px) {
+  body:not(.layout-single-col) #section-search {
+    grid-column: span 7;
+  }
+  body:not(.layout-single-col) #section-todo {
+    grid-column: span 5;
+  }
+  #section-memo {
+    grid-column: span 12;
+  }
+}
+
+body.memo-focus #section-search,
+body.memo-focus #section-todo {
+  display: none !important;
+}
+
+body.memo-focus .app-stage {
+  max-width: 1460px;
+}
+
+.widget-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: calc(13px * var(--density)) calc(18px * var(--density));
+  border-bottom: 1px solid var(--border-1);
+  flex-wrap: wrap;
+}
+
+.widget-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 900;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+
+.widget-title-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.widget-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.widget-body {
+  padding: calc(16px * var(--density)) calc(18px * var(--density));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.widget-card.is-collapsed .widget-body {
+  display: none;
+}
+
+.widget-card.is-collapsed .widget-head {
+  border-bottom-color: transparent;
+}
+
+/* Help Popover Box */
+.help-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-1);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 0.82rem;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.help-box code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-1);
+  color: var(--text-1);
+  font-size: 0.78rem;
+}
+
+/* Quick Launch Search + Favorite Grid */
+.search-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-1);
+  background: var(--surface-2);
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.search-bar-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+  background: var(--surface-solid);
+}
+
+.search-engine-select {
+  border: 0;
+  background: var(--surface-3);
+  color: var(--text-1);
+  border-radius: var(--radius-xs);
+  padding: 7px 10px;
+  font: 800 0.82rem/1 var(--font-sans);
+  cursor: pointer;
+  outline: none;
+}
+
+.search-bar-wrap input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font: 500 0.92rem/1.4 var(--font-sans);
+  padding: 6px 4px;
+  outline: none;
+}
+
+.fav-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 10px;
+}
+
+.fav-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 82px;
+  padding: 12px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-1);
+  background: var(--surface-2);
+  color: var(--text-1);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform 0.16s var(--ease-spring),
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.fav-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-sm);
+}
+
+.fav-card.is-selecting {
+  border-style: dashed;
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.fav-card-ic {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.fav-card-name {
+  font-size: 0.8rem;
+  font-weight: 800;
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fav-editor {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-2);
+  background: var(--surface-3);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.fav-editor-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.icon-picker-grid {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+  border: 1px solid var(--border-1);
+}
+
+/* Smart Todo Widget */
+.todo-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.todo-progress-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.todo-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), #38bdf8);
+  transition: width 0.28s var(--ease-spring);
+}
+
+.todo-progress-label {
+  font-size: 0.76rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.todo-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 6px;
+}
+
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.todo-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-1);
+  border-left: 3px solid var(--border-2);
+  background: var(--surface-2);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.todo-item.priority-urgent {
+  border-left-color: var(--danger);
+}
+.todo-item.priority-high {
+  border-left-color: var(--warn);
+}
+.todo-item.priority-normal {
+  border-left-color: var(--accent);
+}
+.todo-item.completed {
+  opacity: 0.62;
+}
+
+.todo-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.todo-item-text {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-1);
+  word-break: break-word;
+}
+
+.todo-item.completed .todo-item-text {
+  text-decoration: line-through;
+  color: var(--text-3);
+}
+
+.todo-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.todo-item-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.todo-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 0.84rem;
+}
+
+/* Multi-Note Memo Widget */
+.memo-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.memo-select {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.memo-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.memo-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.memo-hit-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-1);
+  background: var(--surface-2);
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+}
+
+.memo-hit-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.memo-hit-btn small {
+  color: var(--text-3);
+  font-size: 0.76rem;
+}
+
+textarea.field.memo-textarea {
+  min-height: 320px;
+  height: clamp(340px, 42vh, 520px);
+  padding: 14px 16px;
+  line-height: 1.7;
+  font-size: 0.96rem;
+  resize: vertical;
+}
+
+body.memo-wide textarea.field.memo-textarea {
+  min-height: 460px;
+  height: clamp(480px, 62vh, 820px);
+}
+
+body.memo-focus textarea.field.memo-textarea {
+  min-height: 540px;
+  height: clamp(560px, 72vh, 960px);
+}
+
+.memo-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--text-3);
+}
+
+@media (max-width: 680px) {
+  .widget-head {
+    padding: 11px 13px;
+    gap: 8px;
+  }
+  .widget-actions {
+    gap: 4px;
+  }
+  .widget-actions .btn-sm {
+    min-height: 28px;
+    padding: 0 7px;
+    font-size: 0.74rem;
+  }
+  .widget-actions .btn-icon.btn-sm {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    padding: 0;
+  }
+  .todo-composer {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .todo-composer-sub {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .fav-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .fav-card {
+    min-height: 74px;
+    padding: 10px 6px;
+  }
+  .todo-item-controls select,
+  .todo-item-controls input {
+    display: none;
+  }
+}

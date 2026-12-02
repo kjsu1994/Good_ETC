@@ -284,6 +284,8 @@ EXE 또는 로컬 HTTP 서버로 실행하면 RPG 저장 데이터는 사용자 
 
 67차 게임 Arcade 2.0 전면 고도화로 풀스크린 아케이드 허브(`game/lobby.js`), 공통 파티클·카메라 쉐이크·히트스톱·Web Audio 프로시저럴 효과음 엔진(`game/fx.js`), 단일 상호 배타 드로어 HUD·멀티터치 듀얼 조이스틱 컨트롤러(`game/hud.js`)를 도입했습니다. `/game/` 진입 시 8종 게임을 바로 고르는 아케이드 로비가 열리며, 로컬 IP 직접 접속·EXE·GitHub Pages 환경을 자동 인식해 불필요한 설정/방화벽 UI를 숨깁니다. `100dvh`와 Safe-Area, 초슬림 상단바, 단일 드로어로 PC·모바일 화면 겹침과 가림을 제거했고, 포트리스 하단 콘솔/직접 드래그 조준, 디펜스 모바일 2탭 안전 배치, 아레나 듀얼 스틱, 파티 4종·RPG VFX/효과음까지 통합 고도화했습니다.
 
+68차 대시보드 Studio OS (`index.html`) 전면 개편 및 제로-빌드 모듈화로 기존 11,540줄 단일 모놀리식 `index.html`을 약 390줄 시맨틱 앱 셸과 `app/styles/*.css`, `app/core/*.js`, `app/widgets/dashboard.js`, `app/tools/*.js`로 분리했습니다. Font Awesome 5 외부 CDN을 인라인 SVG 아이콘 레지스트리(`app/core/icons.js`, 기존 즐겨찾기 `fa-*` 자동 매핑)로 대체해 오프라인·로컬 환경에서도 즉시 렌더링되며, PC는 접이식 좌측 레일 + 슬림 상단바 + 열린 도구 탭 + 2열 Bento 홈(할 일·Memo 나란히) + 풀-포커스 도구 워크스페이스로, 모바일은 하단 5탭 바와 바텀 도구 시트로 개편해 화면 겹침과 가림을 제거했습니다. 통합 입장 센터에는 현재 접속 경로를 자동 감지해 **로컬/PC IP 직접 접속**과 **GitHub Pages(`wss://` Cloudflare Tunnel) 접속** 방법을 나란히 안내하며, 기존 36개 `localStorage` 키와 `file://`·LAN HTTP·GitHub Pages·단일 EXE 4대 환경을 100% 호환 유지합니다.
+
 ### Windows 단일 EXE 런처
 
 `pyluncher/`에는 `index.html`과 `game/`을 단일 Windows EXE로 묶는 Python 런처가 있습니다. 사용자는 `GoodETC_Launcher.exe` 하나만 실행하면 게임 서버를 만들고 pywebview 창에서 바로 입장할 수 있습니다.

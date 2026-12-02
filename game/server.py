@@ -4094,6 +4094,19 @@ class ArenaServer:
             if home_path.is_file():
                 return home_path.resolve()
 
+        blocked = {".py", ".pyc", ".pyo"}
+        if path.startswith("/app/"):
+            app_root = (self.game_root.parent / "app").resolve()
+            relative_app = path.removeprefix("/app/")
+            app_file = (app_root / relative_app).resolve()
+            if (
+                app_root not in app_file.parents
+                or app_file.suffix.lower() in blocked
+                or "__pycache__" in app_file.parts
+            ):
+                return None
+            return app_file
+
         if path in ("", "/", "/game", "/game/"):
             relative = "index.html"
         elif path.startswith("/game/"):
@@ -4102,7 +4115,6 @@ class ArenaServer:
             relative = path.lstrip("/")
 
         file_path = (self.game_root / relative).resolve()
-        blocked = {".py", ".pyc", ".pyo"}
         if (
             self.game_root not in file_path.parents
             and file_path != self.game_root

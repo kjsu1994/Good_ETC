@@ -1,0 +1,879 @@
+/* =========================================================================
+   Good ETC Studio OS — Bento Home Dashboard Widgets
+   Clock & Weather + Quick Launch (Search + Favorites) + Smart Todo + Memo
+   ========================================================================= */
+(function () {
+  "use strict";
+
+  const App = window.GoodEtcApp;
+  const Icons = window.GoodEtcIcons;
+  const UI = window.GoodEtcUI;
+
+  const DEFAULT_FAVORITES = [
+    ["groupware", "그룹웨어", "https://imtplus.hanbiro.net", "fa-home"],
+    ["ctfmon", "CTFMON", "https://ctfmon.shop", "fa-envelope"],
+    ["inflearn", "인프런", "https://www.inflearn.com/", "fa-user-graduate"],
+    ["gemini", "Gemini", "https://gemini.google.com/app", "fa-robot"],
+    ["git", "Git", "http://192.168.1.146/Git", "fa-code-branch"],
+    [
+      "redmine",
+      "일일보고",
+      "http://192.168.1.74:8080/redmine/projects/satellite_division_mm/issues",
+      "fa-file-invoice",
+    ],
+    ["kcits", "정보원", "https://www.kcits.or.kr/", "fa-building"],
+    [
+      "admin",
+      "관리자",
+      "https://kcits.or.kr/admin/admin/adminList.php",
+      "fa-user-shield",
+    ],
+    [
+      "sema",
+      "과기공제회",
+      "https://www.sema.or.kr/sema/main/main.do",
+      "fa-microchip",
+    ],
+    ["sms", "문자전송", "https://messageme.co.kr/", "fa-sms"],
+  ];
+
+  const DEFAULT_SECTION_ORDER = [
+    "section-search",
+    "section-todo",
+    "section-memo",
+  ];
+
+  let weatherCache = { city: "", fetchedAt: 0 };
+  let favMode = ""; // "" | "edit" | "delete"
+  let favEditingId = "";
+  let todoFilter = "all"; // all | active | completed
+  let memoSearchTerm = "";
+
+  /* ---- Topbar Clock & Weather ---- */
+  function startClock() {
+    const el = document.getElementById("topbar-clock");
+    if (!el) return;
+    const days = ["일", "월", "화", "수", "목", "금", "토"];
+    const tick = () => {
+      const now = new Date();
+      const mm = now.getMonth() + 1;
+      const dd = now.getDate();
+      const day = days[now.getDay()];
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mi = String(now.getMinutes()).padStart(2, "0");
+      el.textContent = `${mm}/${dd} (${day}) ${hh}:${mi}`;
+    };
+    tick();
+    setInterval(tick, 10000);
+  }
+
+  async function refreshWeather(force = false) {
+    const box = document.getElementById("topbar-weather");
+    if (!box) return;
+    const prefs = App.loadUiPrefs();
+    const cityKey = prefs.weatherCity || "seoul";
+    const city = App.WEATHER_REGIONS[cityKey] || App.WEATHER_REGIONS.seoul;
+    const now = Date.now();
+    if (
+      !force &&
+      weatherCache.city === cityKey &&
+      now - weatherCache.fetchedAt < 15 * 60 * 1000
+    ) {
+      return;
+    }
+    box.innerHTML = `${Icons.svg("cloud", "svg-ic-sm")} <span>${App.escapeHtml(city.name)} ...</span>`;
+    try {
+      const url = `https://api.openweathermap.org/data/2.5/weather?lat=${city.lat}&lon=${city.lon}&appid=${App.WEATHER_API_KEY}&units=metric&lang=kr`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const temp = Math.round(data.main?.temp ?? 0);
+      const desc = data.weather?.[0]?.description || "";
+      const iconCode = data.weather?.[0]?.icon || "";
+      weatherCache = { city: cityKey, fetchedAt: now };
+      box.title = `${city.name} 현재 날씨: ${desc} (${temp}°C)`;
+      box.innerHTML = iconCode
+        ? `<img src="https://openweathermap.org/img/wn/${App.escapeHtml(iconCode)}.png" alt="" /> <span>${App.escapeHtml(city.name)} ${temp}°C</span>`
+        : `${Icons.svg("cloud", "svg-ic-sm")} <span>${App.escapeHtml(city.name)} ${temp}°C</span>`;
+    } catch (_err) {
+      box.title = "오프라인 또는 날씨 응답 지연";
+      box.innerHTML = `${Icons.svg("cloud", "svg-ic-sm")} <span>${App.escapeHtml(city.name)}</span>`;
+    }
+  }
+
+  /* ---- Section Ordering, Visibility & Collapse ---- */
+  function applySectionLayout() {
+    const grid = document.getElementById("bento-home");
+    if (!grid) return;
+    const savedOrder = App.storage.getJson(
+      App.STORAGE_KEYS.sectionOrder,
+      DEFAULT_SECTION_ORDER,
+    );
+    const order = Array.isArray(savedOrder)
+      ? savedOrder.filter((id) => DEFAULT_SECTION_ORDER.includes(id))
+      : [...DEFAULT_SECTION_ORDER];
+    for (const id of DEFAULT_SECTION_ORDER) {
+      if (!order.includes(id)) order.push(id);
+    }
+    const hidden = App.storage.getJson(App.STORAGE_KEYS.sectionHidden, {});
+    const collapsed = App.storage.getJson(App.STORAGE_KEYS.collapsed, {});
+
+    order.forEach((id) => {
+      const card = document.getElementById(id);
+      if (!card) return;
+      grid.appendChild(card);
+      card.classList.toggle("is-hidden", Boolean(hidden[id]));
+      card.classList.toggle("is-collapsed", Boolean(collapsed[id]));
+      const colBtn = card.querySelector("[data-card-collapse]");
+      if (colBtn) {
+        colBtn.innerHTML = Icons.svg(
+          collapsed[id] ? "chevronDown" : "chevronUp",
+          "svg-ic-sm",
+        );
+      }
+    });
+  }
+
+  function moveSection(id, dir) {
+    const saved = App.storage.getJson(
+      App.STORAGE_KEYS.sectionOrder,
+      DEFAULT_SECTION_ORDER,
+    );
+    const order = Array.isArray(saved)
+      ? [...saved]
+      : [...DEFAULT_SECTION_ORDER];
+    for (const key of DEFAULT_SECTION_ORDER) {
+      if (!order.includes(key)) order.push(key);
+    }
+    const idx = order.indexOf(id);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= order.length) return;
+    [order[idx], order[target]] = [order[target], order[idx]];
+    App.storage.setJson(App.STORAGE_KEYS.sectionOrder, order);
+    applySectionLayout();
+  }
+
+  function toggleSectionCollapse(id) {
+    const collapsed = App.storage.getJson(App.STORAGE_KEYS.collapsed, {});
+    collapsed[id] = !collapsed[id];
+    App.storage.setJson(App.STORAGE_KEYS.collapsed, collapsed);
+    applySectionLayout();
+  }
+
+  /* ---- Widget 1: Quick Launch (Search + Favorites) ---- */
+  function loadFavorites() {
+    const saved = App.storage.getJson(App.STORAGE_KEYS.favorites, null);
+    const list = Array.isArray(saved)
+      ? saved
+      : DEFAULT_FAVORITES.map(([id, title, url, icon]) => ({
+          id,
+          key: id,
+          title,
+          url,
+          icon,
+        }));
+    return list
+      .map((item) => ({
+        id: String(
+          item.id || `fav_${Date.now()}_${Math.random().toString(16).slice(2)}`,
+        ),
+        key: String(item.key || ""),
+        title: String(item.title || item.name || "").trim(),
+        url: String(item.url || "").trim(),
+        icon: String(item.icon || "link").trim() || "link",
+      }))
+      .filter((x) => x.title && x.url);
+  }
+
+  function saveFavorites(list) {
+    App.storage.setJson(App.STORAGE_KEYS.favorites, list);
+  }
+
+  function renderQuickLaunch() {
+    const grid = document.getElementById("fav-grid");
+    if (!grid) return;
+    const favs = loadFavorites();
+
+    document
+      .getElementById("btn-fav-edit-mode")
+      ?.classList.toggle("is-active", favMode === "edit");
+    document
+      .getElementById("btn-fav-del-mode")
+      ?.classList.toggle("is-active", favMode === "delete");
+
+    const hint = document.getElementById("fav-mode-hint");
+    if (hint) {
+      if (favMode === "edit") {
+        hint.textContent = "수정할 즐겨찾기 카드를 클릭하세요.";
+        hint.classList.remove("hidden");
+      } else if (favMode === "delete") {
+        hint.textContent = "삭제할 즐겨찾기 카드를 클릭하세요.";
+        hint.classList.remove("hidden");
+      } else {
+        hint.classList.add("hidden");
+      }
+    }
+
+    grid.innerHTML = favs
+      .map(
+        (f) => `
+      <a class="fav-card ${favMode ? "is-selecting" : ""}" href="${App.escapeHtml(App.normalizeUrl(f.url))}" target="_blank" rel="noopener noreferrer" data-fav-id="${App.escapeHtml(f.id)}" title="${App.escapeHtml(f.title)} (${App.escapeHtml(f.url)})">
+        <span class="fav-card-ic">${Icons.svg(f.icon)}</span>
+        <span class="fav-card-name">${App.escapeHtml(f.title)}</span>
+      </a>
+    `,
+      )
+      .join("");
+
+    grid.querySelectorAll("[data-fav-id]").forEach((card) => {
+      card.addEventListener("click", async (e) => {
+        if (!favMode) return;
+        e.preventDefault();
+        const id = card.dataset.favId;
+        const list = loadFavorites();
+        const target = list.find((x) => x.id === id);
+        if (!target) return;
+
+        if (favMode === "edit") {
+          openFavEditor(target);
+        } else if (favMode === "delete") {
+          const ok = await UI.showConfirm(
+            "즐겨찾기 삭제",
+            `'${target.title}' 즐겨찾기를 삭제할까요?`,
+            { danger: true, okText: "삭제" },
+          );
+          if (!ok) return;
+          saveFavorites(list.filter((x) => x.id !== id));
+          favMode = "";
+          renderQuickLaunch();
+          UI.showToast(`'${target.title}' 삭제 완료`, "info");
+        }
+      });
+    });
+  }
+
+  function openFavEditor(existing = null) {
+    const wrap = document.getElementById("fav-editor-wrap");
+    if (!wrap) return;
+    favEditingId = existing ? existing.id : "";
+    let selectedIcon = existing ? Icons.resolveName(existing.icon) : "link";
+
+    const renderPicker = () =>
+      Icons.PICKER_ICONS.map(
+        (name) =>
+          `<button type="button" class="btn btn-sm btn-icon ${name === selectedIcon ? "is-active" : ""}" data-pick-ic="${name}" title="${name}">${Icons.svg(name, "svg-ic-sm")}</button>`,
+      ).join("");
+
+    wrap.classList.remove("hidden");
+    wrap.innerHTML = `
+      <div class="fav-editor">
+        <input type="text" class="field" id="fav-ed-title" placeholder="이름 (예: GitHub)" value="${App.escapeHtml(existing?.title || "")}" />
+        <input type="text" class="field" id="fav-ed-url" placeholder="URL (예: https://github.com)" value="${App.escapeHtml(existing?.url || "")}" />
+        <div class="icon-picker-grid" id="fav-ed-icons">${renderPicker()}</div>
+        <div class="fav-editor-actions">
+          <span class="badge">${existing ? "즐겨찾기 수정" : "새 즐겨찾기 추가"}</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-sm" id="fav-ed-cancel">취소</button>
+            <button type="button" class="btn btn-sm btn-primary" id="fav-ed-save">저장</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const iconBox = wrap.querySelector("#fav-ed-icons");
+    iconBox.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pick-ic]");
+      if (!btn) return;
+      selectedIcon = btn.dataset.pickIc;
+      iconBox.innerHTML = renderPicker();
+    });
+
+    wrap.querySelector("#fav-ed-cancel").onclick = () => {
+      wrap.classList.add("hidden");
+      favEditingId = "";
+      favMode = "";
+      renderQuickLaunch();
+    };
+
+    wrap.querySelector("#fav-ed-save").onclick = () => {
+      const title = wrap.querySelector("#fav-ed-title").value.trim();
+      const url = App.normalizeUrl(
+        wrap.querySelector("#fav-ed-url").value.trim(),
+      );
+      if (!title || !url) {
+        UI.showToast("이름과 URL을 모두 입력해주세요.", "warn");
+        return;
+      }
+      const list = loadFavorites();
+      if (favEditingId) {
+        const idx = list.findIndex((x) => x.id === favEditingId);
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], title, url, icon: selectedIcon };
+        }
+      } else {
+        list.push({
+          id: `fav_${Date.now()}`,
+          key: "",
+          title,
+          url,
+          icon: selectedIcon,
+        });
+      }
+      saveFavorites(list);
+      wrap.classList.add("hidden");
+      favEditingId = "";
+      favMode = "";
+      renderQuickLaunch();
+      UI.showToast(
+        existing ? "즐겨찾기를 수정했습니다." : "즐겨찾기를 추가했습니다.",
+        "success",
+      );
+    };
+    wrap.querySelector("#fav-ed-title").focus();
+  }
+
+  function initQuickLaunch() {
+    const form = document.getElementById("quick-search-form");
+    const engine = document.getElementById("quick-search-engine");
+    const input = document.getElementById("quick-search-input");
+    form?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = input.value.trim();
+      if (!q) return;
+      const url =
+        engine.value === "naver"
+          ? `https://search.naver.com/search.naver?query=${encodeURIComponent(q)}`
+          : `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+      window.open(url, "_blank", "noopener,noreferrer");
+    });
+
+    document.getElementById("btn-fav-add")?.addEventListener("click", () => {
+      favMode = "";
+      openFavEditor(null);
+    });
+    document
+      .getElementById("btn-fav-edit-mode")
+      ?.addEventListener("click", () => {
+        document.getElementById("fav-editor-wrap")?.classList.add("hidden");
+        favMode = favMode === "edit" ? "" : "edit";
+        renderQuickLaunch();
+      });
+    document
+      .getElementById("btn-fav-del-mode")
+      ?.addEventListener("click", () => {
+        document.getElementById("fav-editor-wrap")?.classList.add("hidden");
+        favMode = favMode === "delete" ? "" : "delete";
+        renderQuickLaunch();
+      });
+    document
+      .getElementById("btn-fav-reset")
+      ?.addEventListener("click", async () => {
+        const ok = await UI.showConfirm(
+          "즐겨찾기 초기화",
+          "즐겨찾기 목록을 기본값으로 되돌릴까요?",
+          { danger: true, okText: "초기화" },
+        );
+        if (!ok) return;
+        App.storage.remove(App.STORAGE_KEYS.favorites);
+        favMode = "";
+        document.getElementById("fav-editor-wrap")?.classList.add("hidden");
+        renderQuickLaunch();
+        UI.showToast("기본 즐겨찾기로 복원했습니다.", "success");
+      });
+
+    renderQuickLaunch();
+  }
+
+  /* ---- Widget 2: Smart Todo ---- */
+  function loadTodos() {
+    const list = App.storage.getJson(App.STORAGE_KEYS.todos, []);
+    if (!Array.isArray(list)) return [];
+    return list.map((t, idx) => ({
+      id: t.id || `todo_${Date.now()}_${idx}`,
+      text: String(t.text || ""),
+      completed: Boolean(t.completed),
+      due: String(t.due || ""),
+      priority: ["low", "normal", "high", "urgent"].includes(t.priority)
+        ? t.priority
+        : "normal",
+    }));
+  }
+
+  function saveTodos(list) {
+    App.storage.setJson(App.STORAGE_KEYS.todos, list);
+  }
+
+  function addTodoItem(text, due = "", priority = "normal") {
+    const clean = String(text || "").trim();
+    if (!clean) return false;
+    const list = loadTodos();
+    list.unshift({
+      id: `todo_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+      text: clean,
+      completed: false,
+      due,
+      priority,
+    });
+    saveTodos(list);
+    renderTodos();
+    return true;
+  }
+
+  function renderTodos() {
+    const listEl = document.getElementById("todo-list");
+    const barFill = document.getElementById("todo-progress-fill");
+    const barLabel = document.getElementById("todo-progress-label");
+    if (!listEl) return;
+
+    const all = loadTodos();
+    const doneCount = all.filter((t) => t.completed).length;
+    const pct = all.length ? Math.round((doneCount / all.length) * 100) : 0;
+    if (barFill) barFill.style.width = `${pct}%`;
+    if (barLabel)
+      barLabel.textContent = `${doneCount}/${all.length} 완료 (${pct}%)`;
+
+    document.querySelectorAll("[data-todo-filter]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.todoFilter === todoFilter);
+    });
+
+    const priorityRank = { urgent: 0, high: 1, normal: 2, low: 3 };
+    const filtered = all
+      .filter((t) => {
+        if (todoFilter === "active") return !t.completed;
+        if (todoFilter === "completed") return t.completed;
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.completed !== b.completed) return a.completed ? 1 : -1;
+        return (
+          (priorityRank[a.priority] ?? 2) - (priorityRank[b.priority] ?? 2)
+        );
+      });
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<li class="todo-empty">${all.length ? "해당 필터에 표시할 항목이 없습니다." : "오늘 할 일을 추가해 하루를 시작해보세요."}</li>`;
+      return;
+    }
+
+    const prioLabel = {
+      urgent: ["긴급", "badge-danger"],
+      high: ["높음", "badge-warn"],
+      normal: ["보통", "badge-ok"],
+      low: ["낮음", ""],
+    };
+    const today = new Date().toISOString().slice(0, 10);
+
+    listEl.innerHTML = filtered
+      .map((t) => {
+        const [pText, pCls] = prioLabel[t.priority] || prioLabel.normal;
+        const overdue = t.due && !t.completed && t.due < today;
+        return `
+        <li class="todo-item priority-${t.priority} ${t.completed ? "completed" : ""}" data-todo-id="${App.escapeHtml(t.id)}">
+          <input type="checkbox" ${t.completed ? "checked" : ""} data-todo-toggle style="width:18px;height:18px;accent-color:var(--accent);cursor:pointer;" />
+          <div class="todo-item-main">
+            <span class="todo-item-text">${App.escapeHtml(t.text)}</span>
+            <div class="todo-item-meta">
+              <span class="badge ${pCls}">${pText}</span>
+              ${t.due ? `<span class="badge ${overdue ? "badge-danger" : ""}">${overdue ? "지남 " : ""}${App.escapeHtml(t.due)}</span>` : ""}
+            </div>
+          </div>
+          <div class="todo-item-controls">
+            <select class="field" data-todo-prio style="min-height:30px;padding:2px 6px;width:auto;font-size:0.75rem;">
+              <option value="urgent" ${t.priority === "urgent" ? "selected" : ""}>긴급</option>
+              <option value="high" ${t.priority === "high" ? "selected" : ""}>높음</option>
+              <option value="normal" ${t.priority === "normal" ? "selected" : ""}>보통</option>
+              <option value="low" ${t.priority === "low" ? "selected" : ""}>낮음</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-icon btn-ghost" data-todo-del title="삭제" aria-label="삭제">${Icons.svg("trash", "svg-ic-sm")}</button>
+          </div>
+        </li>
+      `;
+      })
+      .join("");
+  }
+
+  function initTodos() {
+    const input = document.getElementById("todo-input");
+    const due = document.getElementById("todo-due");
+    const prio = document.getElementById("todo-prio");
+    const addBtn = document.getElementById("btn-todo-add");
+
+    const submit = () => {
+      if (!input) return;
+      if (addTodoItem(input.value, due?.value || "", prio?.value || "normal")) {
+        input.value = "";
+        input.focus();
+      }
+    };
+    addBtn?.addEventListener("click", submit);
+    input?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+
+    document.querySelectorAll("[data-todo-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        todoFilter = btn.dataset.todoFilter;
+        renderTodos();
+      });
+    });
+
+    document
+      .getElementById("btn-todo-clear-done")
+      ?.addEventListener("click", () => {
+        const list = loadTodos();
+        const remaining = list.filter((t) => !t.completed);
+        if (remaining.length === list.length) {
+          UI.showToast("삭제할 완료 항목이 없습니다.", "info");
+          return;
+        }
+        saveTodos(remaining);
+        renderTodos();
+        UI.showToast("완료된 할 일을 정리했습니다.", "success");
+      });
+
+    const listEl = document.getElementById("todo-list");
+    listEl?.addEventListener("change", (e) => {
+      const li = e.target.closest("[data-todo-id]");
+      if (!li) return;
+      const id = li.dataset.todoId;
+      const list = loadTodos();
+      const item = list.find((t) => t.id === id);
+      if (!item) return;
+      if (e.target.matches("[data-todo-toggle]")) {
+        item.completed = e.target.checked;
+        saveTodos(list);
+        renderTodos();
+      } else if (e.target.matches("[data-todo-prio]")) {
+        item.priority = e.target.value;
+        saveTodos(list);
+        renderTodos();
+      }
+    });
+
+    listEl?.addEventListener("click", (e) => {
+      const delBtn = e.target.closest("[data-todo-del]");
+      if (!delBtn) return;
+      const li = delBtn.closest("[data-todo-id]");
+      if (!li) return;
+      const list = loadTodos().filter((t) => t.id !== li.dataset.todoId);
+      saveTodos(list);
+      renderTodos();
+    });
+
+    window.addEventListener("goodetc:quick-add-todo", (e) => {
+      if (e.detail?.text) addTodoItem(e.detail.text);
+    });
+
+    renderTodos();
+  }
+
+  /* ---- Widget 3: Multi-Note Memo ---- */
+  function loadMemos() {
+    let notes = App.storage.getJson(App.STORAGE_KEYS.memoNotes, null);
+    if (!Array.isArray(notes) || !notes.length) {
+      notes = [{ id: "memo_default", title: "기본 메모", content: "" }];
+      App.storage.setJson(App.STORAGE_KEYS.memoNotes, notes);
+    }
+    return notes.map((n, idx) => ({
+      id: String(n.id || `memo_${idx}`),
+      title: String(n.title || `메모 ${idx + 1}`),
+      content: String(n.content || ""),
+    }));
+  }
+
+  function saveMemos(notes, activeId) {
+    App.storage.setJson(App.STORAGE_KEYS.memoNotes, notes);
+    if (activeId) App.storage.set(App.STORAGE_KEYS.memoActive, activeId);
+  }
+
+  function getActiveMemo(notes) {
+    const activeId = App.storage.get(App.STORAGE_KEYS.memoActive, "");
+    return notes.find((n) => n.id === activeId) || notes[0];
+  }
+
+  function updateMemoStats(text) {
+    const stats = document.getElementById("memo-stats");
+    if (!stats) return;
+    const str = String(text || "");
+    const lines = str ? str.split("\n").length : 0;
+    stats.textContent = `${str.length.toLocaleString()}자 · ${lines}줄`;
+  }
+
+  function renderMemoHits(notes) {
+    const box = document.getElementById("memo-hits");
+    if (!box) return;
+    const q = memoSearchTerm.trim().toLowerCase();
+    if (!q) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const hits = notes.filter(
+      (n) =>
+        n.title.toLowerCase().includes(q) ||
+        n.content.toLowerCase().includes(q),
+    );
+    box.classList.remove("hidden");
+    if (!hits.length) {
+      box.innerHTML = `<div class="badge">일치하는 메모 없음</div>`;
+      return;
+    }
+    box.innerHTML = hits
+      .slice(0, 6)
+      .map((n) => {
+        const idx = n.content.toLowerCase().indexOf(q);
+        const snippet =
+          idx >= 0
+            ? n.content.slice(Math.max(0, idx - 18), idx + q.length + 42)
+            : n.content.slice(0, 60);
+        return `
+        <button type="button" class="memo-hit-btn" data-hit-memo="${App.escapeHtml(n.id)}">
+          <strong>${App.escapeHtml(n.title)}</strong>
+          <small>${App.escapeHtml(snippet || "(내용 없음)")}</small>
+        </button>
+      `;
+      })
+      .join("");
+    box.querySelectorAll("[data-hit-memo]").forEach((btn) => {
+      btn.onclick = () => {
+        App.storage.set(App.STORAGE_KEYS.memoActive, btn.dataset.hitMemo);
+        renderMemos();
+      };
+    });
+  }
+
+  function renderMemos() {
+    const select = document.getElementById("memo-select");
+    const textarea = document.getElementById("memo-textarea");
+    if (!select || !textarea) return;
+    const notes = loadMemos();
+    const active = getActiveMemo(notes);
+    App.storage.set(App.STORAGE_KEYS.memoActive, active.id);
+
+    select.innerHTML = notes
+      .map(
+        (n) =>
+          `<option value="${App.escapeHtml(n.id)}" ${n.id === active.id ? "selected" : ""}>${App.escapeHtml(n.title)}</option>`,
+      )
+      .join("");
+    if (textarea.value !== active.content) {
+      textarea.value = active.content;
+    }
+    updateMemoStats(active.content);
+    renderMemoHits(notes);
+  }
+
+  function initMemos() {
+    const select = document.getElementById("memo-select");
+    const textarea = document.getElementById("memo-textarea");
+    const search = document.getElementById("memo-search");
+
+    select?.addEventListener("change", () => {
+      App.storage.set(App.STORAGE_KEYS.memoActive, select.value);
+      renderMemos();
+    });
+
+    const persistDraft = App.debounce(() => {
+      const notes = loadMemos();
+      const active = getActiveMemo(notes);
+      active.content = textarea.value;
+      saveMemos(notes, active.id);
+    }, 180);
+
+    textarea?.addEventListener("input", () => {
+      updateMemoStats(textarea.value);
+      persistDraft();
+    });
+
+    search?.addEventListener("input", () => {
+      memoSearchTerm = search.value;
+      renderMemoHits(loadMemos());
+    });
+
+    document
+      .getElementById("btn-memo-new")
+      ?.addEventListener("click", async () => {
+        const title = await UI.showPrompt(
+          "새 메모 만들기",
+          "메모 제목을 입력하세요.",
+          `메모 ${loadMemos().length + 1}`,
+        );
+        if (!title || !title.trim()) return;
+        const notes = loadMemos();
+        const next = {
+          id: `memo_${Date.now()}`,
+          title: title.trim(),
+          content: "",
+        };
+        notes.unshift(next);
+        saveMemos(notes, next.id);
+        renderMemos();
+        textarea?.focus();
+      });
+
+    document
+      .getElementById("btn-memo-rename")
+      ?.addEventListener("click", async () => {
+        const notes = loadMemos();
+        const active = getActiveMemo(notes);
+        const nextTitle = await UI.showPrompt(
+          "메모 이름 변경",
+          "",
+          active.title,
+        );
+        if (!nextTitle || !nextTitle.trim()) return;
+        active.title = nextTitle.trim();
+        saveMemos(notes, active.id);
+        renderMemos();
+      });
+
+    document.getElementById("btn-memo-dup")?.addEventListener("click", () => {
+      const notes = loadMemos();
+      const active = getActiveMemo(notes);
+      const copy = {
+        id: `memo_${Date.now()}`,
+        title: `${active.title} (사본)`,
+        content: active.content,
+      };
+      notes.unshift(copy);
+      saveMemos(notes, copy.id);
+      renderMemos();
+      UI.showToast("메모를 복제했습니다.", "success");
+    });
+
+    document
+      .getElementById("btn-memo-del")
+      ?.addEventListener("click", async () => {
+        const notes = loadMemos();
+        if (notes.length <= 1) {
+          UI.showToast("마지막 메모는 삭제할 수 없습니다.", "warn");
+          return;
+        }
+        const active = getActiveMemo(notes);
+        const ok = await UI.showConfirm(
+          "메모 삭제",
+          `'${active.title}' 메모를 삭제할까요?`,
+          { danger: true, okText: "삭제" },
+        );
+        if (!ok) return;
+        const next = notes.filter((n) => n.id !== active.id);
+        saveMemos(next, next[0].id);
+        renderMemos();
+        UI.showToast("메모를 삭제했습니다.", "info");
+      });
+
+    document.getElementById("btn-memo-stamp")?.addEventListener("click", () => {
+      if (!textarea) return;
+      const stamp = `[${new Date().toLocaleString("ko-KR")}] `;
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? start;
+      textarea.value =
+        textarea.value.slice(0, start) + stamp + textarea.value.slice(end);
+      textarea.selectionStart = textarea.selectionEnd = start + stamp.length;
+      textarea.dispatchEvent(new Event("input"));
+      textarea.focus();
+    });
+
+    document.getElementById("btn-memo-check")?.addEventListener("click", () => {
+      if (!textarea) return;
+      const prefix =
+        textarea.value && !textarea.value.endsWith("\n")
+          ? "\n- [ ] "
+          : "- [ ] ";
+      textarea.value += prefix;
+      textarea.dispatchEvent(new Event("input"));
+      textarea.focus();
+    });
+
+    document
+      .getElementById("btn-memo-export")
+      ?.addEventListener("click", () => {
+        const active = getActiveMemo(loadMemos());
+        App.downloadFile(`${active.title || "memo"}.txt`, active.content);
+        UI.showToast("메모를 TXT 파일로 저장했습니다.", "success");
+      });
+
+    const wideBtn = document.getElementById("btn-memo-wide");
+    const focusBtn = document.getElementById("btn-memo-focus");
+    wideBtn?.addEventListener("click", () => {
+      const next = document.body.classList.toggle("memo-wide");
+      if (next) {
+        document.body.classList.remove("memo-focus");
+        focusBtn?.classList.remove("is-active");
+      }
+      wideBtn.classList.toggle("is-active", next);
+    });
+    focusBtn?.addEventListener("click", () => {
+      const next = document.body.classList.toggle("memo-focus");
+      if (next) {
+        document.body.classList.remove("memo-wide");
+        wideBtn?.classList.remove("is-active");
+      }
+      focusBtn.classList.toggle("is-active", next);
+    });
+
+    window.addEventListener("goodetc:select-memo", (e) => {
+      if (e.detail?.id) {
+        App.storage.set(App.STORAGE_KEYS.memoActive, e.detail.id);
+        renderMemos();
+        textarea?.focus();
+      }
+    });
+
+    renderMemos();
+  }
+
+  /* ---- Card Shared Chrome (Move Up/Down, Collapse, Help) ---- */
+  function wireWidgetChrome() {
+    document.querySelectorAll("[data-card-up]").forEach((btn) => {
+      btn.onclick = () => moveSection(btn.closest(".widget-card").id, -1);
+    });
+    document.querySelectorAll("[data-card-down]").forEach((btn) => {
+      btn.onclick = () => moveSection(btn.closest(".widget-card").id, 1);
+    });
+    document.querySelectorAll("[data-card-collapse]").forEach((btn) => {
+      btn.onclick = () => toggleSectionCollapse(btn.closest(".widget-card").id);
+    });
+    document.querySelectorAll("[data-card-help]").forEach((btn) => {
+      btn.onclick = () => {
+        const card = btn.closest(".widget-card");
+        const box = card?.querySelector("[data-card-help-box]");
+        if (!box) return;
+        const hidden = box.classList.toggle("hidden");
+        btn.classList.toggle("is-active", !hidden);
+      };
+    });
+  }
+
+  function initDashboard() {
+    startClock();
+    refreshWeather(false);
+    wireWidgetChrome();
+    applySectionLayout();
+    initQuickLaunch();
+    initTodos();
+    initMemos();
+
+    window.addEventListener("goodetc:sections-changed", applySectionLayout);
+    window.addEventListener("goodetc:weather-refresh", () =>
+      refreshWeather(true),
+    );
+    window.addEventListener("goodetc:app-refresh", () => {
+      applySectionLayout();
+      renderQuickLaunch();
+      renderTodos();
+      renderMemos();
+      refreshWeather(false);
+    });
+  }
+
+  window.GoodEtcDashboard = {
+    initDashboard,
+    renderQuickLaunch,
+    renderTodos,
+    renderMemos,
+  };
+})();
