@@ -1,4 +1,17 @@
 (() => {
+  const DEFAULT_CLOUD_HUB_HOST = "good-etc-hub.onrender.com";
+  const CLOUD_HUB_STORAGE_KEY = "goodetc_cloud_hub_host_v1";
+
+  function getSavedCloudHubHost() {
+    try {
+      const saved = String(
+        window.localStorage.getItem(CLOUD_HUB_STORAGE_KEY) || "",
+      ).trim();
+      if (saved) return saved;
+    } catch {}
+    return DEFAULT_CLOUD_HUB_HOST;
+  }
+
   const HTML_ESCAPE_MAP = {
     "&": "&amp;",
     "<": "&lt;",
@@ -147,12 +160,7 @@
         .toLowerCase()
         .endsWith(".github.io")
     ) {
-      try {
-        const savedCloud = String(
-          window.localStorage.getItem("goodetc_cloud_hub_host_v1") || "",
-        ).trim();
-        if (savedCloud) rawHost = savedCloud;
-      } catch {}
+      rawHost = getSavedCloudHubHost();
     }
     let origin = "";
 
@@ -445,7 +453,14 @@
       defaultOriginWs = /^(?:https?|wss?):\/\//i.test(h)
         ? normalizeWsOrigin(h)
         : `${isHttps || p === "443" ? "wss" : "ws"}://${h}${p === "443" || p === "80" ? "" : `:${p}`}`;
-    } else if (!isFile && !isGithubPages && hostname) {
+    } else if (isGithubPages) {
+      const cloudHost = getSavedCloudHubHost();
+      if (cloudHost) {
+        defaultOriginWs = /^(?:https?|wss?):\/\//i.test(cloudHost)
+          ? normalizeWsOrigin(cloudHost)
+          : `wss://${cloudHost}`;
+      }
+    } else if (!isFile && hostname) {
       defaultOriginWs = `${isHttps ? "wss" : "ws"}://${window.location.host}`;
     }
 

@@ -78,7 +78,7 @@
         ${buildToolHeader(this, {
           extraActionsHtml: `<button type="button" class="btn btn-sm" id="btn-game-goto-lan">${Icons.svg("wifi", "svg-ic-sm")} 통합 입장 센터</button>`,
           helpHtml:
-            "<div><strong>솔로 플레이</strong>는 서버 없이 어디서나(파일·로컬·GitHub Pages) 즉시 실행됩니다. <strong>멀티 플레이</strong>는 로컬 PC IP 접속 시 <code>game/server.py</code>(포트 7000)로, GitHub Pages 접속 시 <code>wss://</code> 터널 주소로 연결할 수 있습니다.</div>",
+            "<div><strong>솔로 플레이</strong>는 서버 없이 어디서나(파일·로컬·GitHub Pages) 즉시 실행됩니다. <strong>멀티 플레이</strong>는 로컬 PC IP 접속 시 <code>game/server.py</code>(포트 7000)로, GitHub Pages 접속 시 기본 클라우드 서버(<code>good-etc-hub.onrender.com</code>)로 자동 연결되며 필요 시 주소를 직접 수정할 수 있습니다.</div>",
         })}
 
         <div class="game-hero-strip">
@@ -87,6 +87,7 @@
               <strong style="font-size:1.05rem;">Good ETC Arcade 2.0</strong>
               <span class="badge ${env.badgeClass}">${App.escapeHtml(env.label)}</span>
               <span class="badge badge-ok">8종 게임 준비 완료</span>
+              ${env.needsWss ? `<span class="badge badge-info">클라우드 기본: ${App.escapeHtml(savedCloud)}</span>` : ""}
             </div>
             <div style="font-size:0.84rem;color:var(--text-2);">로비에서 원하는 게임을 고르거나, 아래 덱에서 솔로/멀티로 바로 입장하세요.</div>
           </div>
@@ -104,15 +105,17 @@
               <button type="button" class="btn btn-sm btn-primary" id="btn-game-solo">${Icons.svg("play", "svg-ic-sm")} 혼자하기 (솔로)</button>
               <button type="button" class="btn btn-sm" id="btn-game-host">방 만들기 (호스트)</button>
               <button type="button" class="btn btn-sm" id="btn-game-join">서버 입장하기</button>
+              <button type="button" class="btn btn-sm" id="btn-game-wake">${Icons.svg("activity", "svg-ic-sm")} 서버 확인</button>
+              <button type="button" class="btn btn-sm" id="btn-game-save-host">${Icons.svg("cloud", "svg-ic-sm")} 기본값 저장</button>
             </div>
           </div>
           <div class="form-grid-2">
             <div>
-              <label class="setting-label"><span>멀티 서버 호스트 (로컬 IP 또는 클라우드 Render 도메인)</span></label>
-              <input id="game-host-in" class="field is-mono" value="${App.escapeHtml(env.needsWss ? savedCloud : env.defaultHost || "127.0.0.1")}" placeholder="${env.needsWss ? "예: good-etc-hub.onrender.com" : "예: 192.168.1.50"}" />
+              <label class="setting-label"><span>멀티 서버 호스트 (${env.needsWss ? "기본 클라우드 · 필요 시 수정" : "로컬 PC IP 또는 클라우드 도메인"})</span></label>
+              <input id="game-host-in" class="field is-mono" value="${App.escapeHtml(env.needsWss ? savedCloud : env.defaultHost || "127.0.0.1")}" placeholder="${env.needsWss ? "good-etc-hub.onrender.com" : "예: 192.168.1.50"}" />
             </div>
             <div>
-              <label class="setting-label"><span>포트 (기본 7000, wss는 443)</span></label>
+              <label class="setting-label"><span>포트 (로컬 7000, 클라우드 HTTPS는 443)</span></label>
               <input id="game-port-in" class="field is-mono" value="${App.escapeHtml(env.needsWss ? "443" : env.defaultPort || "7000")}" />
             </div>
           </div>
@@ -174,14 +177,28 @@
       function buildGameHref(mode) {
         const base = `${App.gameBaseDirHref()}index.html`;
         const params = new URLSearchParams();
-        if (selectedGame) params.set("game", selectedGame);
-        if (mode) params.set("mode", mode);
-        if (mode !== "solo") {
+        if (selectedGame && selectedGame !== "arena") {
+          params.set("game", selectedGame);
+        }
+        if (mode === "solo" || selectedGame === "rpg") {
+          params.set("mode", "solo");
+        } else {
+          params.set("mode", "multi");
+          if (mode === "host" && selectedGame === "fortress") {
+            params.set("role", "host");
+          }
           const ep = App.parseNetworkEndpoint(hostEl.value, portEl.value, {
             path: "/ws",
           });
           if (ep.host) params.set("host", ep.host);
           if (ep.port) params.set("port", ep.port);
+          if (ep.isSecure) {
+            params.set(
+              "server",
+              `wss://${ep.host}${ep.port === "443" ? "" : `:${ep.port}`}`,
+            );
+          }
+          params.set("auto", "1");
         }
         return `${base}?${params.toString()}`;
       }
@@ -195,7 +212,14 @@
       }
 
       root.querySelector("#btn-open-arcade").onclick = () => {
-        openGameUrl(`${App.gameBaseDirHref()}index.html`);
+        const ep = App.parseNetworkEndpoint(hostEl.value, portEl.value, {
+          path: "/hub",
+        });
+        const qs =
+          ep.host && env.needsWss
+            ? `?server=${encodeURIComponent(`wss://${ep.host}${ep.port === "443" ? "" : `:${ep.port}`}`)}`
+            : "";
+        openGameUrl(`${App.gameBaseDirHref()}index.html${qs}`);
       };
       root.querySelector("#btn-game-solo").onclick = () =>
         openGameUrl(buildGameHref("solo"));
@@ -203,6 +227,29 @@
         openGameUrl(buildGameHref("host"));
       root.querySelector("#btn-game-join").onclick = () =>
         openGameUrl(buildGameHref("join"));
+      root.querySelector("#btn-game-wake").onclick = async () => {
+        const ep = App.parseNetworkEndpoint(hostEl.value, portEl.value, {
+          path: "/hub",
+        });
+        statusEl.textContent = `서버 확인 중... (${ep.display})`;
+        const res = await App.wakeCloudServer(ep);
+        if (res.ok) {
+          statusEl.textContent = `서버 온라인 (${res.elapsedMs}ms · 열린 방 ${res.rooms}개)`;
+          UI.showToast(`게임 서버 응답 정상 (${res.elapsedMs}ms)!`, "success");
+        } else {
+          statusEl.textContent = `서버 응답 없음 (${res.error})`;
+          UI.showToast(`서버 확인 실패: ${res.error}`, "warn");
+        }
+      };
+      root.querySelector("#btn-game-save-host").onclick = () => {
+        const saved = App.setCloudHubHost(hostEl.value);
+        UI.showToast(
+          saved
+            ? `기본 서버 주소를 저장했습니다: ${saved}`
+            : `기본값(${App.DEFAULT_CLOUD_HUB_HOST})으로 복원했습니다.`,
+          "success",
+        );
+      };
       root.querySelector("#btn-game-goto-lan").onclick = () =>
         UI.openTool("lanCenter");
 

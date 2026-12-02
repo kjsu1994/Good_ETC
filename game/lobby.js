@@ -31,8 +31,9 @@
     storage.getItem("lan_socket_name_v1") ||
     storage.getItem("lan_arena_name") ||
     "플레이어";
-  const savedServer =
-    env.defaultOriginWs || storage.getItem("arcade_online_server_v1") || "";
+  const savedServer = env.isGithubPages
+    ? storage.getItem("arcade_online_server_v1") || env.defaultOriginWs || ""
+    : env.defaultOriginWs || storage.getItem("arcade_online_server_v1") || "";
 
   let activeFilter = "all";
   let hubSocket = null;
@@ -41,7 +42,7 @@
 
   function envDescription() {
     if (env.isGithubPages) {
-      return "GitHub Pages 온라인 웹 · 솔로 8종 즉시 실행 · 온라인 wss:// 멀티 지원";
+      return "GitHub Pages 온라인 웹 · 솔로 8종 즉시 실행 · 클라우드 멀티 기본 연결 준비 완료";
     }
     if (env.isLanIp) {
       return `LAN 서버(${env.hostname}) 자동 연결 준비 완료 · 같은 네트워크 멀티 즉시 참가`;
@@ -245,14 +246,22 @@
             pagePort: env.port || "",
           }),
         );
+        ws.send(JSON.stringify({ type: "room_list" }));
       });
       ws.addEventListener("message", (event) => {
         try {
           const msg = JSON.parse(event.data);
-          if (msg.type === "hub_rooms" && Array.isArray(msg.rooms)) {
+          if (
+            (msg.type === "room_list" || msg.type === "hub_rooms") &&
+            Array.isArray(msg.rooms)
+          ) {
             hubRooms = msg.rooms;
             renderMultiRooms();
-          } else if (msg.type === "hub_room_created" && msg.room) {
+          } else if (
+            ((msg.type === "room_joined" && msg.isNew) ||
+              msg.type === "hub_room_created") &&
+            msg.room
+          ) {
             launchGame(msg.room.feature || selectedMultiGame, "multi", {
               room: msg.room.id,
               role: msg.room.feature === "fortress" ? "host" : "",
@@ -346,7 +355,7 @@
           <button type="button" class="arcade-icon-btn" id="lobbyMultiClose" aria-label="닫기">×</button>
         </div>
         <div class="arcade-multi-row">
-          <input id="lobbyMultiServer" value="${escapeHtml(savedServer)}" placeholder="${env.isHttps ? "예: wss://game.example.com" : "예: 192.168.0.10:7000 또는 wss://..."}" />
+          <input id="lobbyMultiServer" value="${escapeHtml(savedServer)}" placeholder="${env.isHttps ? "예: wss://good-etc-hub.onrender.com" : "예: 192.168.0.10:7000 또는 wss://..."}" />
           <button type="button" class="arcade-btn is-primary" id="lobbyMultiConnect">연결</button>
         </div>
         <p class="arcade-multi-status" id="lobbyMultiStatus"></p>

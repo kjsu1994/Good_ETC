@@ -49,8 +49,8 @@
     cloudHubHost: "goodetc_cloud_hub_host_v1",
   };
 
-  // Optional default Render/cloud hub domain for GitHub Pages users (set after 1-click Render deploy)
-  const DEFAULT_CLOUD_HUB_HOST = "";
+  // Built-in default Render cloud hub domain for GitHub Pages users (editable in UI)
+  const DEFAULT_CLOUD_HUB_HOST = "good-etc-hub.onrender.com";
 
   const DEFAULT_UI_PREFS = {
     accent: "#10b981",

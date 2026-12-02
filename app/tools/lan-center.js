@@ -811,9 +811,9 @@
             ${isPagesMode ? '<span class="badge badge-info">현재 환경</span>' : '<span class="badge">인터넷 · 원격 공유</span>'}
           </h4>
           <ol>
-            <li><strong>무료 클라우드 1회 배포 (추천 · 멀티 7종 + 파일공유 전부 지원)</strong>: 저장소에 포함된 <code>render.yaml</code>을 <a href="https://dashboard.render.com/blueprints" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;">Render Blueprint</a>에서 연결해 배포한 뒤, 발급된 도메인(예: <code>good-etc-hub.onrender.com</code>)을 아래에 저장하면 <strong>이후 내 PC에서 아무것도 안 켜고</strong> 바로 연결됩니다.</li>
-            <li><strong>서버 없는 P2P 직접 연결 (지금 바로 가능)</strong>: 서버 없이 브라우저끼리 파일공유·채팅을 바로 하려면 아래 <strong>P2P 파일공유 열기</strong>를 누르세요.</li>
-            <li><strong>임시 터널 대안 (내 PC 서버 열기)</strong>: <code>cloudflared</code>가 429 제한일 때는 설치 없이 Windows 기본 SSH로 <code>ssh -R 80:localhost:7000 nokey@localhost.run</code> 사용 가능.</li>
+            <li><strong>기본 클라우드 서버 자동 연결</strong>: <code>good-etc-hub.onrender.com</code>이 기본값으로 설정되어 있어, 내 PC에서 파이썬·EXE를 켜지 않고 바로 <strong>허브 연결</strong>을 누르면 멀티 게임 7종과 Share&Drop을 이용할 수 있습니다. (무료 서버 절전 시 첫 연결 20~40초 소요, 다른 서버 사용 시 위 주소칸 수정 후 <strong>기본값 저장</strong>)</li>
+            <li><strong>서버 없는 P2P 직접 연결 (최대 1GB)</strong>: 서버를 거치지 않고 브라우저끼리 직접 파일공유·채팅하려면 아래 <strong>P2P 파일공유 열기</strong>를 누르세요.</li>
+            <li><strong>내 PC 서버 외부 공개 대안</strong>: <code>ssh -R 80:localhost:7000 nokey@localhost.run</code> 또는 개인 Render Blueprint(<code>render.yaml</code>)로 별도 서버를 띄워 주소만 바꿔 쓸 수 있습니다.</li>
           </ol>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
             <button type="button" class="btn btn-sm btn-primary" data-open-p2p>${Icons.svg("share2", "svg-ic-sm")} 서버 없는 P2P 파일공유 열기</button>
@@ -888,14 +888,10 @@
           <span class="badge" id="lan-conn-badge">허브 미연결</span>
           ${
             env.needsWss
-              ? savedCloud
-                ? `<span class="badge badge-ok">클라우드 기본 주소 설정됨: ${App.escapeHtml(savedCloud)}</span>`
-                : '<span class="badge badge-info">GitHub Pages: Render 클라우드 주소 저장 또는 서버 없는 P2P 사용 가능</span>'
+              ? `<span class="badge badge-ok">기본 클라우드: ${App.escapeHtml(savedCloud)} (수정 가능)</span>`
               : '<span class="badge badge-ok">로컬/사내망 ws:// 직접 연결 가능</span>'
           }
         </div>
-
-        ${renderEnvironmentGuideHtml(env)}
 
         <div class="pane-box">
           <div class="pane-head">
@@ -903,7 +899,7 @@
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-sm btn-primary" id="btn-lan-connect">허브 연결</button>
               <button type="button" class="btn btn-sm" id="btn-lan-wake">${Icons.svg("activity", "svg-ic-sm")} 서버 확인·깨우기</button>
-              <button type="button" class="btn btn-sm" id="btn-lan-save-cloud">${Icons.svg("cloud", "svg-ic-sm")} 클라우드 기본값 저장</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-save-cloud">${Icons.svg("cloud", "svg-ic-sm")} 기본값 저장</button>
               <button type="button" class="btn btn-sm" id="btn-lan-disconnect">연결 해제</button>
               <button type="button" class="btn btn-sm" id="btn-lan-refresh">${Icons.svg("refresh", "svg-ic-sm")} 방 새로고침</button>
               <button type="button" class="btn btn-sm" id="btn-lan-copy-share">${Icons.svg("copy", "svg-ic-sm")} 초대 링크 복사</button>
@@ -915,13 +911,13 @@
               <input id="lan-name" class="field" value="${App.escapeHtml(initName)}" placeholder="닉네임" />
             </div>
             <div>
-              <label class="setting-label"><span>호스트 IP 또는 클라우드(Render) 도메인</span></label>
-              <input id="lan-host" class="field is-mono" value="${App.escapeHtml(initHost)}" placeholder="${env.needsWss ? "예: good-etc-hub.onrender.com" : "예: 192.168.1.50 또는 127.0.0.1"}" />
+              <label class="setting-label"><span>호스트 IP 또는 클라우드 도메인 (필요 시 직접 수정)</span></label>
+              <input id="lan-host" class="field is-mono" value="${App.escapeHtml(initHost)}" placeholder="${env.needsWss ? "good-etc-hub.onrender.com" : "예: 192.168.1.50 또는 127.0.0.1"}" />
             </div>
           </div>
           <div class="form-grid-2">
             <div>
-              <label class="setting-label"><span>포트 (클라우드/HTTPS는 443 또는 비움)</span></label>
+              <label class="setting-label"><span>포트 (로컬 7000, 클라우드/HTTPS는 443)</span></label>
               <input id="lan-port" class="field is-mono" value="${App.escapeHtml(initPort)}" placeholder="7000" />
             </div>
             <div>
@@ -947,6 +943,11 @@
             <div id="lan-peer-list" style="display:flex;flex-direction:column;gap:8px;"></div>
           </div>
         </div>
+
+        <details class="details-card">
+          <summary>접속 방법 안내 (로컬 PC IP · GitHub Pages 클라우드 · 서버 없는 P2P) — 필요할 때만 펼쳐보기</summary>
+          ${renderEnvironmentGuideHtml(env)}
+        </details>
       `;
       wireToolHeader(root);
       wireEnvGuideButtons(root);
