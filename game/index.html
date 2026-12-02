@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>LAN Arena</title>
-    <link rel="stylesheet" href="./style.css?v=20261202v4" />
+    <link rel="stylesheet" href="./style.css?v=20261202v5" />
   </head>
   <body>
     <main class="arena-shell">
@@ -108,17 +108,17 @@
       </div>
     </main>
 
-    <script src="./storage.js?v=20261202v4"></script>
-    <script src="./common.js?v=20261202v4"></script>
-    <script src="./fx.js?v=20261202v4"></script>
-    <script src="./hud.js?v=20261202v4"></script>
+    <script src="./storage.js?v=20261202v5"></script>
+    <script src="./common.js?v=20261202v5"></script>
+    <script src="./fx.js?v=20261202v5"></script>
+    <script src="./hud.js?v=20261202v5"></script>
     <script>
       (() => {
         const params = new URLSearchParams(window.location.search);
         const game = params.get("game");
         const version = encodeURIComponent(
           params.get("v") ||
-            (game === "rpg" ? "20260601storage" : "20261202v4"),
+            (game === "rpg" ? "20260601storage" : "20261202v5"),
         );
         const partyGames = ["kart", "bomb", "snake", "coin"];
         const hasDirectArenaIntent =

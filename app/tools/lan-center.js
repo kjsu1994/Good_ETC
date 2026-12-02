@@ -1016,7 +1016,21 @@
                 const ep =
                   hub.endpoint ||
                   App.parseNetworkEndpoint(hostEl.value, portEl.value);
-                const url = `${base}index.html?game=${encodeURIComponent(feat)}&mode=join&host=${encodeURIComponent(ep.host)}&port=${encodeURIComponent(ep.port)}&room=${encodeURIComponent(rid)}`;
+                const qp = new URLSearchParams();
+                if (feat && feat !== "arena") qp.set("game", feat);
+                qp.set("mode", "multi");
+                if (feat === "fortress") qp.set("role", "client");
+                qp.set("room", rid);
+                if (ep.host) qp.set("host", ep.host);
+                if (ep.port) qp.set("port", ep.port);
+                if (ep.isSecure) {
+                  qp.set(
+                    "server",
+                    `wss://${ep.host}${ep.port === "443" ? "" : `:${ep.port}`}`,
+                  );
+                }
+                qp.set("auto", "1");
+                const url = `${base}index.html?${qp.toString()}`;
                 window.open(url, "_blank", "noopener,noreferrer");
               }
             };

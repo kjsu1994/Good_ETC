@@ -900,11 +900,27 @@
     return buildGameWsUrl(params, "/fortress", { role });
   }
 
-  function connectMulti() {
+  async function connectMulti() {
     const url = getFortressSocketUrl();
     updateNetInfo(url);
-    socket = new WebSocket(url);
     state.ready = false;
+    state.status = "멀티 서버에 자동 연결 중입니다...";
+    syncUi();
+    if (
+      window.GoodEtcGame?.wakeCloudOrigin &&
+      url.startsWith("wss://") &&
+      /onrender\.com|fly\.dev|railway\.app/i.test(url)
+    ) {
+      state.status = "클라우드 서버 깨우는 중... (최대 30초)";
+      syncUi();
+      const wake = await window.GoodEtcGame.wakeCloudOrigin(url);
+      if (!wake.ok) {
+        state.status = `서버 응답 대기 실패 (${wake.error}) — 새로고침 후 다시 시도하세요.`;
+        syncUi();
+        return;
+      }
+    }
+    socket = new WebSocket(url);
     state.status =
       role === "host"
         ? "포트리스 방을 여는 중입니다."

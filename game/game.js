@@ -198,7 +198,25 @@ function setStatus(text, isActive = false) {
   connectButton.disabled = isActive;
 }
 
-function setCenterMessage(text) {
+function setCenterMessage(text, isError = false) {
+  if (window.GoodEtcHud?.renderCenterOverlay) {
+    window.GoodEtcHud.renderCenterOverlay(centerMessage, {
+      text,
+      isError,
+      onRetry: isError ? () => connect() : null,
+      onSettings: isError
+        ? () => {
+            document.getElementById("arenaConnBtn")?.click();
+          }
+        : null,
+      onSolo: isError
+        ? () => {
+            window.location.href = "./index.html?mode=solo";
+          }
+        : null,
+    });
+    return;
+  }
   centerMessage.textContent = text;
   centerMessage.classList.toggle("hidden", !text);
 }
@@ -488,7 +506,7 @@ function sendInput(now) {
   lastInputSent = now;
 }
 
-function connect() {
+async function connect() {
   if (isLocalArena) {
     startLocalArena();
     return;
@@ -500,10 +518,29 @@ function connect() {
   updateNetInfo(url);
 
   if (socket) socket.close();
+  setStatus("연결 중...", true);
+  setCenterMessage("⏳ 멀티 서버에 자동 연결 중입니다...");
+
+  if (
+    window.GoodEtcGame?.wakeCloudOrigin &&
+    url.startsWith("wss://") &&
+    /onrender\.com|fly\.dev|railway\.app/i.test(url)
+  ) {
+    setCenterMessage("⏳ 클라우드 서버 깨우는 중... (최대 30초)");
+    const wake = await window.GoodEtcGame.wakeCloudOrigin(url);
+    if (!wake.ok) {
+      setStatus("연결 대기", false);
+      setCenterMessage(
+        `클라우드 서버 응답 대기 실패 (${wake.error}). 아래 버튼으로 다시 시도하세요.`,
+        true,
+      );
+      return;
+    }
+  }
+
   const activeSocket = new WebSocket(url);
   socket = activeSocket;
-  setStatus("연결 중...", true);
-  setCenterMessage("LAN 아레나에 연결 중입니다...");
+  setCenterMessage("⏳ LAN 아레나에 연결 중입니다...");
 
   activeSocket.addEventListener("open", () => {
     if (socket !== activeSocket) return;
@@ -543,8 +580,9 @@ function connect() {
     playerId = "";
     setCenterMessage(
       isLoopbackHost(safeUrl(url)?.hostname)
-        ? "연결이 끊겼습니다. localhost/127.x는 이 PC에서만 유효하므로 호스트 LAN IP와 활성 포트를 사용하세요."
-        : "연결이 끊겼습니다. 서버 주소, 활성 포트, 방화벽을 확인하세요.",
+        ? "연결이 끊겼습니다. localhost/127.x는 이 PC에서만 유효하므로 호스트 LAN IP나 클라우드 서버를 사용하세요."
+        : "서버와 연결이 끊겼습니다. 아래 '다시 연결' 버튼을 눌러 재시도하세요.",
+      true,
     );
   });
 
@@ -554,8 +592,9 @@ function connect() {
     setConnectionPanelCollapsed(false);
     setCenterMessage(
       isLoopbackHost(safeUrl(url)?.hostname)
-        ? "연결 실패. localhost/127.x는 이 PC에서만 유효하므로 호스트 LAN IP와 활성 포트를 사용하세요."
-        : "연결 실패. 서버 주소, 활성 포트, 방화벽을 확인하세요.",
+        ? "연결 실패. 호스트 PC 서버 실행 여부나 방화벽을 확인하세요."
+        : "서버에 연결하지 못했습니다. 아래 '다시 연결'을 누르거나 혼자하기를 이용하세요.",
+      true,
     );
   });
 }
@@ -1644,9 +1683,16 @@ function pickupLabel(kind) {
 
 function drawPickup(pickup) {
   const now = performance.now() * 0.004;
-  const x = pickup.x - camera.x;
-  const bob = Math.sin(now + (pickup.id || 0)) * 3.5;
-  const y = pickup.y - camera.y + bob;
+  const px = Number(pickup?.x);
+  const py = Number(pickup?.y);
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+  const seed = Number.isFinite(Number(pickup.id))
+    ? Number(pickup.id)
+    : px * 0.03 + py * 0.05;
+  const x = px - camera.x;
+  const bob = Math.sin(now + seed) * 3.5;
+  const y = py - camera.y + bob;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
   const color = pickupColor(pickup.kind);
   ctx.save();
   // Ground shadow
@@ -2216,12 +2262,20 @@ if (isLocalArena) {
   connectButton.textContent = "훈련 재시작";
   disconnectButton.style.display = "none";
 } else {
+  const savedArenaUrl = String(storage.getItem("lan_arena_url") || "").trim();
+  const isStaleArenaUrl =
+    !savedArenaUrl ||
+    /game\.example\.com/i.test(savedArenaUrl) ||
+    (window.location.protocol === "https:" &&
+      savedArenaUrl.startsWith("ws://"));
   serverUrlInput.value =
     launchParams.has("host") ||
     launchParams.has("server") ||
-    launchParams.has("ws")
+    launchParams.has("room") ||
+    launchParams.has("ws") ||
+    isStaleArenaUrl
       ? getDefaultServerUrl()
-      : storage.getItem("lan_arena_url") || getDefaultServerUrl();
+      : savedArenaUrl;
 }
 serverUrlInput.addEventListener("input", () => updateNetInfo());
 setStatus("연결 끊김");
@@ -2272,7 +2326,7 @@ if (arenaShell && window.GoodEtcHud) {
     },
   });
 
-  if (!isLocalArena && launchParams.get("auto") !== "1") {
+  if (!isLocalArena && launchParams.get("auto") === "0") {
     drawers.open("connect");
   }
 
@@ -2306,7 +2360,7 @@ if (isLocalArena) {
 }
 draw();
 
-if (!isLocalArena && launchParams.get("auto") === "1") {
+if (!isLocalArena && launchParams.get("auto") !== "0") {
   startAutoConnect();
 }
 

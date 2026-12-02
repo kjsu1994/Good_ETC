@@ -310,6 +310,47 @@ button:hover {
   display: none;
 }
 
+.center-message.has-actions {
+  z-index: 25;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(11, 20, 38, 0.94);
+  backdrop-filter: blur(14px);
+}
+
+.center-msg-text {
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: #f4f8ff;
+}
+
+.center-msg-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.center-msg-btn {
+  min-height: 36px;
+  padding: 0 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f8ff;
+  font: 800 0.82rem/1 inherit;
+  cursor: pointer;
+}
+
+.center-msg-btn.is-primary {
+  background: linear-gradient(135deg, #38e8a5, #22b8cf);
+  border-color: transparent;
+  color: #051520;
+}
+
 .net-info {
   right: 18px;
   bottom: 72px;

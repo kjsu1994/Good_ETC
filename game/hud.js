@@ -420,10 +420,56 @@
     };
   }
 
+  function renderCenterOverlay(
+    el,
+    {
+      text = "",
+      isError = false,
+      onRetry = null,
+      onSettings = null,
+      onSolo = null,
+    } = {},
+  ) {
+    if (!el) return;
+    const msg = String(text || "").trim();
+    if (!msg) {
+      el.textContent = "";
+      el.classList.remove("has-actions");
+      el.classList.add("hidden");
+      return;
+    }
+    el.classList.remove("hidden");
+    const hasActions = Boolean(isError && (onRetry || onSettings || onSolo));
+    el.classList.toggle("has-actions", hasActions);
+    if (!hasActions) {
+      el.textContent = msg;
+      return;
+    }
+    const esc = escapeHtml || ((v) => String(v ?? ""));
+    el.innerHTML = `
+      <div class="center-msg-text">${esc(msg)}</div>
+      <div class="center-msg-actions">
+        ${onRetry ? '<button type="button" class="center-msg-btn is-primary" data-cm-act="retry">🔄 다시 연결</button>' : ""}
+        ${onSettings ? '<button type="button" class="center-msg-btn" data-cm-act="settings">⚙ 서버 설정</button>' : ""}
+        ${onSolo ? '<button type="button" class="center-msg-btn" data-cm-act="solo">▶ 혼자하기</button>' : ""}
+      </div>
+    `;
+    el.querySelector('[data-cm-act="retry"]')?.addEventListener(
+      "click",
+      onRetry,
+    );
+    el.querySelector('[data-cm-act="settings"]')?.addEventListener(
+      "click",
+      onSettings,
+    );
+    el.querySelector('[data-cm-act="solo"]')?.addEventListener("click", onSolo);
+  }
+
   window.GoodEtcHud = Object.freeze({
     isTouchEnvironment,
     createDrawerManager,
     mountTopbar,
     createTouchController,
+    renderCenterOverlay,
   });
 })();

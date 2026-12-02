@@ -471,13 +471,29 @@
     ui.status.classList.toggle("offline", !ok);
   }
 
-  function setCenter(text, duration = 0) {
+  function setCenter(text, duration = 0, isError = false) {
     if (centerTimer) {
       clearTimeout(centerTimer);
       centerTimer = 0;
     }
-    ui.center.textContent = text || "";
-    ui.center.classList.toggle("hidden", !text);
+    if (window.GoodEtcHud?.renderCenterOverlay) {
+      window.GoodEtcHud.renderCenterOverlay(ui.center, {
+        text,
+        isError,
+        onRetry: isError ? () => connect() : null,
+        onSettings: isError
+          ? () => document.getElementById("pPanelBtn")?.click()
+          : null,
+        onSolo: isError
+          ? () => {
+              window.location.href = `./index.html?game=${encodeURIComponent(game)}&mode=solo`;
+            }
+          : null,
+      });
+    } else {
+      ui.center.textContent = text || "";
+      ui.center.classList.toggle("hidden", !text);
+    }
     if (!text || !duration) return;
     const visibleText = String(text);
     centerTimer = setTimeout(() => {
@@ -486,7 +502,7 @@
     }, duration);
   }
 
-  function connect() {
+  async function connect() {
     if (isSolo) {
       startSolo();
       return;
@@ -498,6 +514,26 @@
     storage.setItem(partyUrlStorageKey(), url);
     updateNetInfo(url);
     if (socket) socket.close();
+
+    const isCloud =
+      url.startsWith("wss://") &&
+      /onrender\.com|fly\.dev|railway\.app/i.test(url);
+    setStatus("연결 중...", true);
+    setCenter(`⏳ ${config.name} 서버에 자동 연결 중입니다...`);
+    if (isCloud && window.GoodEtcGame?.wakeCloudOrigin) {
+      setCenter("⏳ 클라우드 서버 깨우는 중... (최대 30초)");
+      const wake = await window.GoodEtcGame.wakeCloudOrigin(url);
+      if (!wake.ok) {
+        setStatus("연결 대기", false);
+        setCenter(
+          `클라우드 서버 응답 대기 실패 (${wake.error}). 아래 버튼으로 다시 시도하세요.`,
+          0,
+          true,
+        );
+        return;
+      }
+    }
+
     let activeSocket;
     try {
       activeSocket = new WebSocket(url);
@@ -505,28 +541,33 @@
       setStatus("서버 주소 오류", false);
       ui.panel.classList.remove("collapsed");
       setCenter(
-        "서버 주소 형식이 올바르지 않습니다. ws://호스트:7000/party 형태로 입력하세요.",
+        "서버 주소 형식이 올바르지 않습니다. 서버 설정에서 주소를 확인하세요.",
+        0,
+        true,
       );
       return;
     }
     socket = activeSocket;
     let handshakeOk = false;
     let expectedCloseMessage = "";
-    const connectTimer = setTimeout(() => {
-      if (socket !== activeSocket || handshakeOk) return;
-      expectedCloseMessage =
-        "게임 서버 응답이 없습니다. 서버/EXE/Docker를 최신 코드로 재시작하고 포트와 방화벽을 확인하세요.";
-      setStatus("연결 시간 초과", false);
-      setCenter(expectedCloseMessage);
-      activeSocket.close();
-    }, 5000);
+    const connectTimer = setTimeout(
+      () => {
+        if (socket !== activeSocket || handshakeOk) return;
+        expectedCloseMessage =
+          "게임 서버 응답이 없습니다. 아래 '다시 연결'을 누르거나 혼자하기를 이용하세요.";
+        setStatus("연결 시간 초과", false);
+        setCenter(expectedCloseMessage, 0, true);
+        activeSocket.close();
+      },
+      isCloud ? 15000 : 7000,
+    );
     const failConnect = (message, status = "연결 실패") => {
       if (socket !== activeSocket) return;
       clearTimeout(connectTimer);
       expectedCloseMessage = message;
       setStatus(status, false);
       ui.panel.classList.remove("collapsed");
-      setCenter(message);
+      setCenter(message, 0, true);
       try {
         activeSocket.close();
       } catch {}
@@ -4192,14 +4233,20 @@
   setInterval(sendInput, 80);
 
   ui.name.value = storage.getItem("party_name") || "Player";
+  const savedPUrl = String(savedServerUrl() || "").trim();
+  const isStalePUrl =
+    !savedPUrl ||
+    /game\.example\.com/i.test(savedPUrl) ||
+    (window.location.protocol === "https:" && savedPUrl.startsWith("ws://"));
   ui.serverUrl.value =
     params.has("host") ||
     params.has("port") ||
     params.has("room") ||
     params.has("server") ||
-    params.has("ws")
+    params.has("ws") ||
+    isStalePUrl
       ? defaultServerUrl()
-      : savedServerUrl() || defaultServerUrl();
+      : savedPUrl;
 
   // Mount Arcade 2.0 Topbar, Exclusive Drawers & Multi-Touch Analog Controller
   const partyScoreHud = shell.querySelector(".party-score");
@@ -4254,7 +4301,7 @@
       },
     });
 
-    if (!isSolo && params.get("auto") !== "1") {
+    if (!isSolo && params.get("auto") === "0") {
       drawers.open("panel");
     }
 
@@ -4299,11 +4346,11 @@
       });
     }
   } else {
-    setStatus("연결 대기", false);
-    setCenter(`연결하면 ${config.name}이 시작됩니다.`);
+    setStatus("연결 중...", false);
+    setCenter(`⏳ ${config.name} 서버에 자동 연결 중입니다...`);
   }
   updateNetInfo();
   resize();
   draw();
-  if (!isSolo && params.get("auto") === "1") connect();
+  if (!isSolo && params.get("auto") !== "0") connect();
 })();

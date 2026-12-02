@@ -544,12 +544,30 @@
   function setCenter(text, options = {}) {
     const duration =
       typeof options === "number" ? options : Number(options.duration || 0);
+    const isError =
+      typeof options === "object" && Boolean(options && options.isError);
     if (centerTimer) {
       window.clearTimeout(centerTimer);
       centerTimer = 0;
     }
-    ui.center.textContent = text || "";
-    ui.center.classList.toggle("hidden", !text);
+    if (window.GoodEtcHud?.renderCenterOverlay) {
+      window.GoodEtcHud.renderCenterOverlay(ui.center, {
+        text,
+        isError,
+        onRetry: isError ? () => connect() : null,
+        onSettings: isError
+          ? () => document.getElementById("dPanelBtn")?.click()
+          : null,
+        onSolo: isError
+          ? () => {
+              window.location.href = "./index.html?game=defense&mode=solo";
+            }
+          : null,
+      });
+    } else {
+      ui.center.textContent = text || "";
+      ui.center.classList.toggle("hidden", !text);
+    }
     if (!text || duration <= 0) return;
     const visibleText = String(text);
     centerTimer = window.setTimeout(() => {
@@ -611,7 +629,7 @@
     socket.send(JSON.stringify(payload));
   }
 
-  function connect() {
+  async function connect() {
     if (isSolo) {
       startSolo();
       return;
@@ -622,20 +640,42 @@
     storage.setItem("defense_url", url);
     updateNetInfo(url);
     if (socket) socket.close();
+
+    const isCloud =
+      url.startsWith("wss://") &&
+      /onrender\.com|fly\.dev|railway\.app/i.test(url);
+    setStatus("연결 중...", true);
+    setCenter("⏳ 웨이브 디펜스 서버에 자동 연결 중입니다...");
+    if (isCloud && window.GoodEtcGame?.wakeCloudOrigin) {
+      setCenter("⏳ 클라우드 서버 깨우는 중... (최대 30초)");
+      const wake = await window.GoodEtcGame.wakeCloudOrigin(url);
+      if (!wake.ok) {
+        setStatus("연결 대기", false);
+        setCenter(
+          `클라우드 서버 응답 대기 실패 (${wake.error}). 아래 버튼으로 다시 시도하세요.`,
+          { isError: true },
+        );
+        return;
+      }
+    }
+
     const activeSocket = new WebSocket(url);
     socket = activeSocket;
     let handshakeOk = false;
     let expectedCloseMessage = "";
-    let connectTimer = window.setTimeout(() => {
-      if (socket !== activeSocket || handshakeOk) return;
-      expectedCloseMessage =
-        "웨이브 디펜스 서버 응답이 없습니다. 실행 중인 서버/EXE/Docker를 최신 코드로 재시작하고 포트와 방화벽을 확인하세요.";
-      setStatus("연결 시간 초과", false);
-      setCenter(expectedCloseMessage);
-      try {
-        activeSocket.close();
-      } catch {}
-    }, 5000);
+    let connectTimer = window.setTimeout(
+      () => {
+        if (socket !== activeSocket || handshakeOk) return;
+        expectedCloseMessage =
+          "웨이브 디펜스 서버 응답이 없습니다. 아래 '다시 연결' 버튼을 누르거나 혼자하기를 이용하세요.";
+        setStatus("연결 시간 초과", false);
+        setCenter(expectedCloseMessage, { isError: true });
+        try {
+          activeSocket.close();
+        } catch {}
+      },
+      isCloud ? 15000 : 7000,
+    );
     const clearConnectTimer = () => {
       if (!connectTimer) return;
       window.clearTimeout(connectTimer);
@@ -647,7 +687,7 @@
       expectedCloseMessage = message;
       setStatus(status, false);
       ui.panel.classList.remove("collapsed");
-      setCenter(message);
+      setCenter(message, { isError: true });
       try {
         activeSocket.close();
       } catch {}
@@ -3186,10 +3226,19 @@
   });
 
   ui.name.value = storage.getItem("defense_name") || "Player";
+  const savedDefUrl = String(storage.getItem("defense_url") || "").trim();
+  const isStaleDefUrl =
+    !savedDefUrl ||
+    /game\.example\.com/i.test(savedDefUrl) ||
+    (window.location.protocol === "https:" && savedDefUrl.startsWith("ws://"));
   ui.serverUrl.value =
-    params.has("host") || params.has("server") || params.has("ws")
+    params.has("host") ||
+    params.has("server") ||
+    params.has("room") ||
+    params.has("ws") ||
+    isStaleDefUrl
       ? defaultServerUrl()
-      : storage.getItem("defense_url") || defaultServerUrl();
+      : savedDefUrl;
 
   // Mount Arcade 2.0 Topbar & Exclusive Drawers (Eliminates Mobile Stats/Toolbar Overlap)
   const defenseStatsHud = shell.querySelector(".defense-stats");
@@ -3236,7 +3285,7 @@
       },
     });
 
-    if (!isSolo && params.get("auto") !== "1") {
+    if (!isSolo && params.get("auto") === "0") {
       drawers.open("panel");
     }
   }
@@ -3248,8 +3297,8 @@
     ui.disconnect.style.display = "none";
     startSolo();
   } else {
-    setStatus("연결 대기", false);
-    setCenter("연결하면 웨이브 디펜스가 시작됩니다.");
+    setStatus("연결 중...", false);
+    setCenter("⏳ 웨이브 디펜스 서버에 자동 연결 중입니다...");
   }
   applyToolbarState();
   renderMapOptions();
@@ -3258,5 +3307,5 @@
   updateNetInfo();
   resize();
   draw();
-  if (!isSolo && params.get("auto") === "1") connect();
+  if (!isSolo && params.get("auto") !== "0") connect();
 })();
