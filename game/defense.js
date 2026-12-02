@@ -491,57 +491,34 @@
     );
   }
 
-  function isLoopbackHost(host) {
-    const clean = String(host || "")
-      .toLowerCase()
-      .replace(/^\[/, "")
-      .replace(/\]$/, "");
-    return (
-      clean === "localhost" ||
-      clean === "::1" ||
-      clean === "0.0.0.0" ||
-      /^127(?:\.|$)/.test(clean)
-    );
-  }
-
-  function safeUrl(value) {
-    try {
-      return new URL(value);
-    } catch {
-      return null;
-    }
-  }
+  const {
+    escapeHtml,
+    safeUrl,
+    isLoopbackHost,
+    copyText,
+    buildGameWsUrl,
+    buildGameShareUrl,
+    buildConnectionWarnings,
+  } = window.GoodEtcGame;
 
   function defaultServerUrl() {
-    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    const host = params.get("host") || window.location.hostname || "localhost";
-    const port = params.get("port") || window.location.port || "7000";
-    const url = new URL(`${protocol}://${host}:${port}/defense`);
-    const room = params.get("room");
-    if (room) url.searchParams.set("room", room);
-    return url.toString();
+    return buildGameWsUrl(params, "/defense");
   }
 
   function shareUrl(serverUrl) {
-    const target = safeUrl(
+    return buildGameShareUrl(
       serverUrl || ui.serverUrl.value || defaultServerUrl(),
+      {
+        game: "defense",
+        mode: "multi",
+        auto: true,
+        version: assetVersion,
+        fallbackRoom: params.get("room") || "",
+      },
     );
-    if (!target) return "";
-    const protocol = target.protocol === "wss:" ? "https:" : "http:";
-    const share = new URL(`${protocol}//${target.host}/game/index.html`);
-    share.searchParams.set("game", "defense");
-    share.searchParams.set("mode", "multi");
-    share.searchParams.set("host", target.hostname);
-    share.searchParams.set("port", target.port || "7000");
-    share.searchParams.set("auto", "1");
-    share.searchParams.set("v", assetVersion);
-    const room = target.searchParams.get("room") || params.get("room");
-    if (room) share.searchParams.set("room", room);
-    return share.toString();
   }
 
   function updateNetInfo(serverUrl = ui.serverUrl.value) {
-    const warnings = [];
     const target = safeUrl(serverUrl || defaultServerUrl());
     latestShareUrl = target ? shareUrl(target.toString()) : "";
     ui.netGame.textContent = isSolo
@@ -554,39 +531,9 @@
     ui.netShare.textContent = isSolo
       ? "멀티 초대는 통합 입장 센터에서 방을 만든 뒤 사용하세요."
       : latestShareUrl || "-";
-    if (target && isLoopbackHost(target.hostname))
-      warnings.push(
-        "localhost/127.x 주소는 현재 PC에서만 유효합니다. 다른 PC에는 호스트 PC의 LAN IP를 전달하세요.",
-      );
-    if (isLoopbackHost(window.location.hostname))
-      warnings.push(
-        "현재 화면이 localhost/127.x로 열려 있으면 다른 PC는 이 주소를 그대로 사용할 수 없습니다.",
-      );
-    ui.netWarning.textContent = warnings.join(" ");
-  }
-
-  function copyText(text) {
-    if (navigator.clipboard?.writeText) {
-      return navigator.clipboard
-        .writeText(text)
-        .catch(() => fallbackCopy(text));
-    }
-    return fallbackCopy(text);
-  }
-
-  function fallbackCopy(text) {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.left = "-9999px";
-    document.body.appendChild(area);
-    area.focus();
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok
-      ? Promise.resolve()
-      : Promise.reject(new Error("클립보드 권한을 확인하세요."));
+    ui.netWarning.textContent = isSolo
+      ? ""
+      : buildConnectionWarnings(target?.toString() || "");
   }
 
   function setStatus(text, ok = true) {
@@ -1642,20 +1589,6 @@
             `<li><span><i style="background:${player.color}"></i>${escapeHtml(player.name)}${player.isHost ? " · 방장" : ""}</span><strong>${player.resources} · T${towerCounts[player.id] || 0} · K${player.kills || 0}</strong></li>`,
         )
         .join("") || "<li>참가자 없음</li>";
-  }
-
-  function escapeHtml(value) {
-    return String(value || "").replace(
-      /[&<>"']/g,
-      (char) =>
-        ({
-          "&": "&amp;",
-          "<": "&lt;",
-          ">": "&gt;",
-          '"': "&quot;",
-          "'": "&#39;",
-        })[char],
-    );
   }
 
   function resize() {

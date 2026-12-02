@@ -8,7 +8,7 @@ const spawnCwd =
     : rootDir;
 const mode = process.argv[2] || "--check";
 const files = [
-  "home.html",
+  "index.html",
   "README.md",
   "tools/validate-home.cjs",
   "tools/prettier.cjs",
@@ -17,6 +17,7 @@ const files = [
   "game/index.html",
   "game/style.css",
   "game/storage.js",
+  "game/common.js",
   "game/game.js",
   "game/fortress.js",
   "game/defense.js",

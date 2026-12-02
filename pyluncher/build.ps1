@@ -17,7 +17,7 @@ if (Test-Path $OutputExe) {
   Remove-Item -LiteralPath $OutputExe -Force
 }
 
-$HomeData = "--add-data=$((Join-Path $RootDir 'home.html')):."
+$HomeData = "--add-data=$((Join-Path $RootDir 'index.html')):."
 $GameData = "--add-data=$((Join-Path $RootDir 'game')):game"
 
 $PythonExe = "py"

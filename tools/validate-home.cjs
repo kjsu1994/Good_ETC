@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 
 const rootDir = path.resolve(__dirname, "..");
-const homePath = path.join(rootDir, "home.html");
+const homePath = path.join(rootDir, "index.html");
 const html = fs.readFileSync(homePath, "utf8");
 
 function assert(condition, message) {
@@ -19,7 +19,39 @@ const scriptStart = html.indexOf("<script>");
 const scriptEnd = html.lastIndexOf("</script>");
 assert(
   scriptStart >= 0 && scriptEnd > scriptStart,
-  "home.html must contain one script block.",
+  "index.html must contain one script block.",
+);
+
+assert(
+  !/<script\s+src="https?:\/\//i.test(html),
+  "index.html must not contain blocking external CDN <script> tags.",
+);
+assert(
+  !/\b(PIXI|gsap)\b/.test(html),
+  "Stale PixiJS/GSAP references remain in index.html.",
+);
+
+const storageSource = fs.readFileSync(
+  path.join(rootDir, "game", "storage.js"),
+  "utf8",
+);
+assert(
+  !/\.open\(\s*["']GET["']\s*,\s*storageApi\s*,\s*false\s*\)/.test(
+    storageSource,
+  ),
+  "game/storage.js must not use synchronous GET XHR.",
+);
+
+const commonSource = fs.readFileSync(
+  path.join(rootDir, "game", "common.js"),
+  "utf8",
+);
+new Function(commonSource);
+assert(
+  commonSource.includes("window.GoodEtcGame") &&
+    commonSource.includes("buildGameWsUrl") &&
+    commonSource.includes("buildGameShareUrl"),
+  "game/common.js must export GoodEtcGame network helpers.",
 );
 
 const markup = html.slice(0, scriptStart);
@@ -37,13 +69,17 @@ function hasId(id) {
 
 new Function(script);
 
-const markdownRuntimeStart = script.indexOf(
-  "    let Ee = null;\n    function markdownSafeUrl",
+const markdownStartMatch = script.match(
+  /^\s*let Ee = null;\r?\n\s*function markdownSafeUrl/m,
 );
-const markdownRuntimeEnd = script.indexOf(
-  "    const markdownInput =",
-  markdownRuntimeStart,
-);
+const markdownRuntimeStart = markdownStartMatch ? markdownStartMatch.index : -1;
+const markdownEndMatch =
+  markdownRuntimeStart >= 0
+    ? script.slice(markdownRuntimeStart).match(/^\s*const markdownInput =/m)
+    : null;
+const markdownRuntimeEnd = markdownEndMatch
+  ? markdownRuntimeStart + markdownEndMatch.index
+  : -1;
 assert(
   markdownRuntimeStart >= 0 && markdownRuntimeEnd > markdownRuntimeStart,
   "Markdown runtime block is missing.",
@@ -431,6 +467,12 @@ assert(
   "apiDirectRequest",
   "apiProxyRequest",
   "apiHistorySafeHeaders",
+  "showToast",
+  "showConfirm",
+  "showPrompt",
+  "ensureMarkdownLibs",
+  "parseNetworkEndpoint",
+  "goodetc:storage-synced",
 ].forEach((marker) =>
   assert(script.includes(marker), `Missing event wiring marker: ${marker}`),
 );
@@ -452,4 +494,4 @@ assert(
   ),
 );
 
-console.log("home.html validation passed");
+console.log("index.html validation passed");

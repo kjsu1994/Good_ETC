@@ -7,8 +7,10 @@
   let items = {};
   let remotePath = "";
   let remoteReady = false;
-  let dirty = false;
+  let fullSyncNeeded = false;
   let flushTimer = 0;
+  const pendingChanges = new Map();
+  const locallyModifiedKeys = new Set();
 
   function readNativeItems() {
     const next = {};
@@ -22,61 +24,63 @@
     return next;
   }
 
-  function syncNativeItems() {
+  function writeNativeKey(key, value) {
+    if (excludedKeys.has(key)) return;
     try {
-      Object.entries(items).forEach(([key, value]) => {
-        if (!excludedKeys.has(key)) nativeStorage.setItem(key, String(value));
-      });
+      if (value === null) {
+        nativeStorage.removeItem(key);
+      } else {
+        nativeStorage.setItem(key, String(value));
+      }
     } catch {
       // The remote store remains authoritative for EXE/server runs.
     }
   }
 
-  function loadRemoteItems() {
-    if (!useRemoteStorage) return;
-    try {
-      const request = new XMLHttpRequest();
-      request.open("GET", storageApi, false);
-      request.send();
-      if (request.status < 200 || request.status >= 300) return;
-      const payload = JSON.parse(request.responseText || "{}");
-      if (!payload || typeof payload !== "object") return;
-      if (payload.items && typeof payload.items === "object") {
-        Object.entries(payload.items).forEach(([key, value]) => {
-          if (!excludedKeys.has(key) && value != null)
-            items[key] = String(value);
-        });
-      }
-      remotePath = payload.path || "";
-      remoteReady = true;
-      syncNativeItems();
-    } catch {
-      remoteReady = false;
-    }
+  function hasPendingWork() {
+    return fullSyncNeeded || pendingChanges.size > 0;
   }
 
-  function postItems(sync = false) {
-    if (!remoteReady || !dirty) return;
-    dirty = false;
-    const body = JSON.stringify({ items });
-    if (!sync && window.fetch) {
+  function buildFlushPayload() {
+    if (fullSyncNeeded || pendingChanges.size > 1) {
+      return JSON.stringify({ items });
+    }
+    const [key, value] = pendingChanges.entries().next().value;
+    return JSON.stringify({ key, value });
+  }
+
+  function postItems(useBeacon = false) {
+    if (!remoteReady || !hasPendingWork()) return;
+    const body = buildFlushPayload();
+    const prevFull = fullSyncNeeded;
+    const prevChanges = new Map(pendingChanges);
+    fullSyncNeeded = false;
+    pendingChanges.clear();
+
+    if (useBeacon && navigator.sendBeacon) {
+      const ok = navigator.sendBeacon(
+        storageApi,
+        new Blob([body], { type: "application/json" }),
+      );
+      if (ok) return;
+    }
+
+    if (window.fetch) {
       fetch(storageApi, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body,
-      }).catch(() => {
-        dirty = true;
-      });
-      return;
-    }
-    try {
-      const request = new XMLHttpRequest();
-      request.open("POST", storageApi, false);
-      request.setRequestHeader("Content-Type", "application/json");
-      request.send(body);
-      if (request.status < 200 || request.status >= 300) dirty = true;
-    } catch {
-      dirty = true;
+        keepalive: useBeacon,
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error("storage sync failed");
+        })
+        .catch(() => {
+          if (prevFull) fullSyncNeeded = true;
+          prevChanges.forEach((v, k) => {
+            if (!pendingChanges.has(k)) pendingChanges.set(k, v);
+          });
+        });
     }
   }
 
@@ -86,15 +90,89 @@
     flushTimer = window.setTimeout(() => postItems(false), 250);
   }
 
-  function markDirty() {
-    dirty = true;
+  function markKeyDirty(key, value) {
+    locallyModifiedKeys.add(key);
+    pendingChanges.set(key, value);
     scheduleFlush();
   }
 
+  function loadRemoteItemsAsync() {
+    if (!useRemoteStorage || !window.fetch) return;
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller
+      ? window.setTimeout(() => controller.abort(), 2500)
+      : 0;
+
+    fetch(storageApi, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal: controller ? controller.signal : undefined,
+    })
+      .then((res) => {
+        if (!res.ok) return null;
+        const type = res.headers.get("content-type") || "";
+        if (!type.includes("json")) return null;
+        return res.json();
+      })
+      .then((payload) => {
+        if (!payload || typeof payload !== "object" || !payload.ok) return;
+        const remoteItems =
+          payload.items && typeof payload.items === "object"
+            ? payload.items
+            : {};
+        const changedKeys = [];
+        let hasUnsyncedLocal = false;
+
+        Object.entries(remoteItems).forEach(([key, value]) => {
+          if (excludedKeys.has(key) || value == null) return;
+          if (locallyModifiedKeys.has(key)) return;
+          const nextValue = String(value);
+          if (items[key] !== nextValue) {
+            items[key] = nextValue;
+            writeNativeKey(key, nextValue);
+            changedKeys.push(key);
+          }
+        });
+
+        Object.keys(items).forEach((key) => {
+          if (
+            !excludedKeys.has(key) &&
+            !Object.prototype.hasOwnProperty.call(remoteItems, key)
+          ) {
+            hasUnsyncedLocal = true;
+          }
+        });
+
+        remotePath = payload.path || "";
+        remoteReady = true;
+
+        if (hasUnsyncedLocal) {
+          fullSyncNeeded = true;
+          scheduleFlush();
+        } else if (hasPendingWork()) {
+          scheduleFlush();
+        }
+
+        if (changedKeys.length) {
+          window.dispatchEvent(
+            new CustomEvent("goodetc:storage-synced", {
+              detail: { changedKeys, path: remotePath },
+            }),
+          );
+        }
+      })
+      .catch(() => {
+        remoteReady = false;
+      })
+      .finally(() => {
+        if (timeoutId) window.clearTimeout(timeoutId);
+      });
+  }
+
   items = readNativeItems();
-  const hasNativeItems = Object.keys(items).length > 0;
-  loadRemoteItems();
-  if (remoteReady && hasNativeItems) markDirty();
+  loadRemoteItemsAsync();
 
   const storage = {
     get length() {
@@ -114,21 +192,19 @@
     },
     setItem(key, value) {
       key = String(key);
+      const next = String(value);
       if (excludedKeys.has(key)) {
         try {
-          nativeStorage.setItem(key, String(value));
+          nativeStorage.setItem(key, next);
         } catch {
           // The dedicated RPG save API remains the EXE/server persistence path.
         }
         return;
       }
-      items[key] = String(value);
-      try {
-        nativeStorage.setItem(key, String(value));
-      } catch {
-        // Remote storage still persists the value for EXE/server runs.
-      }
-      markDirty();
+      if (items[key] === next) return;
+      items[key] = next;
+      writeNativeKey(key, next);
+      markKeyDirty(key, next);
     },
     removeItem(key) {
       key = String(key);
@@ -140,22 +216,21 @@
         }
         return;
       }
+      if (!Object.prototype.hasOwnProperty.call(items, key)) return;
       delete items[key];
-      try {
-        nativeStorage.removeItem(key);
-      } catch {
-        // Ignore local fallback cleanup failures.
-      }
-      markDirty();
+      writeNativeKey(key, null);
+      markKeyDirty(key, null);
     },
     clear() {
       items = {};
+      pendingChanges.clear();
+      fullSyncNeeded = true;
       try {
         nativeStorage.clear();
       } catch {
         // Ignore local fallback cleanup failures.
       }
-      markDirty();
+      scheduleFlush();
     },
     key(index) {
       return Object.keys(items)[Number(index)] || null;

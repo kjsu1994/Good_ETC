@@ -3856,6 +3856,16 @@ class ArenaServer:
     ) -> None:
         parsed = urlparse(request_path)
         path = unquote(parsed.path)
+        if path == "/home.html":
+            location = "/index.html" + (f"?{parsed.query}" if parsed.query else "")
+            await self.write_response(
+                writer,
+                302,
+                b"",
+                "text/plain",
+                extra_headers=[f"Location: {location}"],
+            )
+            return
         file_path = self.resolve_static_path(path)
         if not file_path:
             await self.write_response(writer, 403, b"Forbidden", "text/plain")
@@ -3866,7 +3876,14 @@ class ArenaServer:
 
         body = b"" if method.upper() == "HEAD" else file_path.read_bytes()
         content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-        await self.write_response(writer, 200, body, content_type)
+        cache_control = (
+            "public, max-age=3600"
+            if "v=" in parsed.query and file_path.suffix.lower() in {".js", ".css"}
+            else "no-store"
+        )
+        await self.write_response(
+            writer, 200, body, content_type, cache_control=cache_control
+        )
 
     async def handle_rpg_save_api(
         self, writer: asyncio.StreamWriter, method: str, body: bytes
@@ -4072,14 +4089,12 @@ class ArenaServer:
         )
 
     def resolve_static_path(self, path: str) -> Path | None:
-        if path == "/home.html":
-            home_path = self.home_path or self.game_root.parent / "home.html"
+        if path in ("", "/", "/index.html"):
+            home_path = self.home_path or self.game_root.parent / "index.html"
             if home_path.is_file():
                 return home_path.resolve()
 
-        if path in ("", "/"):
-            relative = "index.html"
-        elif path in ("/game", "/game/"):
+        if path in ("", "/", "/game", "/game/"):
             relative = "index.html"
         elif path.startswith("/game/"):
             relative = path.removeprefix("/game/") or "index.html"
@@ -4103,9 +4118,13 @@ class ArenaServer:
         status: int,
         body: bytes,
         content_type: str,
+        *,
+        cache_control: str = "no-store",
+        extra_headers: list[str] | None = None,
     ) -> None:
         reason = {
             200: "OK",
+            302: "Found",
             400: "Bad Request",
             403: "Forbidden",
             404: "Not Found",
@@ -4117,7 +4136,8 @@ class ArenaServer:
             f"HTTP/1.1 {status} {reason}",
             f"Content-Type: {content_type}; charset=utf-8",
             f"Content-Length: {len(body)}",
-            "Cache-Control: no-store",
+            f"Cache-Control: {cache_control}",
+            *(extra_headers or []),
             "Connection: close",
             "",
             "",

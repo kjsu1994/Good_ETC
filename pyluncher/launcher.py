@@ -60,7 +60,7 @@ class LauncherServer:
         self.preferred_port = port
         self.port = port
         self.root = APP_ROOT
-        self.home_path = self.root / "home.html"
+        self.home_path = self.root / "index.html"
         self.game_root = self.root / "game"
         self.runtime_home_path: Path | None = None
         self.ready = threading.Event()
@@ -88,7 +88,7 @@ class LauncherServer:
                     "gameUrl": self.game_url,
                 }
             )
-            return f"http://127.0.0.1:{self.port}/home.html?{params}"
+            return f"http://127.0.0.1:{self.port}/index.html?{params}"
         return str(self.home_path)
 
     def start(self) -> None:
@@ -132,7 +132,7 @@ class LauncherServer:
                 html = html.replace("<html lang=\"ko\">", "<html lang=\"ko\">" + config, 1)
 
         runtime_dir = Path(tempfile.mkdtemp(prefix="good_etc_launcher_"))
-        self.runtime_home_path = runtime_dir / "home.html"
+        self.runtime_home_path = runtime_dir / "index.html"
         self.runtime_home_path.write_text(html, encoding="utf-8")
 
     def cleanup_home_view(self) -> None:
@@ -145,7 +145,7 @@ class LauncherServer:
 
     async def _run(self) -> None:
         if not self.home_path.is_file():
-            raise FileNotFoundError(f"home.html not found: {self.home_path}")
+            raise FileNotFoundError(f"index.html not found: {self.home_path}")
         if not (self.game_root / "index.html").is_file():
             raise FileNotFoundError(f"game/index.html not found: {self.game_root}")
 

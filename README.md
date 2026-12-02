@@ -13,7 +13,7 @@
 
 ```mermaid
 flowchart LR
-    A[home.html] --> B[빠른 실행]
+    A[index.html] --> B[빠른 실행]
     A --> C[오늘 할 일]
     A --> D[Memo]
     A --> E[도구 패널]
@@ -50,8 +50,8 @@ flowchart LR
 | 도구 패널  | 문자/HEX 분석기 | 문자 코드, HEX 바이트, Decimal, ASCII, Checksum, UInt16/UInt32 값을 확인합니다.                                                                                                       |
 | 도구 패널  | 필드 분리       | `Header:2, Length:1, Cmd:1, Payload:*, CRC:2` 같은 스펙으로 HEX 패킷 필드를 나눠 봅니다.                                                                                              |
 | 도구 패널  | JSON/XML 뷰어   | JSON/XML 파싱, 포맷팅, 경로 탐색, 키/값/태그 검색, 복사/다운로드를 지원합니다.                                                                                                        |
-| 도구 패널  | Markdown 뷰어   | Markdown 붙여넣기와 `.md` 파일 열기/드롭, 목차, 본문 검색, HTML 저장, 인쇄/PDF, 미리보기 전용 전체화면을 지원합니다. 마지막 초안은 로컬에 자동 저장되며 오프라인에서도 렌더링됩니다. |
-| LAN 도구   | API 테스트      | GET/POST/PUT/PATCH/DELETE/HEAD 요청, Query/Header/Auth/Body 편집, 응답 Header/Body 확인과 선택형 최근 기록을 지원합니다. 브라우저 직접 요청과 EXE 로컬 프록시를 선택할 수 있습니다.    |
+| 도구 패널  | Markdown 뷰어   | Markdown 붙여넣기와 `.md` 파일 열기/드롭, 목차, 본문 검색, HTML 저장, 인쇄/PDF, 미리보기 전용 전체화면을 지원합니다. 마지막 초안은 로컬에 자동 저장되며 오프라인에서도 렌더링됩니다.  |
+| LAN 도구   | API 테스트      | GET/POST/PUT/PATCH/DELETE/HEAD 요청, Query/Header/Auth/Body 편집, 응답 Header/Body 확인과 선택형 최근 기록을 지원합니다. 브라우저 직접 요청과 EXE 로컬 프록시를 선택할 수 있습니다.   |
 | 도구 패널  | 날짜 변환       | Unix Timestamp(ms) 또는 날짜 문자열을 로컬 시간과 ISO 형식으로 변환합니다.                                                                                                            |
 | 도구 패널  | 정규식 테스트   | 패턴과 원문을 넣고 매칭 결과를 바로 확인합니다.                                                                                                                                       |
 | 도구 패널  | 텍스트 비교     | 원본/비교 텍스트의 차이를 Diff 형태로 확인하고 결과를 복사/다운로드합니다.                                                                                                            |
@@ -63,10 +63,10 @@ flowchart LR
 
 ## 빠른 시작
 
-가장 단순한 사용 방식은 `home.html` 파일 하나만 다운로드해서 브라우저로 여는 것입니다. 이 방식에서는 즐겨찾기, TODO, 메모, UI 설정 같은 개인 데이터가 브라우저 `localStorage`에 저장됩니다. EXE 또는 로컬 HTTP 서버로 실행하면 같은 데이터가 사용자 데이터 폴더의 `Good_ETC/storage/local_storage.json`에도 저장됩니다.
+가장 단순한 사용 방식은 `index.html` 파일 하나만 다운로드해서 브라우저로 여는 것입니다. 이 방식에서는 즐겨찾기, TODO, 메모, UI 설정 같은 개인 데이터가 브라우저 `localStorage`에 저장됩니다. EXE 또는 로컬 HTTP 서버로 실행하면 같은 데이터가 사용자 데이터 폴더의 `Good_ETC/storage/local_storage.json`에도 비동기 동기화로 저장됩니다.
 
 ```text
-home.html
+index.html
 ```
 
 대시보드와 LAN 게임 서버를 실행하려면 Nginx 컨테이너를 올리면 됩니다. `web-server`가 `game-server`를 함께 시작합니다.
@@ -78,17 +78,23 @@ cp .env.example .env
 docker compose up -d web-server
 ```
 
-브라우저에서 접속합니다.
+브라우저에서 접속합니다. (기존 `/home.html` 주소로 접속해도 `/index.html`로 자동 리다이렉트됩니다.)
 
 ```text
-http://localhost:8085/home.html
+http://localhost:8085/
+http://localhost:8085/index.html
 ```
 
-Cloudflare Tunnel은 선택 기능입니다. `CLOUDFLARED_TOKEN`이 없어도 기본 Docker Compose 실행은 로컬 `http://localhost:8085/home.html`로 동작합니다. 외부 터널이 필요할 때만 `.env`에 토큰을 넣고 tunnel profile을 함께 실행합니다.
+Cloudflare Tunnel은 선택 기능입니다. `CLOUDFLARED_TOKEN`이 없어도 기본 Docker Compose 실행은 로컬 `http://localhost:8085/`로 동작합니다. 외부 터널이 필요할 때만 `.env`에 토큰을 넣고 tunnel profile을 함께 실행합니다. Nginx는 `/hub`, `/ws`, `/fortress`, `/defense`, `/party` WebSocket 업그레이드도 `game-server:7000`으로 프록시하므로 터널 주소(`https://도메인` / `wss://도메인`) 하나로 대시보드와 온라인 멀티 게임을 함께 열 수 있습니다.
 
 ```bash
 docker compose --profile tunnel up -d
 ```
+
+### GitHub Pages 및 온라인 멀티플레이어 연결
+
+- **솔로 모드(서버 불필요)**: GitHub Pages(`https://<아이디>.github.io/Good_ETC/`)에 저장소를 정적 배포하면 대시보드와 게임 8종 혼자하기(LAN 아레나 훈련장, 포트리스, 웨이브 디펜스, 파티 4종, 서약의 연대기 RPG)가 추가 서버 없이 브라우저에서 바로 동작합니다.
+- **온라인 실시간 멀티(`wss://`)**: HTTPS 페이지(GitHub Pages)에서는 보안 정책상 평문 `ws://IP:7000` 연결이 차단됩니다. `game/server.py`를 Cloudflare Tunnel(`docker compose --profile tunnel up -d`)이나 무료 Python 호스팅(Render/Fly.io 등)에 올린 뒤, 대시보드의 게임 패널 또는 통합 입장 센터 호스트 입력창에 `wss://서버도메인`을 입력하면 온라인 멀티플레이어와 Share&Drop을 그대로 사용할 수 있습니다.
 
 MinIO와 Oracle XE까지 함께 쓰려면 전체 서비스를 실행합니다.
 
@@ -98,7 +104,7 @@ docker compose up -d
 
 ## 게임
 
-`home.html`의 게임 패널은 탭으로 게임을 선택합니다. `LAN 아레나`는 기존 LAN 실시간 게임이고, `포트리스`, `웨이브 디펜스`, `카트 랠리`, `폭탄 그리드`, `스네이크 배틀`, `코인 러시`는 WebSocket 멀티 모드와 혼자하기 로컬 모드를 함께 제공합니다. `서약의 연대기`는 소켓 없이 혼자 플레이하는 RPG입니다. 호스트 IP, 포트, 방화벽 bat 생성 영역은 네트워크 게임 탭 아래에 공통으로 표시됩니다.
+`index.html`의 게임 패널은 탭으로 게임을 선택합니다. `LAN 아레나`는 기존 LAN 실시간 게임이고, `포트리스`, `웨이브 디펜스`, `카트 랠리`, `폭탄 그리드`, `스네이크 배틀`, `코인 러시`는 WebSocket 멀티 모드와 혼자하기 로컬 모드를 함께 제공합니다. `서약의 연대기`는 소켓 없이 혼자 플레이하는 RPG입니다. 호스트 IP(또는 온라인 `wss://` 주소), 포트, 방화벽 bat 생성 영역은 네트워크 게임 탭 아래에 공통으로 표시됩니다.
 
 통합 입장 센터에서는 같은 `/hub` 연결로 열린 게임 방을 만들고 참가할 수 있습니다. 게임 방을 만들면 만든 사람은 바로 게임 화면으로 들어가며, 다른 사용자는 통합 입장 센터 방 목록의 `입장` 또는 `관전하기` 버튼이나 공유 링크로 참가합니다. `입장 센터 초대`는 방 목록과 상태를 먼저 보여주는 링크를 복사하고, `바로 입장`은 선택한 게임 화면을 즉시 엽니다.
 
@@ -112,23 +118,25 @@ docker compose up -d
 python game/server.py --host 0.0.0.0 --port 7000
 ```
 
-호스트는 아래 주소로 게임을 엽니다.
+호스트는 아래 주소로 대시보드 또는 게임을 엽니다.
 
 ```text
-http://localhost:7000/
+http://localhost:7000/         # 통합 대시보드 (index.html)
+http://localhost:7000/game/    # 게임 직접 입장
 ```
 
 같은 LAN 사용자는 호스트 PC의 IP로 접속합니다.
 
 ```text
 http://HOST_IP:7000/
+http://HOST_IP:7000/game/
 ```
 
-Windows 방화벽에서 TCP `7000` 포트가 막혀 있으면 접속할 수 없습니다. `home.html`의 LAN 아레나 패널에서 접속을 허용할 원격 IP와 포트를 입력하면 관리자 권한으로 실행할 `.bat` 내용을 생성하거나 다운로드할 수 있습니다. 브라우저 보안상 `home.html`은 방화벽 규칙을 직접 적용하지 않습니다.
+Windows 방화벽에서 TCP `7000` 포트가 막혀 있으면 접속할 수 없습니다. `index.html`의 LAN 아레나 패널에서 접속을 허용할 원격 IP와 포트를 입력하면 관리자 권한으로 실행할 `.bat` 내용을 생성하거나 다운로드할 수 있습니다. 브라우저 보안상 `index.html`은 방화벽 규칙을 직접 적용하지 않습니다.
 
 Windows PC에서 같은 LAN 사용자를 받으려면 서버 프로세스가 Windows 네트워크 인터페이스에 열려 있어야 합니다. WSL에서 서버를 실행했는데 외부 PC가 접속하지 못하면 Windows Python 또는 향후 EXE 런처로 실행하거나 WSL 포트 전달 설정을 확인하세요.
 
-일반 브라우저에서 `home.html`을 여는 경우 `호스트`와 `입장하기`는 모두 현재 대시보드와 같은 서버의 `game/index.html` 클라이언트를 열고, 입력한 호스트/포트를 WebSocket 접속 주소로 전달합니다. `호스트`는 자동 접속까지 시도하므로 Docker Compose의 `game-server` 또는 별도 `python game/server.py` 서버가 실행 중이어야 합니다. EXE에서는 `호스트`가 런처가 제공하는 게임 클라이언트로 연결됩니다.
+일반 브라우저에서 `index.html`을 여는 경우 `호스트`와 `입장하기`는 모두 현재 대시보드와 같은 서버의 `game/index.html` 클라이언트를 열고, 입력한 호스트/포트 또는 온라인 `wss://` 주소를 WebSocket 접속 주소로 전달합니다. `호스트`는 자동 접속까지 시도하므로 Docker Compose의 `game-server` 또는 별도 `python game/server.py` 서버가 실행 중이어야 합니다. EXE에서는 `호스트`가 런처가 제공하는 게임 클라이언트로 연결됩니다.
 
 게임 클라이언트는 연결에 성공하면 좌상단 연결 패널을 자동으로 접어 게임 화면을 넓게 보여주고, 같은 위치의 토글 버튼으로 다시 펼칠 수 있습니다.
 
@@ -272,11 +280,11 @@ EXE 또는 로컬 HTTP 서버로 실행하면 RPG 저장 데이터는 사용자 
 
 64차 웨이브 디펜스 UX 고도화로 멀티 타워 소유자 표식을 추가했습니다. 서버 상태에 타워 소유자 색상과 재장전 값을 포함하고, 클라이언트는 타워 주변 색상 링, 내 타워 `나` 배지, 다른 참가자 이름 머리글자, 참가자별 타워 수를 표시합니다. 하단 타워/전술 패널은 접기 버튼과 요약 헤더를 갖고, 화면 높이와 폭에 따라 설명을 압축하거나 우측 도킹 형태로 바뀌며, 캔버스 전장도 패널 가림 영역을 피해 스케일을 계산합니다. 기본탄, 감속, 폭발, 저격, 증폭기 타워는 타입과 업그레이드 단계에 따라 포신, 결정, 박격포, 조준경, 증폭 링 형태가 다르게 표시됩니다.
 
-65차 대시보드 시각 고도화로 `home.html`의 배경, 도크, 카드, 입력창, 버튼을 글래스/그라디언트 기반 표면 체계로 정리했습니다. CSS가 기본 화면을 담당하고, GSAP은 진입/패널 열림 모션, PixiJS는 낮은 강도의 배경 리본 레이어만 담당합니다. CDN이 차단되거나 브라우저/EXE에서 외부 스크립트를 불러오지 못해도 핵심 기능과 CSS 화면은 유지되며, 해당 경우 보조 애니메이션만 생략됩니다. 운영체제의 모션 감소 설정이 켜져 있으면 배경 애니메이션도 표시하지 않습니다.
+66차 종합 최적화 및 Design System v2 고도화로 `home.html`을 `index.html` 단일 진입점으로 통합하고(`/home.html` 자동 리다이렉트 유지), 초기 로딩을 차단하던 PixiJS·GSAP·Markdown 동기 CDN 스크립트와 `storage.js` 동기 XHR을 제거했습니다. 배경 오라와 진입/패널 모션은 순수 CSS로 경량화하고, Markdown/DOMPurify는 필요 시 지연 로드합니다. 타이포그래피(`Pretendard` + 모노스페이스), 라이트/다크 서피스 계층, 인앱 토스트·확인 다이얼로그, 상단 `Ctrl+K` 빠른 명령 칩, 모든 패널 닫기(`×`) 버튼을 정돈했고, 게임 클라이언트 공통 네트워크·유틸 코드를 `game/common.js`로 통합해 GitHub Pages 및 온라인 `wss://` 멀티플레이어 접속을 지원합니다.
 
 ### Windows 단일 EXE 런처
 
-`pyluncher/`에는 `home.html`과 `game/`을 단일 Windows EXE로 묶는 Python 런처가 있습니다. 사용자는 `GoodETC_Launcher.exe` 하나만 실행하면 게임 서버를 만들고 pywebview 창에서 바로 입장할 수 있습니다.
+`pyluncher/`에는 `index.html`과 `game/`을 단일 Windows EXE로 묶는 Python 런처가 있습니다. 사용자는 `GoodETC_Launcher.exe` 하나만 실행하면 게임 서버를 만들고 pywebview 창에서 바로 입장할 수 있습니다.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\pyluncher\build.ps1
@@ -288,31 +296,31 @@ powershell -ExecutionPolicy Bypass -File .\pyluncher\build.ps1
 pyluncher/dist/GoodETC_Launcher.exe
 ```
 
-EXE는 기본적으로 `0.0.0.0:7000`에 LAN 아레나, 포트리스 멀티, 웨이브 디펜스 멀티, 파티 게임 멀티용 게임 서버를 열고 콘솔창 없이 앱 창 하나만 표시합니다. 대시보드는 런처의 로컬 HTTP 주소 `http://127.0.0.1:<port>/home.html`에서 열리고, 게임 패널의 `호스트`/`입장하기` 버튼은 현재 선택된 게임의 내장 화면으로 접속합니다. 같은 LAN 사용자도 방화벽 허용 후 게임 주소로 접속할 수 있습니다.
+EXE는 기본적으로 `0.0.0.0:7000`에 LAN 아레나, 포트리스 멀티, 웨이브 디펜스 멀티, 파티 게임 멀티용 게임 서버를 열고 콘솔창 없이 앱 창 하나만 표시합니다. 대시보드는 런처의 로컬 HTTP 주소 `http://127.0.0.1:<port>/index.html`에서 열리고, 게임 패널의 `호스트`/`입장하기` 버튼은 현재 선택된 게임의 내장 화면으로 접속합니다. 같은 LAN 사용자도 방화벽 허용 후 게임 주소로 접속할 수 있습니다.
 
 API 테스트의 `자동` 모드는 일반 브라우저에서 대상 API로 직접 요청하고, EXE에서는 런처에 포함된 `/api/http-request` 프록시를 사용합니다. 프록시는 같은 PC의 루프백 접속에서만 사용할 수 있고 요청 Body는 1MB, 응답 미리보기는 2MB, 제한 시간은 30초입니다. 브라우저 직접 모드는 대상 서버가 CORS를 허용해야 합니다.
 
 ## Docker 서비스
 
-| 서비스        | 포트                     | 용도                                                                                                                                    |
-| ------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `web-server`  | `8085:80`                | `home.html`과 정적 게임 클라이언트를 Nginx로 서빙합니다.                                                                                |
-| `game-server` | `7000:7000`              | LAN 아레나, 포트리스 멀티, 웨이브 디펜스 멀티, 파티 게임 멀티용 HTTP/WebSocket 서버를 실행합니다. `web-server` 실행 시 함께 시작됩니다. |
+| 서비스        | 포트                     | 용도                                                                                                                                                   |
+| ------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `web-server`  | `8085:80`                | `index.html`과 정적 게임 클라이언트를 Nginx로 서빙하고 `/api/` 및 게임 WebSocket(`/hub`, `/ws`, `/fortress`, `/defense`, `/party`)을 프록시합니다.     |
+| `game-server` | `7000:7000`              | LAN 아레나, 포트리스 멀티, 웨이브 디펜스 멀티, 파티 게임 멀티용 HTTP/WebSocket 서버를 실행합니다. `web-server` 실행 시 함께 시작됩니다.                |
 | `cloudflared` | -                        | 선택형 `tunnel` profile 서비스입니다. `CLOUDFLARED_TOKEN`을 설정하고 `docker compose --profile tunnel up -d`로 실행할 때만 Cloudflare Tunnel을 엽니다. |
-| `minio`       | `9000:9000`, `9001:9001` | S3 호환 오브젝트 스토리지와 콘솔을 제공합니다.                                                                                          |
-| `oracle`      | `1522:1521`              | Oracle XE 21c 컨테이너입니다. 컨테이너 내부 접속 문자열은 `jdbc:oracle:thin:@//oracle:1521/XEPDB1` 입니다.                              |
+| `minio`       | `9000:9000`, `9001:9001` | S3 호환 오브젝트 스토리지와 콘솔을 제공합니다.                                                                                                         |
+| `oracle`      | `1522:1521`              | Oracle XE 21c 컨테이너입니다. 컨테이너 내부 접속 문자열은 `jdbc:oracle:thin:@//oracle:1521/XEPDB1` 입니다.                                             |
 
 ## 환경 변수
 
 `.env.example`을 `.env`로 복사한 뒤 값을 채워 사용합니다.
 
-| 변수                  | 설명                                |
-| --------------------- | ----------------------------------- |
-| `MINIO_ROOT_USER`     | MinIO 관리자 계정                   |
-| `MINIO_ROOT_PASSWORD` | MinIO 관리자 비밀번호               |
-| `ORACLE_PASSWORD`     | Oracle 관리자 비밀번호              |
-| `APP_USER`            | Oracle 애플리케이션 사용자          |
-| `APP_USER_PASSWORD`   | Oracle 애플리케이션 사용자 비밀번호 |
+| 변수                  | 설명                                                                                                                   |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `MINIO_ROOT_USER`     | MinIO 관리자 계정                                                                                                      |
+| `MINIO_ROOT_PASSWORD` | MinIO 관리자 비밀번호                                                                                                  |
+| `ORACLE_PASSWORD`     | Oracle 관리자 비밀번호                                                                                                 |
+| `APP_USER`            | Oracle 애플리케이션 사용자                                                                                             |
+| `APP_USER_PASSWORD`   | Oracle 애플리케이션 사용자 비밀번호                                                                                    |
 | `CLOUDFLARED_TOKEN`   | 선택 값입니다. 비워 두면 로컬 Docker Compose만 사용하고, tunnel profile을 실행할 때 Cloudflare Tunnel 토큰을 넣습니다. |
 
 `.env`는 개인 환경 정보이므로 Git에 올리지 않습니다.
@@ -321,17 +329,17 @@ API 테스트의 `자동` 모드는 일반 브라우저에서 대상 API로 직�
 
 `Ctrl + K`를 누른 뒤 아래처럼 입력할 수 있습니다.
 
-| 입력 예시                                                                                               | 동작                                   |
-| ------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| `https://example.com`                                                                                   | URL을 새 탭으로 엽니다.                |
-| `192.168.1.10:8080`                                                                                     | IP 주소를 `http://`로 열어 봅니다.     |
-| `#1234` 또는 `redmine 1234`                                                                             | Redmine 이슈 페이지로 이동합니다.      |
-| `google docker compose` 또는 `g docker compose`                                                         | Google 검색을 실행합니다.              |
-| `naver 오라클 XE` 또는 `n 오라클 XE`                                                                    | Naver 검색을 실행합니다.               |
-| `todo 보고서 작성`                                                                                      | 오늘 할 일에 항목을 추가합니다.        |
-| `memo 회의록`                                                                                           | 새 메모를 만듭니다.                    |
-| `uuid`, `timestamp`                                                                                     | 값을 생성해 클립보드에 복사합니다.     |
-| `base64 hello`, `b64d aGVsbG8=`, `urlencode a=b`, `urldecode a%3Db`                                     | 텍스트를 변환해 클립보드에 복사합니다. |
+| 입력 예시                                                                                                                    | 동작                                   |
+| ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `https://example.com`                                                                                                        | URL을 새 탭으로 엽니다.                |
+| `192.168.1.10:8080`                                                                                                          | IP 주소를 `http://`로 열어 봅니다.     |
+| `#1234` 또는 `redmine 1234`                                                                                                  | Redmine 이슈 페이지로 이동합니다.      |
+| `google docker compose` 또는 `g docker compose`                                                                              | Google 검색을 실행합니다.              |
+| `naver 오라클 XE` 또는 `n 오라클 XE`                                                                                         | Naver 검색을 실행합니다.               |
+| `todo 보고서 작성`                                                                                                           | 오늘 할 일에 항목을 추가합니다.        |
+| `memo 회의록`                                                                                                                | 새 메모를 만듭니다.                    |
+| `uuid`, `timestamp`                                                                                                          | 값을 생성해 클립보드에 복사합니다.     |
+| `base64 hello`, `b64d aGVsbG8=`, `urlencode a=b`, `urldecode a%3Db`                                                          | 텍스트를 변환해 클립보드에 복사합니다. |
 | `json`, `md`, `api`, `http`, `log`, `diff`, `regex`, `date`, `hex`, `text`, `wpf`, `xaml`, `binding`, `mvvm`, `game`, `chat` | 해당 도구 패널을 바로 엽니다.          |
 
 ## 단축키
@@ -368,37 +376,43 @@ Windows EXE의 기본 사용자 데이터 폴더는 `%APPDATA%\Good_ETC`입니�
 
 ```text
 .
-├── home.html                  # 메인 대시보드 단일 페이지
-├── game/                      # 게임 클라이언트와 LAN Python 서버
+├── index.html                 # 메인 대시보드 단일 페이지 (/home.html 자동 리다이렉트)
+├── game/                      # 게임 클라이언트와 LAN/온라인 Python 서버
 │   ├── index.html
 │   ├── style.css
+│   ├── storage.js             # 비동기 로컬/원격 저장소 브리지
+│   ├── common.js              # 게임 클라이언트 공통 유틸·온라인 wss:// 주소 빌더
 │   ├── game.js
 │   ├── fortress.js
 │   ├── defense.js
 │   ├── party.js
-│   ├── storage.js
+│   ├── rpg.js
 │   ├── server.py
 │   └── README.md
-├── pyluncher/                 # home.html과 game/을 단일 Windows EXE로 묶는 런처
+├── pyluncher/                 # index.html과 game/을 단일 Windows EXE로 묶는 런처
 │   ├── launcher.py
 │   ├── build.ps1
 │   ├── README.md
 │   └── dist/
 │       └── GoodETC_Launcher.exe
-├── docker-compose.yml          # Nginx, MinIO, Oracle XE 실행 구성
-├── package.json                # 포맷/검증 스크립트
+├── nginx/
+│   └── default.conf           # 정적 서빙, /home.html 리다이렉트, /api 및 WebSocket 프록시
+├── docker-compose.yml         # Nginx, 게임 서버, 선택형 cloudflared 실행 구성
+├── package.json               # 포맷/검증 스크립트
 ├── tools/
-│   ├── prettier.cjs            # Prettier 실행 래퍼
-│   └── validate-home.cjs       # home.html 정적 검증 스크립트
-├── .env.example                # 환경 변수 예시
-├── error_knowledge_base.json   # 로그 워크벤치 오류 해결 사전
-├── must.md                     # 작업 메모/요구사항 기록
-└── oracle-data/                # Oracle 데이터 볼륨
+│   ├── prettier.cjs           # Prettier 실행 래퍼
+│   ├── validate-home.cjs      # index.html·storage.js·common.js 정적 검증 스크립트
+│   ├── validate-rpg.cjs       # RPG 검증 스크립트
+│   └── validate-defense.cjs   # 웨이브 디펜스 검증 스크립트
+├── .env.example               # 환경 변수 예시
+├── error_knowledge_base.json  # 로그 워크벤치 오류 해결 사전
+├── must.md                    # 작업 메모/요구사항 기록
+└── oracle-data/               # Oracle 데이터 볼륨
 ```
 
 ## 유지보수
 
-기능을 수정한 뒤에는 아래 검사를 실행합니다. `validate`는 `home.html`의 스크립트 문법, 필수 DOM ID, 주요 이벤트 연결 속성, `localStorage` 키 존재 여부를 확인합니다.
+기능을 수정한 뒤에는 아래 검사를 실행합니다. `validate`는 `index.html`의 스크립트 문법, 필수 DOM ID, 주요 이벤트 연결 속성, `localStorage` 키, 외부 차단 스크립트/동기 XHR 부재, `game/common.js` 구성을 확인합니다.
 
 ```bash
 npm run validate
@@ -413,13 +427,13 @@ npm run format
 
 리팩터링 원칙:
 
-- 대시보드 본체는 `home.html` 단일 파일 구조를 유지합니다.
-- 게임처럼 별도 런타임이 필요한 기능은 하위 폴더에 분리하되, `home.html`에서 실행 진입점을 제공합니다.
+- 대시보드 본체는 `index.html` 단일 파일 구조를 유지합니다.
+- 게임처럼 별도 런타임이 필요한 기능은 하위 폴더에 분리하되, `index.html`에서 실행 진입점을 제공합니다.
 - `package.json`과 `tools/`는 개발/검증용 보조 파일입니다.
 - 기존 DOM ID와 `localStorage` 키 값은 사용자 데이터 호환성을 위해 함부로 바꾸지 않습니다.
 - 새 저장 데이터가 필요하면 `STORAGE_KEYS`에 키를 먼저 추가하고, 사용자가 이해해야 하는 변경은 README에 함께 반영합니다.
 - `x2p`, `x12`처럼 짧은 ID를 직접 바꾸기보다 `ELEMENT_IDS` 같은 의미 있는 별칭을 먼저 추가합니다.
-- 기능별 정리는 파일 분리가 아니라 `home.html` 내부 주석과 의미 있는 함수/상수 이름부터 적용합니다.
+- 기능별 정리는 파일 분리가 아니라 `index.html` 내부 주석과 의미 있는 함수/상수 이름부터 적용합니다.
 
 ## 사용 팁
 
@@ -440,10 +454,10 @@ npm run format
 
 ## 운영 참고
 
-- 대시보드 본체인 `home.html`은 단일 정적 파일이라 별도 빌드 과정 없이 Nginx, 파일 서버, 브라우저 직접 열기 방식으로 사용할 수 있습니다.
-- GitHub ZIP 전체를 내려받으면 LAN 아레나, 포트리스풍 포격전, 웨이브 디펜스, 카트 랠리와 파티 게임을 포함한 전체 기능을 사용할 수 있습니다. 대시보드만 필요하면 `home.html`만 열어도 됩니다.
+- 대시보드 본체인 `index.html`은 단일 정적 파일이라 별도 빌드 과정 없이 GitHub Pages, Nginx, 파일 서버, 브라우저 직접 열기 방식으로 사용할 수 있습니다.
+- GitHub ZIP 전체를 내려받으면 LAN 아레나, 포트리스풍 포격전, 웨이브 디펜스, 카트 랠리와 파티 게임을 포함한 전체 기능을 사용할 수 있습니다. 대시보드만 필요하면 `index.html`만 열어도 됩니다.
 - 기본 즐겨찾기에는 내부망 주소가 포함되어 있으므로 사용 환경에 맞게 수정해서 쓰는 것을 권장합니다.
-- 브라우저에서 `home.html`을 직접 열면 개인 데이터는 브라우저에 저장됩니다. EXE/로컬 서버로 실행하면 사용자 데이터 폴더의 `Good_ETC/storage/local_storage.json`에도 저장되므로 PC 교체 전에는 이 폴더나 내보내기 기능으로 백업하세요.
+- 브라우저에서 `index.html`을 직접 열면 개인 데이터는 브라우저에 저장됩니다. EXE/로컬 서버로 실행하면 사용자 데이터 폴더의 `Good_ETC/storage/local_storage.json`에도 저장되므로 PC 교체 전에는 이 폴더나 내보내기 기능으로 백업하세요.
 
 ## LAN connection note
 

@@ -1,6 +1,6 @@
 # 게임 서버
 
-`home.html`에서 실행하는 LAN 아레나, 포트리스, 웨이브 디펜스, 파티 게임, 싱글 RPG의 정적 파일 및 HTTP/WebSocket 서버입니다.
+`index.html`에서 실행하는 LAN 아레나, 포트리스, 웨이브 디펜스, 파티 게임, 싱글 RPG의 정적 파일 및 HTTP/WebSocket 서버입니다.
 
 ## 실행
 
@@ -13,14 +13,20 @@ python game/server.py --host 0.0.0.0 --port 7000
 호스트는 브라우저에서 아래 주소를 엽니다.
 
 ```text
-http://localhost:7000/
+http://localhost:7000/         # 통합 대시보드 (index.html)
+http://localhost:7000/game/    # 게임 직접 입장
 ```
 
 같은 LAN의 다른 사용자는 호스트 PC의 IP로 접속합니다.
 
 ```text
 http://HOST_IP:7000/
+http://HOST_IP:7000/game/
 ```
+
+기존 `/home.html` 주소는 `/index.html`로 자동 리다이렉트됩니다.
+
+GitHub Pages 같은 `https://` 정적 호스팅에서는 솔로 게임 8종이 서버 없이 바로 동작하며, 온라인 멀티플레이어는 Cloudflare Tunnel 또는 HTTPS 프록시를 거친 `wss://` 서버 주소를 대시보드 호스트 입력창이나 `?server=wss://...` 쿼리로 전달해 연결할 수 있습니다.
 
 LAN 아레나는 `/ws`, 포트리스 멀티 모드는 `/fortress`, 웨이브 디펜스 멀티 모드는 `/defense`, 파티 게임은 `/party` WebSocket을 사용합니다. 통합 입장 센터에서 만든 게임 방은 `room` query로 분리되며, 예를 들어 `/ws?room=ABCDE`, `/fortress?role=client&room=ABCDE`, `/fortress?role=spectator&room=ABCDE`, `/defense?room=ABCDE`, `/party?game=kart&room=ABCDE`처럼 접속합니다. 방화벽에서 TCP `7000` 포트가 허용되어야 다른 PC가 접속할 수 있습니다.
 

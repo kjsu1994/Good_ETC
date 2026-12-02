@@ -3,7 +3,7 @@ const path = require("path");
 
 const rootDir = path.resolve(__dirname, "..");
 const rpgPath = path.join(rootDir, "game", "rpg.js");
-const homePath = path.join(rootDir, "home.html");
+const homePath = path.join(rootDir, "index.html");
 const readmePath = path.join(rootDir, "README.md");
 const gameReadmePath = path.join(rootDir, "game", "README.md");
 

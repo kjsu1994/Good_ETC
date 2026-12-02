@@ -406,35 +406,18 @@
     player.trail = [[player.x, player.y]];
   }
 
-  function defaultServerUrl() {
-    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    const { host, port } = defaultServerEndpoint();
-    const url = new URL(`${protocol}://${host}${port ? `:${port}` : ""}/party`);
-    url.searchParams.set("game", game);
-    const room = params.get("room");
-    if (room) url.searchParams.set("room", room);
-    return url.toString();
-  }
+  const {
+    escapeHtml,
+    safeUrl,
+    isLoopbackHost,
+    copyText,
+    buildGameWsUrl,
+    buildGameShareUrl,
+    buildConnectionWarnings,
+  } = window.GoodEtcGame;
 
-  function defaultServerEndpoint() {
-    const fallbackHost = window.location.hostname || "localhost";
-    let host = String(params.get("host") || fallbackHost).trim();
-    let port = String(params.get("port") || "7000").trim();
-    const urlLike = /^[a-z][a-z\d+.-]*:\/\//i.test(host);
-    if (urlLike) {
-      try {
-        const parsed = new URL(host);
-        host = parsed.hostname || fallbackHost;
-        if (!params.has("port") && parsed.port) port = parsed.port;
-      } catch {
-        host = fallbackHost;
-      }
-    } else if (!host.startsWith("[") && host.split(":").length === 2) {
-      const [hostPart, portPart] = host.split(":");
-      host = hostPart || fallbackHost;
-      if (!params.has("port") && portPart) port = portPart;
-    }
-    return { host: host || fallbackHost, port: port || "7000" };
+  function defaultServerUrl() {
+    return buildGameWsUrl(params, "/party", { game });
   }
 
   function partyUrlStorageKey() {
@@ -453,35 +436,15 @@
   }
 
   function shareUrl(serverUrl) {
-    const target = safeUrl(
+    return buildGameShareUrl(
       serverUrl || ui.serverUrl.value || defaultServerUrl(),
-    );
-    if (!target) return "";
-    const protocol = target.protocol === "wss:" ? "https:" : "http:";
-    const share = new URL(`${protocol}//${target.host}/game/index.html`);
-    share.searchParams.set("game", game);
-    share.searchParams.set("mode", "multi");
-    share.searchParams.set("host", target.hostname);
-    share.searchParams.set("port", target.port || "7000");
-    share.searchParams.set("auto", "1");
-    share.searchParams.set("v", assetVersion);
-    const room = target.searchParams.get("room") || params.get("room");
-    if (room) share.searchParams.set("room", room);
-    return share.toString();
-  }
-
-  function safeUrl(value) {
-    try {
-      return new URL(value);
-    } catch {
-      return null;
-    }
-  }
-
-  function isLoopbackHost(host) {
-    const clean = String(host || "").toLowerCase();
-    return (
-      clean === "localhost" || clean === "127.0.0.1" || clean.startsWith("127.")
+      {
+        game,
+        mode: "multi",
+        auto: true,
+        version: assetVersion,
+        fallbackRoom: params.get("room") || "",
+      },
     );
   }
 
@@ -498,16 +461,9 @@
     ui.netShare.textContent = isSolo
       ? "멀티 초대는 통합 입장 센터에서 방을 만든 뒤 사용하세요."
       : latestShareUrl || "-";
-    const warnings = [];
-    if (!isSolo && target && isLoopbackHost(target.hostname))
-      warnings.push(
-        "localhost/127.x 주소는 현재 PC에서만 유효합니다. 다른 PC에는 호스트 PC의 LAN IP를 전달하세요.",
-      );
-    if (!isSolo && isLoopbackHost(window.location.hostname))
-      warnings.push(
-        "현재 화면이 localhost/127.x로 열려 있으면 다른 PC는 이 주소를 그대로 사용할 수 없습니다.",
-      );
-    ui.netWarning.textContent = warnings.join(" ");
+    ui.netWarning.textContent = isSolo
+      ? ""
+      : buildConnectionWarnings(target?.toString() || "");
   }
 
   function setStatus(text, ok = true) {
@@ -3885,43 +3841,6 @@
     if (!match) return color || `rgba(255,255,255,${alpha})`;
     const value = match[1];
     return `rgba(${parseInt(value.slice(0, 2), 16)}, ${parseInt(value.slice(2, 4), 16)}, ${parseInt(value.slice(4, 6), 16)}, ${alpha})`;
-  }
-
-  function escapeHtml(value) {
-    return String(value || "").replace(
-      /[&<>"']/g,
-      (char) =>
-        ({
-          "&": "&amp;",
-          "<": "&lt;",
-          ">": "&gt;",
-          '"': "&quot;",
-          "'": "&#39;",
-        })[char],
-    );
-  }
-
-  function copyText(text) {
-    if (navigator.clipboard?.writeText)
-      return navigator.clipboard
-        .writeText(text)
-        .catch(() => fallbackCopy(text));
-    return fallbackCopy(text);
-  }
-
-  function fallbackCopy(text) {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.left = "-9999px";
-    document.body.appendChild(area);
-    area.focus();
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok
-      ? Promise.resolve()
-      : Promise.reject(new Error("클립보드 권한을 확인하세요."));
   }
 
   function setKey(event, pressed) {

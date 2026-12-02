@@ -822,81 +822,16 @@
     }
   }
 
-  function isLoopbackHost(host) {
-    const normalized = String(host || "")
-      .trim()
-      .toLowerCase()
-      .replace(/^\[/, "")
-      .replace(/\]$/, "");
-    return (
-      normalized === "localhost" ||
-      normalized === "::1" ||
-      normalized === "0.0.0.0" ||
-      /^127(?:\.|$)/.test(normalized)
-    );
-  }
-
-  function safeUrl(value) {
-    try {
-      return new URL(value);
-    } catch {
-      return null;
-    }
-  }
-
-  function escapeHtml(value) {
-    return String(value ?? "").replace(
-      /[&<>"']/g,
-      (char) =>
-        ({
-          "&": "&amp;",
-          "<": "&lt;",
-          ">": "&gt;",
-          '"': "&quot;",
-          "'": "&#39;",
-        })[char],
-    );
-  }
-
-  function renderNetInfoValue(element, label, description, value) {
-    if (!element) return;
-    const text = String(value || "-");
-    element.innerHTML =
-      "<strong>" +
-      escapeHtml(label) +
-      "</strong><small>" +
-      escapeHtml(description) +
-      "</small><code>" +
-      escapeHtml(text) +
-      "</code>";
-    element.title = text;
-  }
-
-  async function copyText(value) {
-    const text = String(value || "");
-    if (navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(text);
-        return;
-      } catch {
-        // File URLs, embedded shells, or unfocused windows can reject Clipboard API.
-      }
-    }
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.setAttribute("readonly", "");
-    Object.assign(area.style, {
-      position: "fixed",
-      left: "-9999px",
-      top: "0",
-    });
-    document.body.appendChild(area);
-    area.select();
-    area.setSelectionRange(0, area.value.length);
-    const copied = document.execCommand("copy");
-    area.remove();
-    if (!copied) throw new Error("클립보드 복사 권한을 확인하세요.");
-  }
+  const {
+    escapeHtml,
+    safeUrl,
+    isLoopbackHost,
+    copyText,
+    renderNetInfoValue,
+    buildGameWsUrl,
+    buildGameShareUrl,
+    buildConnectionWarnings,
+  } = window.GoodEtcGame;
 
   function flashNetInfoCopy(message, isError = false) {
     if (!netInfo.copy) return;
@@ -910,39 +845,17 @@
   }
 
   function buildFortressShareUrl(socketUrl) {
-    const target = safeUrl(socketUrl);
-    if (!target) return "";
-    const protocol = target.protocol === "wss:" ? "https:" : "http:";
-    const port = target.port || (target.protocol === "wss:" ? "443" : "80");
-    const room =
-      target.searchParams.get("room") ||
-      new URLSearchParams(window.location.search).get("room");
-    const share = new URL(`${protocol}//${target.host}/game/index.html`);
-    share.searchParams.set("game", "fortress");
-    share.searchParams.set("mode", "multi");
-    share.searchParams.set("role", "client");
-    share.searchParams.set("host", target.hostname);
-    share.searchParams.set("port", port);
-    if (room) share.searchParams.set("room", room);
-    share.searchParams.set("v", assetVersion);
-    return share.toString();
+    return buildGameShareUrl(socketUrl, {
+      game: "fortress",
+      mode: "multi",
+      role: "client",
+      version: assetVersion,
+      fallbackRoom: params.get("room") || "",
+    });
   }
 
   function connectionWarnings(socketUrl) {
-    const warnings = [];
-    const pageHost = window.location.hostname;
-    const target = safeUrl(socketUrl);
-    if (isLoopbackHost(pageHost)) {
-      warnings.push(
-        "현재 페이지가 localhost/127.x로 열렸습니다. 다른 PC에는 호스트 PC의 LAN IP가 들어간 공유 주소를 전달하세요.",
-      );
-    }
-    if (target && isLoopbackHost(target.hostname)) {
-      warnings.push(
-        "서버 대상이 localhost/127.x/0.0.0.0입니다. 다른 PC는 예: 192.168.1.154 같은 호스트 PC LAN IP를 사용해야 합니다.",
-      );
-    }
-    return warnings.join(" ");
+    return buildConnectionWarnings(socketUrl);
   }
 
   function setNetInfoCollapsed(isCollapsed) {
@@ -984,17 +897,7 @@
   }
 
   function getFortressSocketUrl() {
-    const host = params.get("host");
-    const port = params.get("port") || "7000";
-    const room = params.get("room");
-    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    const base = host
-      ? `${protocol}://${host}:${port}`
-      : `${protocol}://${window.location.host || `localhost:${port}`}`;
-    const url = new URL(`${base}/fortress`);
-    url.searchParams.set("role", role);
-    if (room) url.searchParams.set("room", room);
-    return url.toString();
+    return buildGameWsUrl(params, "/fortress", { role });
   }
 
   function connectMulti() {
@@ -1034,22 +937,17 @@
 
     socket.addEventListener("close", () => {
       state.ready = false;
-      state.status = "연결이 끊겼습니다. 서버 주소와 방화벽을 확인하세요.";
       setPanelCollapsed(false);
       state.status = isLoopbackHost(safeUrl(url)?.hostname)
-        ? "연결이 끊겼습니다. localhost/127.x는 이 PC에서만 유효하므로 호스트 LAN IP와 활성 포트를 사용하세요."
+        ? "연결이 끊겼습니다. localhost/127.x는 이 PC에서만 유효하므로 호스트 LAN IP 또는 wss:// 주소를 사용하세요."
         : "연결이 끊겼습니다. 서버 주소, 활성 포트, 방화벽을 확인하세요.";
       syncUi();
     });
 
     socket.addEventListener("error", () => {
       state.ready = false;
-      state.status = "연결 실패. 서버 주소와 방화벽을 확인하세요.";
-      syncUi();
-    });
-    socket.addEventListener("error", () => {
       state.status = isLoopbackHost(safeUrl(url)?.hostname)
-        ? "연결 실패. localhost/127.x는 이 PC에서만 유효하므로 호스트 LAN IP와 활성 포트를 사용하세요."
+        ? "연결 실패. localhost/127.x는 이 PC에서만 유효하므로 호스트 LAN IP 또는 wss:// 주소를 사용하세요."
         : "연결 실패. 서버 주소, 활성 포트, 방화벽을 확인하세요.";
       syncUi();
     });

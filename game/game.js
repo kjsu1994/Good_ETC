@@ -174,31 +174,19 @@ let lastInputSent = 0;
 let latestShareUrl = "";
 let netInfoCopyTimer = 0;
 
-function getDefaultServerUrl() {
-  const params = new URLSearchParams(window.location.search);
-  const explicit = params.get("ws");
-  if (explicit) return explicit;
+const {
+  escapeHtml,
+  safeUrl,
+  isLoopbackHost,
+  copyText,
+  renderNetInfoValue,
+  buildGameWsUrl,
+  buildGameShareUrl,
+  buildConnectionWarnings,
+} = window.GoodEtcGame;
 
-  const host = params.get("host");
-  const port = params.get("port") || "7000";
-  const room = params.get("room");
-  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-  if (host) {
-    const url = new URL(`${protocol}://${host}:${port}/ws`);
-    if (room) url.searchParams.set("room", room);
-    return url.toString();
-  }
-  if (
-    window.location.protocol === "http:" ||
-    window.location.protocol === "https:"
-  ) {
-    const url = new URL(`${protocol}://${window.location.host}/ws`);
-    if (room) url.searchParams.set("room", room);
-    return url.toString();
-  }
-  const url = new URL("ws://localhost:7000/ws");
-  if (room) url.searchParams.set("room", room);
-  return url.toString();
+function getDefaultServerUrl() {
+  return buildGameWsUrl(new URLSearchParams(window.location.search), "/ws");
 }
 
 function cleanName(value) {
@@ -220,28 +208,6 @@ function setConnectionPanelCollapsed(isCollapsed) {
   hudToggle.setAttribute("aria-expanded", String(!isCollapsed));
 }
 
-function isLoopbackHost(host) {
-  const normalized = String(host || "")
-    .trim()
-    .toLowerCase()
-    .replace(/^\[/, "")
-    .replace(/\]$/, "");
-  return (
-    normalized === "localhost" ||
-    normalized === "::1" ||
-    normalized === "0.0.0.0" ||
-    /^127(?:\.|$)/.test(normalized)
-  );
-}
-
-function safeUrl(value) {
-  try {
-    return new URL(value);
-  } catch {
-    return null;
-  }
-}
-
 function currentAssetVersion() {
   return (
     new URLSearchParams(window.location.search).get("v") || "20260601storage"
@@ -250,60 +216,6 @@ function currentAssetVersion() {
 
 function nowSeconds() {
   return performance.now() / 1000;
-}
-
-function escapeHtml(value) {
-  return String(value ?? "").replace(
-    /[&<>"']/g,
-    (char) =>
-      ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-      })[char],
-  );
-}
-
-function renderNetInfoValue(element, label, description, value) {
-  if (!element) return;
-  const text = String(value || "-");
-  element.innerHTML =
-    "<strong>" +
-    escapeHtml(label) +
-    "</strong><small>" +
-    escapeHtml(description) +
-    "</small><code>" +
-    escapeHtml(text) +
-    "</code>";
-  element.title = text;
-}
-
-async function copyText(value) {
-  const text = String(value || "");
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // File URLs, embedded shells, or unfocused windows can reject Clipboard API.
-    }
-  }
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.setAttribute("readonly", "");
-  Object.assign(area.style, {
-    position: "fixed",
-    left: "-9999px",
-    top: "0",
-  });
-  document.body.appendChild(area);
-  area.select();
-  area.setSelectionRange(0, area.value.length);
-  const copied = document.execCommand("copy");
-  area.remove();
-  if (!copied) throw new Error("클립보드 복사 권한을 확인하세요.");
 }
 
 function flashNetInfoCopy(message, isError = false) {
@@ -318,37 +230,15 @@ function flashNetInfoCopy(message, isError = false) {
 }
 
 function buildArenaShareUrl(serverUrl) {
-  const target = safeUrl(serverUrl);
-  if (!target) return "";
-  const protocol = target.protocol === "wss:" ? "https:" : "http:";
-  const port = target.port || (target.protocol === "wss:" ? "443" : "80");
-  const share = new URL(`${protocol}//${target.host}/game/index.html`);
-  const room =
-    target.searchParams.get("room") ||
-    new URLSearchParams(window.location.search).get("room");
-  share.searchParams.set("host", target.hostname);
-  share.searchParams.set("port", port);
-  share.searchParams.set("auto", "1");
-  if (room) share.searchParams.set("room", room);
-  share.searchParams.set("v", currentAssetVersion());
-  return share.toString();
+  return buildGameShareUrl(serverUrl, {
+    auto: true,
+    version: currentAssetVersion(),
+    fallbackRoom: new URLSearchParams(window.location.search).get("room") || "",
+  });
 }
 
 function connectionWarnings(serverUrl) {
-  const warnings = [];
-  const pageHost = window.location.hostname;
-  const target = safeUrl(serverUrl);
-  if (isLoopbackHost(pageHost)) {
-    warnings.push(
-      "현재 페이지가 localhost/127.x로 열렸습니다. 다른 PC에는 호스트 PC의 LAN IP가 들어간 공유 주소를 전달하세요.",
-    );
-  }
-  if (target && isLoopbackHost(target.hostname)) {
-    warnings.push(
-      "서버 대상이 localhost/127.x/0.0.0.0입니다. 다른 PC는 예: 192.168.1.154 같은 호스트 PC LAN IP를 사용해야 합니다.",
-    );
-  }
-  return warnings.join(" ");
+  return buildConnectionWarnings(serverUrl);
 }
 
 function setNetInfoCollapsed(isCollapsed) {
@@ -577,14 +467,6 @@ function arenaPlayerWeaponText(player) {
   if (!spec) return "";
   const ammo = Number(player.weaponAmmo || 0);
   return ` · ${spec.label} ${ammo}`;
-}
-
-function escapeHtml(value) {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }
 
 function startLocalArena() {
