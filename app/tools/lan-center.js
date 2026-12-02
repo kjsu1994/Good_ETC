@@ -11,8 +11,38 @@
   const Icons = window.GoodEtcIcons;
   const UI = window.GoodEtcUI;
 
-  const CHUNK_SIZE = 32 * 1024;
-  const MAX_FILE_BYTES = 100 * 1024 * 1024;
+  const HUB_CHUNK_SIZE = 64 * 1024;
+  const P2P_CHUNK_SIZE = 48 * 1024;
+  const CLOUD_MAX_FILE_BYTES = 200 * 1024 * 1024; // 200MB (protects Render 100GB/mo free tier)
+  const LOCAL_MAX_FILE_BYTES = 1024 * 1024 * 1024; // 1GB on Local LAN / Single-EXE
+  const P2P_MAX_FILE_BYTES = 1024 * 1024 * 1024; // 1GB on Serverless WebRTC P2P (0MB server traffic)
+
+  function isLocalLanEndpoint(ep) {
+    if (!ep) return false;
+    const h = String(ep.host || "").toLowerCase();
+    return (
+      !ep.isSecure &&
+      (h === "localhost" ||
+        h === "127.0.0.1" ||
+        h === "::1" ||
+        h.startsWith("192.168.") ||
+        h.startsWith("10.") ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(h))
+    );
+  }
+
+  function getHubFileLimit() {
+    if (hub.connected && isLocalLanEndpoint(hub.endpoint)) {
+      return { bytes: LOCAL_MAX_FILE_BYTES, label: "로컬 LAN · 최대 1GB" };
+    }
+    if (hub.connected) {
+      return { bytes: CLOUD_MAX_FILE_BYTES, label: "클라우드 · 최대 200MB" };
+    }
+    const env = App.detectAppEnvironment();
+    return env.needsWss
+      ? { bytes: CLOUD_MAX_FILE_BYTES, label: "클라우드 · 최대 200MB" }
+      : { bytes: LOCAL_MAX_FILE_BYTES, label: "로컬 LAN · 최대 1GB" };
+  }
 
   /* ---- Shared WebSocket Hub State ---- */
   const hub = {
@@ -308,6 +338,7 @@
       if (tr) {
         tr.done = true;
         const blob = new Blob(tr.chunks.filter(Boolean), { type: tr.mime });
+        tr.chunks = [];
         tr.blobUrl = URL.createObjectURL(blob);
         UI.showToast(`파일 수신 완료: ${tr.name}`, "success");
       }
@@ -320,13 +351,18 @@
       UI.showToast("먼저 허브에 연결하고 Share&Drop 방에 입장하세요.", "warn");
       return;
     }
+    const limit = getHubFileLimit();
     for (const file of Array.from(fileList || [])) {
-      if (file.size > MAX_FILE_BYTES) {
-        UI.showToast(`'${file.name}'은(는) 100MB 제한을 초과합니다.`, "warn");
+      if (file.size > limit.bytes) {
+        UI.showToast(
+          `'${file.name}'은(는) 현재 모드 한도(${App.formatBytes(limit.bytes)})를 초과합니다. 대용량은 P2P(최대 1GB) 또는 로컬 LAN을 이용하세요.`,
+          "warn",
+          4200,
+        );
         continue;
       }
       const transferId = `tr_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
-      const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+      const totalChunks = Math.max(1, Math.ceil(file.size / HUB_CHUNK_SIZE));
       const record = {
         id: transferId,
         name: file.name,
@@ -347,10 +383,19 @@
         totalChunks,
       });
 
-      const buffer = await file.arrayBuffer();
+      // Stream 1 chunk at a time via file.slice() to keep RAM usage low on large files
       for (let i = 0; i < totalChunks; i += 1) {
-        if (!hub.connected) break;
-        const slice = buffer.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+        if (!hub.connected || !hub.ws || hub.ws.readyState !== WebSocket.OPEN) {
+          break;
+        }
+        while (hub.ws.bufferedAmount > 1024 * 1024) {
+          await new Promise((r) => setTimeout(r, 15));
+          if (!hub.connected || !hub.ws) break;
+        }
+        const start = i * HUB_CHUNK_SIZE;
+        const slice = await file
+          .slice(start, Math.min(file.size, start + HUB_CHUNK_SIZE))
+          .arrayBuffer();
         hubSend({
           type: "file_chunk",
           transferId,
@@ -359,13 +404,14 @@
           data: arrayBufferToBase64(slice),
         });
         record.sent = i + 1;
-        if (i % 6 === 0 || i === totalChunks - 1) emitHub();
-        await new Promise((r) => setTimeout(r, 4));
+        if (i % 8 === 0 || i === totalChunks - 1) emitHub();
       }
-      hubSend({ type: "file_done", transferId });
-      record.done = true;
-      emitHub();
-      UI.showToast(`파일 전송 완료: ${file.name}`, "success");
+      if (hub.connected) {
+        hubSend({ type: "file_done", transferId });
+        record.done = true;
+        emitHub();
+        UI.showToast(`파일 전송 완료: ${file.name}`, "success");
+      }
     }
   }
 
@@ -484,6 +530,7 @@
         if (tr) {
           tr.done = true;
           const blob = new Blob(tr.chunks.filter(Boolean), { type: tr.mime });
+          tr.chunks = [];
           tr.blobUrl = URL.createObjectURL(blob);
           UI.showToast(`P2P 파일 수신 완료: ${tr.name}`, "success");
         }
@@ -596,12 +643,15 @@
     }
     const nick = App.storage.get(App.STORAGE_KEYS.lanName, "") || "상대방";
     for (const file of Array.from(fileList || [])) {
-      if (file.size > MAX_FILE_BYTES) {
-        UI.showToast(`'${file.name}'은(는) 100MB 제한을 초과합니다.`, "warn");
+      if (file.size > P2P_MAX_FILE_BYTES) {
+        UI.showToast(
+          `'${file.name}'은(는) P2P 최대 1GB 제한을 초과합니다.`,
+          "warn",
+        );
         continue;
       }
       const transferId = `p2p_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
-      const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+      const totalChunks = Math.max(1, Math.ceil(file.size / P2P_CHUNK_SIZE));
       const record = {
         id: transferId,
         name: file.name,
@@ -625,14 +675,17 @@
         }),
       );
 
-      const buffer = await file.arrayBuffer();
+      // Stream 1 chunk at a time via file.slice() for smooth up-to-1GB P2P transfers
       for (let i = 0; i < totalChunks; i += 1) {
         if (!p2p.dc || p2p.dc.readyState !== "open") break;
-        // Simple backpressure throttling for smooth large transfers
         while (p2p.dc.bufferedAmount > 512 * 1024) {
           await new Promise((r) => setTimeout(r, 15));
+          if (!p2p.dc || p2p.dc.readyState !== "open") break;
         }
-        const slice = buffer.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+        const start = i * P2P_CHUNK_SIZE;
+        const slice = await file
+          .slice(start, Math.min(file.size, start + P2P_CHUNK_SIZE))
+          .arrayBuffer();
         p2p.dc.send(
           JSON.stringify({
             type: "file_chunk",
@@ -642,7 +695,7 @@
           }),
         );
         record.sent = i + 1;
-        if (i % 6 === 0 || i === totalChunks - 1) emitP2p();
+        if (i % 8 === 0 || i === totalChunks - 1) emitP2p();
       }
       if (p2p.dc && p2p.dc.readyState === "open") {
         p2p.dc.send(JSON.stringify({ type: "file_done", transferId }));
@@ -990,7 +1043,7 @@
     title: "Share&Drop 파일공유",
     shortTitle: "Share&Drop",
     subtitle:
-      "허브 방 공유 또는 서버 없는 P2P(WebRTC) 직접 파일 전송·채팅 (최대 100MB)",
+      "허브 방(로컬 1GB · 클라우드 200MB) 또는 서버 없는 P2P(최대 1GB) 스트리밍 파일 전송·채팅",
     group: "network",
     icon: "share2",
     keywords: [
@@ -1049,7 +1102,7 @@
 
           <div class="split-pane">
             <div class="pane-box">
-              <div class="pane-head"><strong>파일 드롭존 (최대 100MB)</strong></div>
+              <div class="pane-head"><strong>파일 드롭존 (<span id="drop-zone-limit-label">로컬 LAN · 최대 1GB</span>)</strong></div>
               <div id="drop-zone" class="drop-zone-box is-disabled">
                 <div style="margin-bottom:6px;">${Icons.svg("upload", "svg-ic-lg")}</div>
                 <strong>여기에 파일을 끌어다 놓거나 클릭해 선택하세요</strong>
@@ -1107,7 +1160,7 @@
 
           <div class="split-pane">
             <div class="pane-box">
-              <div class="pane-head"><strong>P2P 직통 파일 드롭존 (최대 100MB)</strong></div>
+              <div class="pane-head"><strong>P2P 직통 파일 드롭존 (최대 1GB · 서버 트래픽 0MB)</strong></div>
               <div id="p2p-drop-zone" class="drop-zone-box is-disabled">
                 <div style="margin-bottom:6px;">${Icons.svg("upload", "svg-ic-lg")}</div>
                 <strong>P2P 연결 완료 후 파일을 끌어다 놓거나 클릭하세요</strong>
@@ -1200,6 +1253,9 @@
       };
 
       const renderHubDrop = () => {
+        const limit = getHubFileLimit();
+        const limitLabel = root.querySelector("#drop-zone-limit-label");
+        if (limitLabel) limitLabel.textContent = limit.label;
         hubBadge.className = `badge ${hub.connected ? "badge-ok" : "badge-warn"}`;
         hubBadge.textContent = hub.connected
           ? `허브 연결됨 (${hub.endpoint?.display || ""})`
