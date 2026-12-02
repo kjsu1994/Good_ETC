@@ -19,12 +19,45 @@
       .rpg-shell {
         position: relative;
         width: 100vw;
-        height: 100vh;
+        height: 100dvh;
+        min-height: 100svh;
         overflow: hidden;
+        touch-action: none;
         background:
           radial-gradient(circle at 24% 18%, rgba(83,226,168,.16), transparent 30%),
           radial-gradient(circle at 78% 20%, rgba(255,188,84,.12), transparent 28%),
           linear-gradient(140deg, #06121d 0%, #111827 48%, #1d1530 100%);
+      }
+      .rpg-quick-nav {
+        position: fixed;
+        top: max(10px, env(safe-area-inset-top, 0px));
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 25;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        border-radius: 999px;
+        border: 1px solid rgba(255,255,255,.16);
+        background: rgba(9,17,32,.82);
+        backdrop-filter: blur(14px);
+        box-shadow: 0 10px 26px rgba(0,0,0,.36);
+      }
+      .rpg-quick-nav button {
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(255,255,255,.14);
+        background: rgba(255,255,255,.08);
+        color: #eef6ff;
+        font-size: .74rem;
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .rpg-quick-nav button:hover {
+        background: rgba(83,226,168,.22);
+        border-color: rgba(83,226,168,.45);
       }
       .rpg-canvas {
         position: absolute;
@@ -78,20 +111,47 @@
         position: static;
       }
       .rpg-top {
-        top: 16px;
-        left: 16px;
-        width: min(380px, calc(100vw - 32px));
-        max-height: calc(100vh - 32px);
+        top: 14px;
+        left: 14px;
+        width: min(312px, calc(100vw - 28px));
+        max-height: calc(100dvh - 76px);
         overflow: auto;
-        padding: 14px;
+        padding: 12px;
+        border-radius: 14px;
       }
       .rpg-side {
-        top: 16px;
-        right: 16px;
-        width: min(340px, calc(100vw - 32px));
-        max-height: calc(100vh - 32px);
+        top: 14px;
+        right: 14px;
+        width: min(328px, calc(100vw - 28px));
+        max-height: calc(100dvh - 76px);
         overflow: auto;
-        padding: 14px;
+        padding: 12px;
+        border-radius: 14px;
+      }
+      .rpg-more-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 6px;
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid rgba(255,255,255,.12);
+      }
+      .rpg-more-grid.hidden {
+        display: none;
+      }
+      .rpg-more-grid button {
+        min-height: 32px;
+        border: 1px solid rgba(255,255,255,.13);
+        border-radius: 8px;
+        background: rgba(255,255,255,.07);
+        color: #eef6ff;
+        font-size: .78rem;
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .rpg-more-grid button:hover {
+        background: rgba(83,226,168,.18);
+        border-color: rgba(83,226,168,.42);
       }
       .rpg-bottom {
         left: 50%;
@@ -454,22 +514,22 @@
       .rpg-toast.show { opacity: 1; }
       @media (max-width: 760px) {
         .rpg-side {
-          top: auto;
+          top: 56px;
           right: 12px;
-          bottom: 110px;
+          bottom: auto;
           width: min(320px, calc(100vw - 24px));
-          max-height: min(38vh, 320px);
+          max-height: min(48dvh, 360px);
         }
         .rpg-top {
-          width: calc(100vw - 32px);
-          max-height: min(40vh, 320px);
+          top: 56px;
+          left: 12px;
+          width: min(320px, calc(100vw - 24px));
+          max-height: min(52dvh, 380px);
         }
         .rpg-bottom {
-          bottom: 12px;
-          max-height: 86px;
-          font-size: .76rem;
+          display: none;
         }
-        .rpg-actions { grid-template-columns: repeat(2, 1fr); }
+        .rpg-actions { grid-template-columns: repeat(3, 1fr); }
       }
     </style>
     <canvas id="rpgCanvas" class="rpg-canvas" aria-label="서약의 연대기 RPG"></canvas>
@@ -492,11 +552,15 @@
         <div class="rpg-actions">
           <button type="button" class="primary" id="rpgSave">저장</button>
           <button type="button" id="rpgQuest">퀘스트</button>
+          <button type="button" id="rpgBag">가방</button>
+          <button type="button" id="rpgStatsButton">성장</button>
+          <button type="button" id="rpgMoreToggle" aria-expanded="false">메뉴 ▾</button>
+          <button type="button" id="rpgHelp">?</button>
+        </div>
+        <div class="rpg-more-grid hidden" id="rpgMoreGrid" aria-label="RPG 전체 메뉴">
           <button type="button" id="rpgDecisions">결의</button>
           <button type="button" id="rpgSideStories">외전</button>
           <button type="button" id="rpgTrials">시험</button>
-          <button type="button" id="rpgBag">가방</button>
-          <button type="button" id="rpgStatsButton">성장</button>
           <button type="button" id="rpgSpecialize">전문화</button>
           <button type="button" id="rpgTactics">전술</button>
           <button type="button" id="rpgExpedition">던전</button>
@@ -523,7 +587,6 @@
           <button type="button" id="rpgTitles">칭호</button>
           <button type="button" id="rpgJournal">서고</button>
           <button type="button" id="rpgGoalAudit">진단</button>
-          <button type="button" id="rpgHelp">?</button>
         </div>
         <p class="rpg-muted" id="rpgSaveStatus">저장 준비 중</p>
       </div>
@@ -592,15 +655,21 @@
   let panelState = readPanelState();
 
   function defaultPanelState() {
-    return { left: false, right: false, bottom: false };
+    const compact = window.innerWidth <= 760;
+    return { left: compact, right: true, bottom: true };
   }
 
   function readPanelState() {
     try {
-      const saved = JSON.parse(storage.getItem(PANEL_PREF_KEY) || "{}");
+      const raw = storage.getItem(PANEL_PREF_KEY);
       const fallback = defaultPanelState();
+      if (!raw) return fallback;
+      const saved = JSON.parse(raw);
       return Object.fromEntries(
-        Object.keys(fallback).map((key) => [key, Boolean(saved[key])]),
+        Object.keys(fallback).map((key) => [
+          key,
+          typeof saved[key] === "boolean" ? saved[key] : fallback[key],
+        ]),
       );
     } catch {
       return defaultPanelState();
@@ -15727,17 +15796,189 @@
     camera.scale = window.innerWidth < 780 ? 0.78 : 0.92;
   }
 
+  const rpgFx = window.GoodEtcFx ? window.GoodEtcFx.createEngine() : null;
+  let rpgLastHp = 0;
+  let rpgLastLevel = 0;
+  let rpgLastGold = 0;
+  let rpgLastEffectCount = 0;
+
+  function syncRpgFx(dt) {
+    if (!rpgFx || !state?.player) return;
+    rpgFx.update(dt);
+    const audio = window.GoodEtcFx.audio;
+    const p = state.player;
+    if (rpgLastHp > 0 && p.hp < rpgLastHp - 0.5) {
+      rpgFx.flash("#ff5f6d", 0.34);
+      rpgFx.shake(7, 0.2);
+      rpgFx.spark(p.x, p.y, "#ff5f6d", 10);
+      audio.play("hit", 0.9);
+    }
+    if (rpgLastLevel > 0 && p.level > rpgLastLevel) {
+      rpgFx.confetti(p.x, p.y, 44);
+      rpgFx.ring(p.x, p.y, {
+        start: 10,
+        end: 110,
+        color: "#ffd166",
+        life: 0.52,
+        width: 5,
+      });
+      audio.play("levelup", 1);
+      window.GoodEtcFx.showBanner(`LEVEL UP! Lv.${p.level}`, {
+        subtext: "서약의 힘이 한층 더 깊어졌습니다",
+        accent: "#ffd166",
+        duration: 2400,
+      });
+    }
+    if (rpgLastGold > 0 && p.gold > rpgLastGold) {
+      rpgFx.pickup(p.x, p.y - 12, "#ffd166");
+      audio.play("coin", 0.65);
+    }
+    const efList = state.effects || [];
+    if (efList.length > rpgLastEffectCount) {
+      for (let i = rpgLastEffectCount; i < efList.length; i += 1) {
+        const ef = efList[i];
+        if (!ef || !Number.isFinite(ef.x) || !Number.isFinite(ef.y)) continue;
+        if (ef.kind === "slash" || ef.kind === "attack") {
+          rpgFx.spark(ef.x, ef.y, ef.color || "#69dcff", 8);
+          audio.play("shoot", 0.6);
+        } else if (ef.kind === "skill" || ef.kind === "nova") {
+          rpgFx.explode(ef.x, ef.y, {
+            radius: ef.radius || 64,
+            color: ef.color || "#c084fc",
+            sound: true,
+          });
+        } else if (ef.kind === "dash") {
+          rpgFx.smoke(ef.x, ef.y, "rgba(105, 220, 255, 0.4)", 5);
+          audio.play("dash", 0.75);
+        } else if (ef.kind === "heal") {
+          rpgFx.pickup(ef.x, ef.y, "#53e2a8");
+          audio.play("pickup", 0.8);
+        }
+      }
+    }
+    rpgLastHp = Number(p.hp || 0);
+    rpgLastLevel = Number(p.level || 0);
+    rpgLastGold = Number(p.gold || 0);
+    rpgLastEffectCount = efList.length;
+  }
+
+  function mountRpgQuickNav() {
+    if (shell.querySelector(".rpg-quick-nav")) return;
+    const nav = document.createElement("div");
+    nav.className = "rpg-quick-nav";
+    nav.innerHTML = `
+      <button type="button" id="rpgLobbyBtn" title="아케이드 로비로 이동">◀ 로비</button>
+      <button type="button" id="rpgSoundBtn" title="효과음 켜기/끄기">🔊</button>
+    `;
+    shell.appendChild(nav);
+    nav.querySelector("#rpgLobbyBtn").addEventListener("click", () => {
+      window.GoodEtcFx?.audio.play("click", 0.8);
+      window.location.href = window.GoodEtcGame
+        ? window.GoodEtcGame.buildLobbyUrl()
+        : "./index.html?lobby=1";
+    });
+    const soundBtn = nav.querySelector("#rpgSoundBtn");
+    const syncMute = () => {
+      const m = window.GoodEtcFx?.audio.isMuted() || false;
+      soundBtn.textContent = m ? "🔇" : "🔊";
+    };
+    syncMute();
+    soundBtn.addEventListener("click", () => {
+      window.GoodEtcFx?.audio.toggleMute();
+      syncMute();
+    });
+
+    // Toggleable secondary menu drawer so canvas stays wide open
+    const moreToggle = document.getElementById("rpgMoreToggle");
+    const moreGrid = document.getElementById("rpgMoreGrid");
+    if (moreToggle && moreGrid) {
+      moreToggle.addEventListener("click", () => {
+        const opening = moreGrid.classList.contains("hidden");
+        moreGrid.classList.toggle("hidden", !opening);
+        moreToggle.setAttribute("aria-expanded", String(opening));
+        moreToggle.textContent = opening ? "메뉴 ▴" : "메뉴 ▾";
+      });
+      moreGrid.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) {
+          moreGrid.classList.add("hidden");
+          moreToggle.setAttribute("aria-expanded", "false");
+          moreToggle.textContent = "메뉴 ▾";
+        }
+      });
+    }
+
+    // Mount sleek dual-thumb touch controls on touch viewports
+    if (window.GoodEtcHud) {
+      window.GoodEtcHud.createTouchController(shell, {
+        accent: "#53e2a8",
+        leftStick: true,
+        rightStick: false,
+        buttons: [
+          { id: "rpgInteract", icon: "💬", label: "대화" },
+          { id: "rpgDodge", icon: "⚡", label: "회피" },
+          { id: "rpgAttack", icon: "⚔", label: "공격", primary: true },
+        ],
+        onLeftChange: (stick) => {
+          ["w", "a", "s", "d"].forEach((k) => keys.delete(k));
+          if (stick.up) keys.add("w");
+          if (stick.down) keys.add("s");
+          if (stick.left) keys.add("a");
+          if (stick.right) keys.add("d");
+        },
+        onButtonChange: (id, pressed) => {
+          if (!pressed) return;
+          if (id === "rpgAttack") attack(false);
+          if (id === "rpgDodge") dash();
+          if (id === "rpgInteract") interact?.();
+        },
+      });
+    }
+
+    // Prevent left/right RPG HUD panel overlap on compact screens
+    const topPanel = shell.querySelector(".rpg-top");
+    const sidePanel = shell.querySelector(".rpg-side");
+    if (topPanel && sidePanel) {
+      topPanel
+        .querySelector(".rpg-panel-toggle")
+        ?.addEventListener("click", () => {
+          if (
+            window.innerWidth <= 900 &&
+            !topPanel.classList.contains("is-collapsed")
+          ) {
+            sidePanel.classList.add("is-collapsed");
+          }
+        });
+      sidePanel
+        .querySelector(".rpg-panel-toggle")
+        ?.addEventListener("click", () => {
+          if (
+            window.innerWidth <= 900 &&
+            !sidePanel.classList.contains("is-collapsed")
+          ) {
+            topPanel.classList.add("is-collapsed");
+          }
+        });
+      if (window.innerWidth <= 760) {
+        sidePanel.classList.add("is-collapsed");
+      }
+    }
+  }
+
   function draw() {
     if (!state) return;
     const now = performance.now();
     const dt = Math.min(0.05, (now - lastFrame) / 1000);
     lastFrame = now;
-    update(dt);
+    syncRpgFx(dt);
+    if (!rpgFx || !rpgFx.isHitstopped()) {
+      update(dt);
+    }
     updateCamera();
+    const shake = rpgFx ? rpgFx.getCameraOffset() : { x: 0, y: 0 };
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     ctx.save();
     ctx.scale(camera.scale, camera.scale);
-    ctx.translate(-camera.x, -camera.y);
+    ctx.translate(-camera.x + shake.x, -camera.y + shake.y);
     drawWorld();
     drawQuestCompass();
     drawDrops();
@@ -15756,8 +15997,12 @@
     drawCompanion();
     drawPlayer();
     drawEffects();
+    if (rpgFx) rpgFx.renderWorld(ctx);
     drawSpeechBubble();
     ctx.restore();
+    if (rpgFx) {
+      rpgFx.renderScreenOverlay(ctx, window.innerWidth, window.innerHeight);
+    }
     drawMinimap();
     drawBossBar();
     renderHud();
@@ -15807,6 +16052,32 @@
         i % 4 === 0 ? `${zone.accent}33` : "rgba(255,255,255,.07)";
       ctx.beginPath();
       ctx.ellipse(x, y, 18 + (i % 5) * 7, 8 + (i % 3) * 4, i, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Warm atmospheric dappled light pools & drifting firefly motes
+    const t = performance.now() * 0.001;
+    for (let i = 0; i < 18; i += 1) {
+      const lx = ((i * 421) % Math.max(200, zone.w - 160)) + 80;
+      const ly = ((i * 283) % Math.max(200, zone.h - 160)) + 80;
+      const pool = ctx.createRadialGradient(lx, ly, 12, lx, ly, 165);
+      pool.addColorStop(0, `${zone.accent}1f`);
+      pool.addColorStop(0.6, `${zone.accent}09`);
+      pool.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = pool;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 165, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let i = 0; i < 36; i += 1) {
+      const fx =
+        (((i * 239 + Math.sin(t * 0.55 + i) * 42) % zone.w) + zone.w) % zone.w;
+      const fy =
+        (((i * 173 + Math.cos(t * 0.72 + i * 1.3) * 34) % zone.h) + zone.h) %
+        zone.h;
+      const glow = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(t * 2.4 + i * 2.1));
+      ctx.fillStyle = `rgba(255, 246, 198, ${glow})`;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 2.2 + (i % 3) * 0.8, 0, Math.PI * 2);
       ctx.fill();
     }
     drawZoneLandmarks(zone);
@@ -16130,8 +16401,18 @@
         ctx.stroke();
         ctx.setLineDash([]);
       }
+      ctx.fillStyle = "rgba(8, 16, 30, 0.72)";
+      ctx.beginPath();
+      ctx.roundRect(
+        -Math.max(26, npc.name.length * 8 + 10),
+        -80,
+        Math.max(52, npc.name.length * 16 + 20),
+        20,
+        7,
+      );
+      ctx.fill();
       ctx.fillStyle = "#eef6ff";
-      ctx.font = "800 14px Malgun Gothic, sans-serif";
+      ctx.font = "800 13px Malgun Gothic, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(npc.name, 0, -66);
       ctx.fillStyle = "#a8bdd5";
@@ -16287,8 +16568,8 @@
 
   function drawNpcStatusBanner(status, near, bondLevel) {
     if (!status.important && !near && bondLevel <= 0) return;
-    const width = Math.max(44, status.label.length * 10 + 20);
-    const y = near ? -103 : -95;
+    const width = Math.max(48, status.label.length * 10 + 24);
+    const y = near ? -116 : -108;
     const pulse = 1 + Math.sin(performance.now() / 180) * 0.04;
     ctx.save();
     ctx.globalAlpha = near || status.important ? 0.96 : 0.68;
@@ -18661,9 +18942,9 @@
     ctx.strokeStyle = currentZone().accent;
     ctx.stroke();
     ctx.fillStyle = "#fff7b3";
-    ctx.font = "900 14px Malgun Gothic, sans-serif";
+    ctx.font = "900 13px Malgun Gothic, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(target.label, target.x, target.y - 78);
+    ctx.fillText(target.label, target.x, target.y - 124);
     ctx.restore();
   }
 
@@ -18976,10 +19257,11 @@
 
   function drawMinimap() {
     const zone = currentZone();
-    const w = 176;
-    const h = 124;
-    const x = window.innerWidth - w - 18;
-    const y = window.innerHeight - h - 18;
+    const compact = window.innerWidth <= 760;
+    const w = compact ? 116 : 176;
+    const h = compact ? 78 : 124;
+    const x = window.innerWidth - w - 14;
+    const y = compact ? 112 : window.innerHeight - h - 18;
     ctx.save();
     ctx.fillStyle = "rgba(9,18,31,.78)";
     ctx.strokeStyle = "rgba(255,255,255,.18)";
@@ -19430,6 +19712,7 @@
   (async function start() {
     resize();
     bindEvents();
+    mountRpgQuickNav();
     await loadGame();
     syncTitleUnlocks(false);
     const quest = currentQuest();

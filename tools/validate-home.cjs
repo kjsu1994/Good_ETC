@@ -50,9 +50,24 @@ new Function(commonSource);
 assert(
   commonSource.includes("window.GoodEtcGame") &&
     commonSource.includes("buildGameWsUrl") &&
-    commonSource.includes("buildGameShareUrl"),
-  "game/common.js must export GoodEtcGame network helpers.",
+    commonSource.includes("buildGameShareUrl") &&
+    commonSource.includes("detectEnvironment") &&
+    commonSource.includes("GAME_CATALOG"),
+  "game/common.js must export GoodEtcGame network and arcade helpers.",
 );
+
+for (const [fileName, marker] of [
+  ["fx.js", "window.GoodEtcFx"],
+  ["hud.js", "window.GoodEtcHud"],
+  ["lobby.js", "arcade-lobby"],
+]) {
+  const src = fs.readFileSync(path.join(rootDir, "game", fileName), "utf8");
+  new Function(src);
+  assert(
+    src.includes(marker),
+    `game/${fileName} missing required marker: ${marker}`,
+  );
+}
 
 const markup = html.slice(0, scriptStart);
 const script = html.slice(scriptStart + "<script>".length, scriptEnd);

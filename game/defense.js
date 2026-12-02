@@ -748,7 +748,12 @@
     state.players[0].name = cleanName(ui.name.value);
     storage.setItem("defense_name", state.players[0].name);
     setStatus("혼자하기", true);
-    setCenter("타워를 배치하고 웨이브를 시작하세요.");
+    setCenter("");
+    window.GoodEtcFx?.showBanner("웨이브 디펜스", {
+      subtext: "빈 타일에 타워를 배치하고 웨이브를 시작하세요",
+      accent: "#60a5fa",
+      duration: 2100,
+    });
     renderHud();
   }
 
@@ -1612,12 +1617,14 @@
             toolbarRect.height + 28,
           )
         : 0;
-    const availableHeight = Math.max(320, height - toolbarReserve);
+    const topReserve = 58;
+    const availableHeight = Math.max(260, height - topReserve - toolbarReserve);
     camera.scale =
-      Math.min(width / world.width, availableHeight / world.height) * 0.94;
+      Math.min(width / world.width, availableHeight / world.height) * 0.95;
     camera.offsetX = (width - world.width * camera.scale) / 2;
     camera.offsetY =
-      Math.max(8, (availableHeight - world.height * camera.scale) / 2) + 6;
+      topReserve +
+      Math.max(4, (availableHeight - world.height * camera.scale) / 2);
   }
 
   function toWorld(clientX, clientY) {
@@ -1634,16 +1641,134 @@
     };
   }
 
+  const defenseFx = window.GoodEtcFx ? window.GoodEtcFx.createEngine() : null;
+  const seenDefenseEffects = new Set();
+  let lastDefenseWave = 0;
+  let lastDefenseBaseHp = 999;
+  let lastDefensePhase = "";
+  let defenseTopbar = null;
+  let mobilePreviewCell = null;
+
+  function syncDefenseFx(dt) {
+    if (!defenseFx) return;
+    defenseFx.update(dt);
+    const audio = window.GoodEtcFx.audio;
+    if (state.wave > lastDefenseWave) {
+      lastDefenseWave = state.wave;
+      if (state.wave % 5 === 0) {
+        audio.play("boss");
+        defenseFx.shake(9, 0.35);
+        window.GoodEtcFx.showBanner(`BOSS WAVE ${state.wave}`, {
+          subtext: "보스 출현! 전술 스킬과 저격·폭발 타워로 집중 대응하세요",
+          accent: "#ff5f6d",
+          duration: 2400,
+        });
+      } else if (state.wave > 0) {
+        audio.play("go", 0.75);
+        window.GoodEtcFx.showBanner(`WAVE ${state.wave} 시작`, {
+          accent: "#60a5fa",
+          duration: 1400,
+        });
+      }
+    }
+    if (state.baseHealth < lastDefenseBaseHp && lastDefenseBaseHp < 900) {
+      defenseFx.flash("#ff5f6d", 0.36);
+      defenseFx.shake(8, 0.22);
+      audio.play("hit", 1);
+    }
+    lastDefenseBaseHp = Number(state.baseHealth || 0);
+
+    if (state.phase !== lastDefensePhase) {
+      if (state.phase === "win") {
+        defenseFx.confetti(world.width / 2, world.height / 2, 55);
+        audio.play("victory");
+        window.GoodEtcFx.showBanner("15웨이브 방어 성공!", {
+          subtext: "기지를 완벽하게 지켜냈습니다",
+          accent: "#53e2a8",
+          duration: 3200,
+        });
+      } else if (state.phase === "defeat") {
+        audio.play("defeat");
+        window.GoodEtcFx.showBanner("기지 함락", {
+          subtext: "타워 조합을 바꿔 다시 도전해 보세요",
+          accent: "#ff5f6d",
+          duration: 2800,
+        });
+      }
+      lastDefensePhase = state.phase;
+    }
+
+    const effects = state.effects || [];
+    const activeKeys = new Set();
+    for (let i = 0; i < effects.length; i += 1) {
+      const ef = effects[i];
+      const key =
+        ef.id != null
+          ? String(ef.id)
+          : `${ef.kind}_${Math.round(ef.x)}_${Math.round(ef.y)}_${ef.text || ""}`;
+      activeKeys.add(key);
+      if (seenDefenseEffects.has(key)) continue;
+      seenDefenseEffects.add(key);
+
+      if (ef.kind === "airstrike" || ef.kind === "blast") {
+        defenseFx.explode(ef.x, ef.y, {
+          radius: ef.radius || 70,
+          color: ef.color || "#ff7a45",
+          sound: true,
+        });
+      } else if (ef.kind === "freeze") {
+        defenseFx.ring(ef.x, ef.y, {
+          start: 12,
+          end: ef.radius || 120,
+          color: "#69dcff",
+          life: 0.45,
+          width: 4,
+        });
+        defenseFx.spark(ef.x, ef.y, "#69dcff", 14);
+        audio.play("boost", 0.85);
+      } else if (ef.kind === "kill") {
+        defenseFx.spark(ef.x, ef.y, ef.color || "#ffd166", 9);
+        audio.play("coin", 0.55);
+      } else if (ef.kind === "build" || ef.kind === "upgrade") {
+        defenseFx.pickup(ef.x, ef.y, ef.color || "#53e2a8");
+        audio.play("upgrade", 0.85);
+      } else if (ef.kind === "repair") {
+        defenseFx.pickup(ef.x, ef.y, "#8be66f");
+        audio.play("pickup", 0.9);
+      }
+    }
+    if (seenDefenseEffects.size > 260) {
+      for (const oldKey of seenDefenseEffects) {
+        if (!activeKeys.has(oldKey)) seenDefenseEffects.delete(oldKey);
+      }
+    }
+
+    if (defenseTopbar) {
+      const me = selfPlayer();
+      defenseTopbar.setStat(
+        "dStatWave",
+        `${state.wave || 0}/${state.maxWaves || 15}`,
+      );
+      defenseTopbar.setStat("dStatBase", `${state.baseHealth || 0}`);
+      defenseTopbar.setStat("dStatGold", `${Math.floor(me?.resources || 0)}`);
+      defenseTopbar.setStat("dStatSpeed", `${state.gameSpeed || 1}x`);
+    }
+  }
+
   function draw() {
     const now = performance.now();
     const dt = Math.min(0.05, (now - lastFrame) / 1000);
     lastFrame = now;
+    syncDefenseFx(dt);
     if (isSolo) {
       localUpdate(dt);
       renderHud();
     }
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawBoard();
+    if (defenseFx) {
+      defenseFx.renderScreenOverlay(ctx, window.innerWidth, window.innerHeight);
+    }
     requestAnimationFrame(draw);
   }
 
@@ -1661,14 +1786,21 @@
     ctx.fillStyle = backdrop;
     ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
     const topLeft = toScreen(0, 0);
+    const shake = defenseFx ? defenseFx.getCameraOffset() : { x: 0, y: 0 };
     ctx.save();
-    ctx.translate(topLeft.x, topLeft.y);
+    ctx.translate(topLeft.x + shake.x, topLeft.y + shake.y);
     ctx.scale(camera.scale, camera.scale);
     const ground = ctx.createLinearGradient(0, 0, world.width, world.height);
     ground.addColorStop(0, theme.ground[0]);
     ground.addColorStop(1, theme.ground[1]);
     ctx.fillStyle = ground;
-    ctx.fillRect(0, 0, world.width, world.height);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(0, 0, world.width, world.height, 14);
+    else ctx.rect(0, 0, world.width, world.height);
+    ctx.fill();
+    ctx.strokeStyle = colorWithAlpha(theme.accent, 0.36);
+    ctx.lineWidth = 3;
+    ctx.stroke();
     drawMapDecor();
     drawGrid();
     drawPath();
@@ -1679,6 +1811,7 @@
     state.enemies.forEach(drawEnemy);
     state.shots.forEach(drawShot);
     (state.effects || []).forEach(drawDefenseEffect);
+    if (defenseFx) defenseFx.renderWorld(ctx);
     drawPing();
     drawBase();
     ctx.restore();
@@ -1879,21 +2012,38 @@
   }
 
   function drawPath() {
-    ctx.strokeStyle = "rgba(50,31,16,.62)";
-    ctx.lineWidth = world.cell * 1.12;
+    const theme = defenseMapTheme(state.mapId);
+    ctx.save();
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.beginPath();
     pathPixels.forEach((point, index) =>
       index ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y),
     );
+    // Outer recessed armor border
+    ctx.strokeStyle = "rgba(6, 12, 24, 0.78)";
+    ctx.lineWidth = world.cell * 1.18;
     ctx.stroke();
-    ctx.strokeStyle = "#d0a85c";
-    ctx.lineWidth = world.cell * 0.82;
+    // Subtle glowing track rim
+    ctx.strokeStyle = colorWithAlpha(theme.accent, 0.28);
+    ctx.lineWidth = world.cell * 1.02;
     ctx.stroke();
-    ctx.strokeStyle = "rgba(255,238,184,.35)";
-    ctx.lineWidth = 3;
+    // Main tactical roadway surface
+    ctx.strokeStyle = "#2b384d";
+    ctx.lineWidth = world.cell * 0.88;
     ctx.stroke();
+    // Inner warm amber/energy conduit deck
+    ctx.strokeStyle = "rgba(226, 179, 96, 0.34)";
+    ctx.lineWidth = world.cell * 0.56;
+    ctx.stroke();
+    // Animated flowing center conduit line
+    ctx.strokeStyle = colorWithAlpha(theme.accent, 0.45);
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([14, 16]);
+    ctx.lineDashOffset = -(performance.now() * 0.045);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
     drawPathArrows();
   }
 
@@ -2013,58 +2163,120 @@
   function drawSpawnPortal() {
     const start = pathPixels[0];
     if (!start) return;
-    const pulse = 0.5 + Math.sin(performance.now() / 240) * 0.5;
+    const now = performance.now() * 0.001;
+    const pulse = 0.5 + Math.sin(now * 4.2) * 0.5;
     ctx.save();
-    ctx.shadowColor = "rgba(98,230,255,.88)";
-    ctx.shadowBlur = 18 + pulse * 10;
-    ctx.fillStyle = `rgba(98,230,255,${0.1 + pulse * 0.08})`;
+    ctx.translate(start.x, start.y);
+    // Outer dimensional glow
+    const halo = ctx.createRadialGradient(0, 0, 6, 0, 0, world.cell * 1.25);
+    halo.addColorStop(0, "rgba(130, 240, 255, 0.65)");
+    halo.addColorStop(0.5, "rgba(96, 165, 250, 0.24)");
+    halo.addColorStop(1, "rgba(96, 165, 250, 0)");
+    ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(
-      start.x,
-      start.y,
-      world.cell * (0.88 + pulse * 0.16),
-      0,
-      Math.PI * 2,
-    );
+    ctx.arc(0, 0, world.cell * 1.25, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = "rgba(245,251,255,.64)";
+    // Counter-rotating rune rings
+    ctx.save();
+    ctx.rotate(now * 1.1);
+    ctx.strokeStyle = "rgba(125, 238, 255, 0.85)";
     ctx.lineWidth = 3;
-    ctx.setLineDash([8, 7]);
+    ctx.setLineDash([10, 7]);
     ctx.beginPath();
-    ctx.arc(start.x, start.y, world.cell * 0.76, 0, Math.PI * 2);
+    ctx.arc(0, 0, world.cell * 0.82, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = "#62e6ff";
+    ctx.restore();
+    ctx.save();
+    ctx.rotate(-now * 1.7);
+    ctx.strokeStyle = "rgba(186, 148, 255, 0.85)";
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 6]);
     ctx.beginPath();
-    ctx.arc(start.x, start.y, 7 + pulse * 3, 0, Math.PI * 2);
+    ctx.arc(0, 0, world.cell * 0.52, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    // Bright vortex core
+    ctx.shadowColor = "#62e6ff";
+    ctx.shadowBlur = 18 + pulse * 10;
+    ctx.fillStyle = "#e0fbff";
+    ctx.beginPath();
+    ctx.arc(0, 0, 8 + pulse * 3, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
   function drawBase() {
     const end = pathPixels[pathPixels.length - 1];
-    const pulse = 0.5 + Math.sin(performance.now() / 260) * 0.5;
-    ctx.fillStyle = "rgba(0,0,0,.28)";
-    ctx.fillRect(end.x - 27, end.y - 16, 54, 36);
-    ctx.fillStyle = "#f6f3c8";
-    ctx.fillRect(end.x - 24, end.y - 34, 48, 58);
-    ctx.shadowColor = "rgba(139,230,111,.8)";
-    ctx.shadowBlur = 12 + pulse * 10;
-    ctx.fillStyle = "#8be66f";
-    ctx.fillRect(end.x - 13, end.y - 48, 26, 16);
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = `rgba(139,230,111,${0.24 + pulse * 0.28})`;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(end.x, end.y - 16, 38 + pulse * 9, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = "#ff6a6a";
-    ctx.fillRect(
-      end.x - 16,
-      end.y - 58,
-      32 * ((state.baseHealth || 0) / (state.baseHealthMax || 20)),
-      6,
+    const now = performance.now() * 0.001;
+    const pulse = 0.5 + Math.sin(now * 3.8) * 0.5;
+    const hpRatio = Math.max(
+      0,
+      Math.min(1, (state.baseHealth || 0) / (state.baseHealthMax || 20)),
     );
+    const shieldColor =
+      hpRatio > 0.5 ? "#53e2a8" : hpRatio > 0.25 ? "#ffd166" : "#ff5f6d";
+    ctx.save();
+    ctx.translate(end.x, end.y);
+    // Ground ambient shadow
+    ctx.fillStyle = "rgba(4, 9, 18, 0.45)";
+    ctx.beginPath();
+    ctx.ellipse(0, 14, 38, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Translucent energy dome
+    const dome = ctx.createRadialGradient(-8, -14, 6, 0, -4, 42 + pulse * 4);
+    dome.addColorStop(0, "rgba(255,255,255,0.12)");
+    dome.addColorStop(0.7, colorWithAlpha(shieldColor, 0.16));
+    dome.addColorStop(1, colorWithAlpha(shieldColor, 0.46));
+    ctx.fillStyle = dome;
+    ctx.beginPath();
+    ctx.arc(0, -4, 38 + pulse * 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = colorWithAlpha(shieldColor, 0.65 + pulse * 0.25);
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    // Armored hexagonal bastion platform
+    ctx.fillStyle = "#16243a";
+    ctx.strokeStyle = "rgba(216, 240, 255, 0.62)";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i += 1) {
+      const a = (Math.PI / 3) * i - Math.PI / 6;
+      const px = Math.cos(a) * 26;
+      const py = Math.sin(a) * 24 - 2;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Glowing nexus core crystal
+    ctx.shadowColor = shieldColor;
+    ctx.shadowBlur = 16 + pulse * 8;
+    ctx.fillStyle = shieldColor;
+    ctx.beginPath();
+    ctx.moveTo(0, -20);
+    ctx.lineTo(12, -4);
+    ctx.lineTo(0, 10);
+    ctx.lineTo(-12, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    ctx.beginPath();
+    ctx.moveTo(0, -14);
+    ctx.lineTo(5, -4);
+    ctx.lineTo(0, 2);
+    ctx.lineTo(-5, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // Sleek HP bar above base
+    ctx.fillStyle = "rgba(6, 12, 22, 0.88)";
+    drawRoundRect(-24, -46, 48, 8, 4);
+    ctx.fill();
+    ctx.fillStyle = shieldColor;
+    drawRoundRect(-23, -45, 46 * hpRatio, 6, 3);
+    ctx.fill();
+    ctx.restore();
   }
 
   function drawRangeRing(center, range, color, options = {}) {
@@ -2928,6 +3140,24 @@
       actionPing(cell.x, cell.y);
       return;
     }
+    const existingTower = state.towers.find(
+      (item) => item.cellX === cell.x && item.cellY === cell.y,
+    );
+    if (
+      window.GoodEtcHud?.isTouchEnvironment() &&
+      !existingTower &&
+      (!mobilePreviewCell ||
+        mobilePreviewCell.x !== cell.x ||
+        mobilePreviewCell.y !== cell.y)
+    ) {
+      mobilePreviewCell = cell;
+      hoverCell = cell;
+      selectedTowerId = null;
+      renderHud();
+      window.GoodEtcFx?.audio.play("click", 0.65);
+      return;
+    }
+    mobilePreviewCell = null;
     selectOrBuild(cell);
   });
   window.addEventListener("resize", resize);
@@ -2956,9 +3186,61 @@
   });
 
   ui.name.value = storage.getItem("defense_name") || "Player";
-  ui.serverUrl.value = params.has("host")
-    ? defaultServerUrl()
-    : storage.getItem("defense_url") || defaultServerUrl();
+  ui.serverUrl.value =
+    params.has("host") || params.has("server") || params.has("ws")
+      ? defaultServerUrl()
+      : storage.getItem("defense_url") || defaultServerUrl();
+
+  // Mount Arcade 2.0 Topbar & Exclusive Drawers (Eliminates Mobile Stats/Toolbar Overlap)
+  const defenseStatsHud = shell.querySelector(".defense-stats");
+  if (window.GoodEtcHud) {
+    shell.classList.add("has-topbar");
+    ui.panel.classList.add("hud-drawer");
+    defenseStatsHud?.classList.add("hud-drawer");
+    ui.netPanel.classList.add("hud-drawer");
+
+    defenseTopbar = window.GoodEtcHud.mountTopbar(shell, {
+      title: isSolo ? "웨이브 디펜스 · 솔로" : "웨이브 디펜스",
+      accent: "#60a5fa",
+      landscapeHint: true,
+      stats: [
+        { id: "dStatWave", label: "웨이브", value: "0/15" },
+        { id: "dStatBase", label: "기지", value: "20" },
+        { id: "dStatGold", label: "자원", value: "0" },
+        { id: "dStatSpeed", label: "배속", value: "1x" },
+      ],
+      actions: [
+        { id: "dStatsBtn", icon: "📊", title: "참가자 및 다음 웨이브" },
+        { id: "dPanelBtn", icon: "⚙", title: "맵 · 배속 · 연결 설정" },
+        { id: "dNetBtn", icon: "i", title: "접속 및 초대 정보" },
+      ],
+    });
+
+    const drawers = window.GoodEtcHud.createDrawerManager();
+    drawers.register("stats", {
+      button: defenseTopbar.getAction("dStatsBtn"),
+      setOpen: (open) => defenseStatsHud?.classList.toggle("is-open", open),
+    });
+    drawers.register("panel", {
+      button: defenseTopbar.getAction("dPanelBtn"),
+      setOpen: (open) => {
+        ui.panel.classList.toggle("is-open", open);
+        ui.panel.classList.toggle("collapsed", !open);
+      },
+    });
+    drawers.register("net", {
+      button: defenseTopbar.getAction("dNetBtn"),
+      setOpen: (open) => {
+        ui.netPanel.classList.toggle("is-open", open);
+        ui.netPanel.classList.toggle("collapsed", !open);
+      },
+    });
+
+    if (!isSolo && params.get("auto") !== "1") {
+      drawers.open("panel");
+    }
+  }
+
   renderMapOptions();
   if (isSolo) {
     ui.serverUrl.disabled = true;

@@ -618,7 +618,7 @@
     state.players[0].name = cleanName(ui.name.value);
     storage.setItem("party_name", state.players[0].name);
     setStatus("혼자하기", true);
-    setCenter(`${config.name} 혼자하기`, 1200);
+    setCenter("");
     renderHud();
   }
 
@@ -1969,14 +1969,158 @@
     });
   }
 
+  const partyFx = window.GoodEtcFx ? window.GoodEtcFx.createEngine() : null;
+  const seenPartyEffects = new Set();
+  let lastPartyPhase = "";
+  let partyTopbar = null;
+
+  function syncPartyFx(dt) {
+    if (!partyFx) return;
+    partyFx.update(dt);
+    const audio = window.GoodEtcFx.audio;
+    const me =
+      state.players?.find((p) => p.id === clientId) || state.players?.[0];
+
+    if (me && game === "kart") {
+      if (me.drifting) {
+        const tierColor =
+          (me.driftCharge || 0) > 0.72
+            ? "#f472b6"
+            : (me.driftCharge || 0) > 0.36
+              ? "#ffd166"
+              : "#42d7ff";
+        if (Math.random() < 0.65) {
+          partyFx.spark(
+            me.x,
+            me.y,
+            tierColor,
+            2,
+            (me.angle || 0) + Math.PI,
+            0.9,
+          );
+          partyFx.smoke(me.x, me.y, "rgba(220, 234, 250, 0.36)", 1);
+        }
+      }
+      if ((me.boost || 0) > 0.1 && Math.random() < 0.45) {
+        partyFx.spark(me.x, me.y, "#42d7ff", 2, (me.angle || 0) + Math.PI, 0.5);
+      }
+    }
+    if (
+      me &&
+      game === "coin" &&
+      (me.frenzy || 0) > 0.1 &&
+      Math.random() < 0.25
+    ) {
+      partyFx.flash("#ffd166", 0.14);
+    }
+
+    const effects = state.effects || [];
+    const activeKeys = new Set();
+    for (let i = 0; i < effects.length; i += 1) {
+      const ef = effects[i];
+      const key =
+        ef.id != null
+          ? String(ef.id)
+          : `${ef.kind}_${Math.round(ef.x)}_${Math.round(ef.y)}_${ef.text || ""}`;
+      activeKeys.add(key);
+      if (seenPartyEffects.has(key)) continue;
+      seenPartyEffects.add(key);
+
+      const near =
+        !me || Math.hypot(ef.x - me.x, ef.y - me.y) < window.innerWidth * 0.95;
+      if (ef.kind === "blast" || ef.kind === "explode") {
+        partyFx.explode(ef.x, ef.y, {
+          radius: ef.radius || 76,
+          color: ef.color || "#ff9f43",
+          sound: near,
+        });
+      } else if (ef.kind === "hit" || ef.kind === "crash") {
+        partyFx.spark(ef.x, ef.y, ef.color || "#ff5f6d", 14);
+        if (near) {
+          partyFx.shake(7, 0.2);
+          partyFx.flash("#ff5f6d", 0.28);
+          audio.play("hit", 0.9);
+        }
+      } else if (ef.kind === "cashout" || ef.kind === "bank") {
+        partyFx.confetti(ef.x, ef.y, 26);
+        if (near) audio.play("jackpot", 0.95);
+      } else if (ef.kind === "boost" || ef.kind === "dash") {
+        partyFx.spark(ef.x, ef.y, ef.color || "#42d7ff", 10);
+        if (near) audio.play("boost", 0.8);
+      } else if (
+        ef.kind === "coin" ||
+        ef.kind === "pickup" ||
+        ef.kind === "food"
+      ) {
+        partyFx.pickup(ef.x, ef.y, ef.color || config.accent);
+        if (near) audio.play(ef.kind === "coin" ? "coin" : "pickup", 0.7);
+      } else if (ef.kind === "bite" || ef.kind === "cut") {
+        partyFx.spark(ef.x, ef.y, "#ffd166", 16);
+        if (near) {
+          partyFx.shake(6, 0.18);
+          audio.play("crit", 0.9);
+        }
+      } else if (ef.kind === "lap") {
+        partyFx.ring(ef.x, ef.y, {
+          start: 10,
+          end: 78,
+          color: "#42d7ff",
+          life: 0.42,
+          width: 4,
+        });
+        if (near) audio.play("upgrade", 0.9);
+      }
+    }
+    if (seenPartyEffects.size > 260) {
+      for (const oldKey of seenPartyEffects) {
+        if (!activeKeys.has(oldKey)) seenPartyEffects.delete(oldKey);
+      }
+    }
+
+    if (state.phase === "finished" && lastPartyPhase !== "finished") {
+      if (me) partyFx.confetti(me.x, me.y, 56);
+      audio.play("victory");
+      window.GoodEtcFx.showBanner(
+        state.winner ? `${state.winner} 우승!` : "라운드 종료!",
+        {
+          subtext: "상단 재시작 버튼 또는 R 키로 새 라운드 시작",
+          accent: config.accent,
+          duration: 3200,
+        },
+      );
+    }
+    lastPartyPhase = state.phase || "";
+
+    if (partyTopbar) {
+      const sorted = rankPlayers(state.players || []);
+      const myRank = me ? sorted.findIndex((p) => p.id === me.id) + 1 : 0;
+      const secs = Number(state.remaining ?? state.timeLeft ?? 0);
+      partyTopbar.setStat("pStatTime", `${Math.max(0, Math.ceil(secs))}s`);
+      partyTopbar.setStat(
+        "pStatScore",
+        game === "kart"
+          ? `${Math.min(3, (me?.lap || 0) + 1)}/3랩`
+          : `${me?.score || 0}`,
+      );
+      partyTopbar.setStat(
+        "pStatRank",
+        myRank ? `${myRank}/${sorted.length}위` : "-",
+      );
+    }
+  }
+
   function draw() {
     const now = performance.now();
     const dt = Math.min(0.05, (now - lastFrame) / 1000);
     lastFrame = now;
+    syncPartyFx(dt);
     updateLocal(dt);
     updateCamera();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawWorld();
+    if (partyFx) {
+      partyFx.renderScreenOverlay(ctx, window.innerWidth, window.innerHeight);
+    }
     renderHud();
     requestAnimationFrame(draw);
   }
@@ -2026,8 +2170,9 @@
             ? "#12251d"
             : "#1c2035";
     ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+    const shake = partyFx ? partyFx.getCameraOffset() : { x: 0, y: 0 };
     ctx.save();
-    ctx.translate(camera.offsetX, camera.offsetY);
+    ctx.translate(camera.offsetX + shake.x, camera.offsetY + shake.y);
     ctx.scale(camera.scale, camera.scale);
     drawArena();
     if (game === "bomb") drawBombDangerZones();
@@ -2040,6 +2185,7 @@
     state.players.forEach(drawTrail);
     state.players.forEach(drawPlayer);
     (state.effects || []).forEach(drawPartyEffect);
+    if (partyFx) partyFx.renderWorld(ctx);
     drawWorldAtmosphere();
     ctx.restore();
     drawMiniMap();
@@ -2773,8 +2919,35 @@
       ctx.closePath();
       ctx.fill();
     } else {
+      // Shimmering 3D-shaded coin / energy orb
+      const spin = Math.cos(performance.now() * 0.005 + pickup.x * 0.04);
+      const rx = Math.max(4, Math.abs(spin) * radius);
+      const coinGrad = ctx.createRadialGradient(
+        pickup.x - 3,
+        pickup.y - 3,
+        1,
+        pickup.x,
+        pickup.y,
+        radius + 2,
+      );
+      coinGrad.addColorStop(0, "#fffbe0");
+      coinGrad.addColorStop(0.45, color);
+      coinGrad.addColorStop(1, "#b46b08");
+      ctx.fillStyle = coinGrad;
       ctx.beginPath();
-      ctx.arc(pickup.x, pickup.y, radius, 0, Math.PI * 2);
+      ctx.ellipse(pickup.x, pickup.y, rx, radius, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.65)";
+      ctx.beginPath();
+      ctx.ellipse(
+        pickup.x - rx * 0.25,
+        pickup.y - radius * 0.28,
+        Math.max(1.5, rx * 0.28),
+        radius * 0.24,
+        0,
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
     }
     ctx.shadowBlur = 0;
@@ -3147,19 +3320,53 @@
       ctx.stroke();
     }
     ctx.shadowColor = "rgba(0,0,0,.65)";
-    ctx.shadowBlur = 10;
-    ctx.fillStyle = "#111827";
+    ctx.shadowBlur = 12;
+    const bombGrad = ctx.createRadialGradient(
+      bomb.x - 5,
+      bomb.y - 6,
+      2,
+      bomb.x,
+      bomb.y,
+      19,
+    );
+    bombGrad.addColorStop(0, "#4b5563");
+    bombGrad.addColorStop(0.45, "#1f2937");
+    bombGrad.addColorStop(1, "#090d16");
+    ctx.fillStyle = bombGrad;
     ctx.beginPath();
-    ctx.arc(bomb.x, bomb.y, 17, 0, Math.PI * 2);
+    ctx.arc(bomb.x, bomb.y, 18, 0, Math.PI * 2);
     ctx.fill();
     ctx.shadowBlur = 0;
-    ctx.strokeStyle = "rgba(255,255,255,.28)";
+    // Fuse cap & curved lit fuse
+    ctx.fillStyle = "#64748b";
+    ctx.fillRect(bomb.x - 4, bomb.y - 21, 8, 5);
+    ctx.strokeStyle = "#d4a373";
     ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(bomb.x, bomb.y - 21);
+    ctx.quadraticCurveTo(bomb.x + 8, bomb.y - 28, bomb.x + 12, bomb.y - 22);
+    ctx.stroke();
+    // Live glowing fuse spark
+    ctx.shadowColor = "#ffd166";
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = pulse > 0.5 ? "#fff7cc" : "#ff8c42";
+    ctx.beginPath();
+    ctx.arc(bomb.x + 12, bomb.y - 22, 3.8 + pulse * 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "rgba(255,255,255,.35)";
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.arc(bomb.x - 4, bomb.y - 5, 6, Math.PI, Math.PI * 1.7);
     ctx.stroke();
     ctx.fillStyle = "#ffba5a";
-    ctx.fillRect(bomb.x - 8, bomb.y - 25, 16 * Math.max(0, bomb.ttl / 1.9), 4);
+    ctx.fillRect(
+      bomb.x - 8,
+      bomb.y - 31,
+      16 * Math.max(0, bomb.ttl / 1.9),
+      3.5,
+    );
     if (danger > 0.55) {
       ctx.fillStyle = `rgba(255,95,109,${0.36 + pulse * 0.34})`;
       ctx.beginPath();
@@ -3223,9 +3430,50 @@
   function drawTrail(player) {
     if (!player.trail?.length) return;
     ctx.save();
+    if (game === "snake") {
+      // Glossy segmented iridescent serpent body
+      const pts = player.trail;
+      const total = pts.length;
+      if ((player.frenzy || 0) > 0) {
+        ctx.strokeStyle = "rgba(255, 209, 102, 0.36)";
+        ctx.lineWidth = 30;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.stroke();
+      }
+      // Ambient under-shadow
+      ctx.strokeStyle = "rgba(4, 12, 10, 0.45)";
+      ctx.lineWidth = 22;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      pts.forEach(([x, y], i) =>
+        i ? ctx.lineTo(x, y + 4) : ctx.moveTo(x, y + 4),
+      );
+      ctx.stroke();
+      // Tapered overlapping scales
+      for (let i = 0; i < total; i += 1) {
+        const [x, y] = pts[i];
+        const t = total > 1 ? i / (total - 1) : 1;
+        const r = 6.5 + t * 8.5;
+        ctx.fillStyle =
+          i % 2 === 0 ? player.color : colorWithAlpha(player.color, 0.82);
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255, 255, 255, 0.24)";
+        ctx.beginPath();
+        ctx.arc(x - r * 0.22, y - r * 0.26, r * 0.36, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      return;
+    }
     ctx.strokeStyle = player.color;
-    ctx.globalAlpha = game === "snake" ? 0.78 : 0.34;
-    ctx.lineWidth = game === "snake" ? 18 : 12;
+    ctx.globalAlpha = 0.34;
+    ctx.lineWidth = 12;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
@@ -3233,20 +3481,6 @@
       index ? ctx.lineTo(x, y) : ctx.moveTo(x, y),
     );
     ctx.stroke();
-    if (game === "snake") {
-      ctx.globalAlpha = 0.2;
-      ctx.strokeStyle = "#f5fbff";
-      ctx.lineWidth = 5;
-      ctx.stroke();
-      if ((player.frenzy || 0) > 0) {
-        ctx.globalAlpha = 0.46;
-        ctx.strokeStyle = "#ffd166";
-        ctx.lineWidth = 24;
-        ctx.setLineDash([18, 16]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-    }
     ctx.restore();
   }
 
@@ -3312,37 +3546,79 @@
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      const body = ctx.createLinearGradient(-28, -18, 28, 18);
-      body.addColorStop(0, "#07111f");
-      body.addColorStop(0.45, player.color);
-      body.addColorStop(1, "#0b1220");
-      ctx.fillStyle = "#07111f";
-      ctx.fillRect(-30, -17, 60, 34);
+      // Dual glowing headlight cones on asphalt
+      const beam = ctx.createLinearGradient(26, 0, 125, 0);
+      beam.addColorStop(0, "rgba(255, 250, 210, 0.36)");
+      beam.addColorStop(1, "rgba(255, 250, 210, 0)");
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(26, -10);
+      ctx.lineTo(125, -36);
+      ctx.lineTo(125, 36);
+      ctx.lineTo(26, 10);
+      ctx.closePath();
+      ctx.fill();
+
+      // Tires
+      ctx.fillStyle = "#080d16";
+      ctx.fillRect(-26, -21, 13, 8);
+      ctx.fillRect(-26, 13, 13, 8);
+      ctx.fillRect(14, -21, 13, 8);
+      ctx.fillRect(14, 13, 13, 8);
+
+      // Sleek rounded aero chassis
+      const body = ctx.createLinearGradient(-30, -18, 30, 18);
+      body.addColorStop(0, "#101c2d");
+      body.addColorStop(0.28, player.color);
+      body.addColorStop(0.78, player.color);
+      body.addColorStop(1, "#f8fbff");
       ctx.fillStyle = body;
-      ctx.fillRect(-18, -13, 35, 26);
-      ctx.fillStyle = "rgba(255,255,255,.20)";
-      ctx.fillRect(-20, -23, 27, 11);
-      ctx.fillStyle = "rgba(7,17,31,.72)";
-      ctx.fillRect(-6, -19, 14, 8);
-      ctx.strokeStyle = "rgba(245,251,255,.24)";
+      ctx.strokeStyle = "rgba(255,255,255,0.42)";
       ctx.lineWidth = 2;
-      ctx.strokeRect(-30, -17, 60, 34);
-      ctx.fillStyle = "#0b1220";
-      ctx.fillRect(-25, -20, 10, 7);
-      ctx.fillRect(-25, 13, 10, 7);
-      ctx.fillRect(15, -20, 10, 7);
-      ctx.fillRect(15, 13, 10, 7);
-      ctx.fillStyle = player.boosted ? "#f8f871" : "#f5fbff";
-      ctx.fillRect(14, -5, 13, 10);
-      ctx.fillStyle = "#ff5f6d";
-      ctx.fillRect(-31, -8, 5, 5);
-      ctx.fillRect(-31, 3, 5, 5);
+      ctx.beginPath();
+      ctx.roundRect?.(-30, -16, 62, 32, 10);
+      if (!ctx.roundRect) ctx.rect(-30, -16, 62, 32);
+      ctx.fill();
+      ctx.stroke();
+
+      // Center racing stripe
+      ctx.fillStyle = "rgba(255,255,255,0.34)";
+      ctx.fillRect(-24, -3, 46, 6);
+
+      // Cockpit visor & driver helmet
+      ctx.fillStyle = "#0a1322";
+      ctx.beginPath();
+      ctx.ellipse(-2, 0, 12, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(120, 230, 255, 0.72)";
+      ctx.beginPath();
+      ctx.arc(3, 0, 6.5, -Math.PI * 0.45, Math.PI * 0.45);
+      ctx.fill();
+
+      // Rear aerodynamic spoiler wing
+      ctx.fillStyle = "#0e1726";
+      ctx.fillRect(-33, -18, 7, 36);
+      ctx.fillStyle = player.color;
+      ctx.fillRect(-32, -16, 4, 32);
+
+      // Headlights & brake lights
+      ctx.fillStyle = player.boosted ? "#fff69a" : "#ffffff";
+      ctx.fillRect(28, -11, 4, 6);
+      ctx.fillRect(28, 5, 4, 6);
+      ctx.fillStyle = "#ff4d6d";
+      ctx.fillRect(-34, -10, 3, 6);
+      ctx.fillRect(-34, 4, 3, 6);
       if (player.boosted) {
-        ctx.fillStyle = "rgba(255,186,90,.75)";
+        const flame = ctx.createLinearGradient(-32, 0, -68, 0);
+        flame.addColorStop(0, "#ffffff");
+        flame.addColorStop(0.4, "#42d7ff");
+        flame.addColorStop(1, "rgba(66,215,255,0)");
+        ctx.fillStyle = flame;
         ctx.beginPath();
-        ctx.moveTo(-30, -8);
-        ctx.lineTo(-55, 0);
-        ctx.lineTo(-30, 8);
+        ctx.moveTo(-33, -8);
+        ctx.lineTo(-68, 0);
+        ctx.lineTo(-33, 8);
+        ctx.closePath();
         ctx.fill();
       }
     } else if (game === "snake") {
@@ -3562,11 +3838,15 @@
   }
 
   function drawMiniMap() {
-    const mapScale = Math.min(210 / world.width, 132 / world.height);
+    const compact = window.innerWidth <= 760;
+    const mapScale = Math.min(
+      (compact ? 124 : 204) / world.width,
+      (compact ? 78 : 128) / world.height,
+    );
     const width = world.width * mapScale;
     const height = world.height * mapScale;
-    const x = 18;
-    const y = Math.max(86, window.innerHeight - height - 18);
+    const x = compact ? window.innerWidth - width - 12 : 16;
+    const y = compact ? 64 : Math.max(76, window.innerHeight - height - 16);
     ctx.save();
     ctx.fillStyle = "rgba(7,17,31,.82)";
     ctx.strokeStyle = "rgba(245,251,255,.22)";
@@ -3913,15 +4193,111 @@
 
   ui.name.value = storage.getItem("party_name") || "Player";
   ui.serverUrl.value =
-    params.has("host") || params.has("port") || params.has("room")
+    params.has("host") ||
+    params.has("port") ||
+    params.has("room") ||
+    params.has("server") ||
+    params.has("ws")
       ? defaultServerUrl()
       : savedServerUrl() || defaultServerUrl();
+
+  // Mount Arcade 2.0 Topbar, Exclusive Drawers & Multi-Touch Analog Controller
+  const partyScoreHud = shell.querySelector(".party-score");
+  if (window.GoodEtcHud) {
+    shell.classList.add("has-topbar");
+    ui.panel.classList.add("hud-drawer");
+    partyScoreHud?.classList.add("hud-drawer");
+    ui.netPanel.classList.add("hud-drawer");
+
+    partyTopbar = window.GoodEtcHud.mountTopbar(shell, {
+      title: isSolo ? `${config.name} · 솔로` : config.name,
+      accent: config.accent,
+      stats: [
+        { id: "pStatTime", label: "시간", value: "-" },
+        {
+          id: "pStatScore",
+          label: game === "kart" ? "랩" : "점수",
+          value: "0",
+        },
+        { id: "pStatRank", label: "순위", value: "-" },
+      ],
+      actions: [
+        { id: "pRestartBtn", icon: "↺", title: "라운드 재시작 (R)" },
+        { id: "pScoreBtn", icon: "🏆", title: "실시간 순위표" },
+        { id: "pPanelBtn", icon: "⚙", title: "연결 및 도움말" },
+        { id: "pNetBtn", icon: "i", title: "접속 및 초대 정보" },
+      ],
+    });
+
+    partyTopbar.getAction("pRestartBtn")?.addEventListener("click", () => {
+      window.GoodEtcFx?.audio.play("click", 0.8);
+      restartRound();
+    });
+
+    const drawers = window.GoodEtcHud.createDrawerManager();
+    drawers.register("score", {
+      button: partyTopbar.getAction("pScoreBtn"),
+      setOpen: (open) => partyScoreHud?.classList.toggle("is-open", open),
+    });
+    drawers.register("panel", {
+      button: partyTopbar.getAction("pPanelBtn"),
+      setOpen: (open) => {
+        ui.panel.classList.toggle("is-open", open);
+        ui.panel.classList.toggle("collapsed", !open);
+      },
+    });
+    drawers.register("net", {
+      button: partyTopbar.getAction("pNetBtn"),
+      setOpen: (open) => {
+        ui.netPanel.classList.toggle("is-open", open);
+        ui.netPanel.classList.toggle("collapsed", !open);
+      },
+    });
+
+    if (!isSolo && params.get("auto") !== "1") {
+      drawers.open("panel");
+    }
+
+    const actionMeta =
+      game === "kart"
+        ? { icon: "🔥", label: "드리프트" }
+        : game === "bomb"
+          ? { icon: "💣", label: "폭탄" }
+          : game === "snake"
+            ? { icon: "⚡", label: "질주" }
+            : { icon: "💨", label: "대시" };
+
+    window.GoodEtcHud.createTouchController(shell, {
+      accent: config.accent,
+      leftStick: true,
+      rightStick: false,
+      buttons: [{ id: "action", ...actionMeta, primary: true }],
+      onLeftChange: (stick) => {
+        setControl("up", stick.up);
+        setControl("down", stick.down);
+        setControl("left", stick.left);
+        setControl("right", stick.right);
+      },
+      onButtonChange: (id, pressed) => {
+        if (id === "action") setControl("action", pressed);
+      },
+    });
+  }
+
   if (isSolo) {
     ui.serverUrl.disabled = true;
     ui.serverUrl.value = "혼자하기: 서버 연결 없음";
     ui.connect.textContent = "혼자 시작";
     ui.disconnect.style.display = "none";
     startSolo();
+    if (game === "kart") {
+      window.GoodEtcFx?.showCountdown();
+    } else {
+      window.GoodEtcFx?.showBanner(`${config.name} 시작!`, {
+        subtext: config.goal,
+        accent: config.accent,
+      });
+    }
   } else {
     setStatus("연결 대기", false);
     setCenter(`연결하면 ${config.name}이 시작됩니다.`);

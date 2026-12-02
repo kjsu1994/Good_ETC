@@ -251,7 +251,262 @@
     return warnings.join(" ");
   }
 
+  const GAME_CATALOG = Object.freeze([
+    {
+      id: "arena",
+      name: "LAN 아레나",
+      subtitle: "네온 탑다운 슈터 · 거점 점령 · 특수 무기",
+      genre: "액션 슈터",
+      players: "솔로 / 멀티",
+      accent: "#38e8a5",
+      accent2: "#22b8cf",
+      badge: "HOT",
+      soloMode: "solo",
+      multiMode: "multi",
+      soloSupported: true,
+      multiSupported: true,
+      controls: "WASD 이동 · 마우스 조준/발사 · Shift 대시",
+      mobileControls: "좌 스틱 이동 · 우 스틱 조준/발사 · 대시",
+    },
+    {
+      id: "fortress",
+      name: "포트리스 포격전",
+      subtitle: "바람 계산 · 5종 특수탄 · 지형 붕괴 포격전",
+      genre: "턴제 포격",
+      players: "솔로 / 1:1·관전",
+      accent: "#ffb84a",
+      accent2: "#ff6b6b",
+      badge: "CLASSIC",
+      soloMode: "local",
+      multiMode: "multi",
+      soloSupported: true,
+      multiSupported: true,
+      controls: "←/→ 이동 · ↑/↓ 각도 · A/D 파워 · Space 발사",
+      mobileControls: "화면 드래그 조준 · 홀드 파워 발사",
+    },
+    {
+      id: "defense",
+      name: "웨이브 디펜스",
+      subtitle: "5종 타워 시너지 · 전술 스킬 · 15웨이브 협동",
+      genre: "타워 디펜스",
+      players: "솔로 / 협동 멀티",
+      accent: "#60a5fa",
+      accent2: "#818cf8",
+      badge: "CO-OP",
+      soloMode: "solo",
+      multiMode: "multi",
+      soloSupported: true,
+      multiSupported: true,
+      controls: "클릭 타워 배치 · Q/E/F 스킬 · 1x~3x 배속",
+      mobileControls: "1탭 사거리 미리보기 · 재탭 배치 확정",
+    },
+    {
+      id: "kart",
+      name: "카트 랠리",
+      subtitle: "3바퀴 레이스 · 드리프트 부스터 · 오일 트랩",
+      genre: "레이싱",
+      players: "솔로 AI / 멀티",
+      accent: "#42d7ff",
+      accent2: "#3b82f6",
+      badge: "SPEED",
+      soloMode: "solo",
+      multiMode: "multi",
+      soloSupported: true,
+      multiSupported: true,
+      controls: "방향키/WASD 주행 · Space 드리프트",
+      mobileControls: "좌 스틱 조향 · 우 버튼 드리프트",
+    },
+    {
+      id: "bomb",
+      name: "폭탄 그리드",
+      subtitle: "십자 연쇄폭발 · 블록 파괴 · 킥/원격 기폭",
+      genre: "아케이드 배틀",
+      players: "솔로 AI / 멀티",
+      accent: "#ff9f43",
+      accent2: "#ef4444",
+      badge: "BOOM",
+      soloMode: "solo",
+      multiMode: "multi",
+      soloSupported: true,
+      multiSupported: true,
+      controls: "방향키/WASD 이동 · Space 폭탄 설치/기폭",
+      mobileControls: "좌 스틱 이동 · 우 버튼 폭탄 설치",
+    },
+    {
+      id: "snake",
+      name: "스네이크 배틀",
+      subtitle: "질주 꼬리 절단 · 실드 · 사냥 모드 역전극",
+      genre: "서바이벌",
+      players: "솔로 AI / 멀티",
+      accent: "#6ee787",
+      accent2: "#10b981",
+      badge: "BATTLE",
+      soloMode: "solo",
+      multiMode: "multi",
+      soloSupported: true,
+      multiSupported: true,
+      controls: "방향키/WASD 회전 · Space 순간 질주",
+      mobileControls: "좌 스틱 방향 · 우 버튼 질주",
+    },
+    {
+      id: "coin",
+      name: "코인 러시",
+      subtitle: "콤보 자석 · 피버 2배 · 은행/금고 캐시아웃",
+      genre: "스코어 어택",
+      players: "솔로 AI / 멀티",
+      accent: "#d08cff",
+      accent2: "#f59e0b",
+      badge: "FEVER",
+      soloMode: "solo",
+      multiMode: "multi",
+      soloSupported: true,
+      multiSupported: true,
+      controls: "방향키/WASD 이동 · Space 회피 대시",
+      mobileControls: "좌 스틱 이동 · 우 버튼 대시",
+    },
+    {
+      id: "rpg",
+      name: "서약의 연대기",
+      subtitle: "20장 80퀘스트 · 장비·각인·동료 액션 RPG",
+      genre: "싱글 RPG",
+      players: "싱글 전용",
+      accent: "#f4c76b",
+      accent2: "#c084fc",
+      badge: "EPIC",
+      soloMode: "solo",
+      multiMode: "solo",
+      soloSupported: true,
+      multiSupported: false,
+      controls: "WASD 이동 · J 공격 · K/2/3/4 전술 · Shift 회피",
+      mobileControls: "가상 조이스틱 · 공격/회피/전술/상호작용 패드",
+    },
+  ]);
+
+  function detectEnvironment() {
+    const params = new URLSearchParams(window.location.search);
+    const protocol = window.location.protocol;
+    const hostname = window.location.hostname || "";
+    const port = window.location.port || "";
+    const isExe =
+      params.get("launcher") === "exe" ||
+      Boolean(window.pywebview) ||
+      Boolean(window.GOOD_ETC_LAUNCHER_CONFIG);
+    const isFile = protocol === "file:";
+    const isHttps = protocol === "https:";
+    const isGithubPages = isHttps && /\.github\.io$/i.test(hostname);
+    const isLoopback = isLoopbackHost(hostname);
+    const isLanIp =
+      !isFile &&
+      !isLoopback &&
+      (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) ||
+        hostname.endsWith(".local"));
+
+    let kind = "local-http";
+    let label = "로컬 서버";
+    if (isExe) {
+      kind = "exe";
+      label = "EXE 런처";
+    } else if (isFile) {
+      kind = "file";
+      label = "로컬 파일";
+    } else if (isGithubPages) {
+      kind = "github-pages";
+      label = "GitHub Pages";
+    } else if (isHttps) {
+      kind = "online-https";
+      label = "온라인 HTTPS";
+    } else if (isLanIp) {
+      kind = "lan";
+      label = `LAN (${hostname})`;
+    }
+
+    const canHostLan = isExe || kind === "local-http" || kind === "lan";
+    const requiresWss = isHttps;
+    let defaultOriginWs = "";
+    if (params.get("server")) {
+      defaultOriginWs = normalizeWsOrigin(params.get("server"));
+    } else if (params.get("host")) {
+      const h = params.get("host");
+      const p = params.get("port") || (isHttps ? "443" : "7000");
+      defaultOriginWs = /^(?:https?|wss?):\/\//i.test(h)
+        ? normalizeWsOrigin(h)
+        : `${isHttps || p === "443" ? "wss" : "ws"}://${h}${p === "443" || p === "80" ? "" : `:${p}`}`;
+    } else if (!isFile && !isGithubPages && hostname) {
+      defaultOriginWs = `${isHttps ? "wss" : "ws"}://${window.location.host}`;
+    }
+
+    return {
+      kind,
+      label,
+      isExe,
+      isFile,
+      isHttps,
+      isGithubPages,
+      isLoopback,
+      isLanIp,
+      canHostLan,
+      requiresWss,
+      hostname,
+      port,
+      defaultOriginWs,
+    };
+  }
+
+  function buildLobbyUrl(extra = {}) {
+    const current = new URLSearchParams(window.location.search);
+    const url = new URL("index.html", window.location.href);
+    url.search = "";
+    url.searchParams.set("lobby", "1");
+    for (const key of ["host", "port", "server", "launcher", "v"]) {
+      if (current.get(key)) url.searchParams.set(key, current.get(key));
+    }
+    Object.entries(extra).forEach(([k, v]) => {
+      if (v != null && String(v) !== "") url.searchParams.set(k, String(v));
+    });
+    return url.toString();
+  }
+
+  function buildGameLaunchUrl(gameId, mode = "solo", options = {}) {
+    const spec =
+      GAME_CATALOG.find((item) => item.id === gameId) || GAME_CATALOG[0];
+    const url = new URL("index.html", window.location.href);
+    url.search = "";
+    const resolvedMode =
+      mode === "multi" && spec.multiSupported ? spec.multiMode : spec.soloMode;
+    if (spec.id !== "arena") url.searchParams.set("game", spec.id);
+    if (resolvedMode) url.searchParams.set("mode", resolvedMode);
+    if (options.role) url.searchParams.set("role", options.role);
+    if (options.room) url.searchParams.set("room", options.room);
+    if (resolvedMode === "multi") {
+      if (options.server) {
+        const origin = normalizeWsOrigin(options.server);
+        if (origin) {
+          url.searchParams.set("server", origin);
+          const parsed = safeUrl(origin);
+          if (parsed) {
+            url.searchParams.set("host", parsed.hostname);
+            url.searchParams.set(
+              "port",
+              parsed.port || (parsed.protocol === "wss:" ? "443" : "7000"),
+            );
+          }
+        }
+      } else if (options.host) {
+        url.searchParams.set("host", options.host);
+        if (options.port) url.searchParams.set("port", String(options.port));
+      }
+      if (options.auto !== false) url.searchParams.set("auto", "1");
+    }
+    const version =
+      options.version ||
+      new URLSearchParams(window.location.search).get("v") ||
+      "20260601storage";
+    url.searchParams.set("v", version);
+    return url.toString();
+  }
+
   window.GoodEtcGame = Object.freeze({
+    GAME_CATALOG,
     escapeHtml,
     safeUrl,
     isLoopbackHost,
@@ -266,5 +521,8 @@
     buildGameWsUrl,
     buildGameShareUrl,
     buildConnectionWarnings,
+    detectEnvironment,
+    buildLobbyUrl,
+    buildGameLaunchUrl,
   });
 })();

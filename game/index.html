@@ -110,6 +110,8 @@
 
     <script src="./storage.js?v=20260601storage"></script>
     <script src="./common.js?v=20260601storage"></script>
+    <script src="./fx.js?v=20260601storage"></script>
+    <script src="./hud.js?v=20260601storage"></script>
     <script>
       (() => {
         const params = new URLSearchParams(window.location.search);
@@ -118,9 +120,19 @@
         );
         const game = params.get("game");
         const partyGames = ["kart", "bomb", "snake", "coin"];
+        const hasDirectArenaIntent =
+          params.has("mode") ||
+          params.has("auto") ||
+          params.has("room") ||
+          params.has("ws") ||
+          params.has("host") ||
+          params.has("server");
+        const showLobby =
+          params.get("lobby") === "1" || (!game && !hasDirectArenaIntent);
         const script = document.createElement("script");
-        script.src =
-          game === "rpg"
+        script.src = showLobby
+          ? `./lobby.js?v=${version}`
+          : game === "rpg"
             ? `./rpg.js?v=${version}`
             : game === "fortress"
               ? `./fortress.js?v=${version}`

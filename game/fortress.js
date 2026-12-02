@@ -1069,33 +1069,32 @@
   function updateCamera() {
     const target = viewTarget();
     camera.scale =
-      window.innerWidth <= 560 ? 0.58 : window.innerWidth <= 900 ? 0.7 : 0.86;
+      window.innerWidth <= 560 ? 0.56 : window.innerWidth <= 900 ? 0.72 : 0.88;
     const viewWidth = window.innerWidth / camera.scale;
     const viewHeight = window.innerHeight / camera.scale;
-    const panelReserve =
-      window.innerWidth > 900 && !ui.panel.classList.contains("collapsed")
-        ? 380
-        : 0;
-    const desiredScreenX = panelReserve
-      ? panelReserve + (window.innerWidth - panelReserve) / 2
-      : window.innerWidth / 2;
-    const minX = panelReserve ? -panelReserve / camera.scale : 0;
-    const maxX = Math.max(
-      minX,
-      world.width - viewWidth + panelReserve / camera.scale,
+    const consoleReservePx = window.innerWidth <= 680 ? 148 : 112;
+    const desiredScreenX = window.innerWidth / 2;
+    const desiredScreenY = Math.max(
+      window.innerHeight * 0.42,
+      (window.innerHeight - consoleReservePx) * 0.54,
     );
-    const maxY = Math.max(0, world.height - viewHeight);
+    const minX = 0;
+    const maxX = Math.max(minX, world.width - viewWidth);
+    const maxY = Math.max(
+      0,
+      world.height - viewHeight + consoleReservePx / camera.scale,
+    );
     const targetX = clamp(
       (target.x || world.width / 2) - desiredScreenX / camera.scale,
       minX,
       maxX,
     );
     const targetY = clamp(
-      (target.y || world.height / 2) - viewHeight / 2,
+      (target.y || world.height / 2) - desiredScreenY / camera.scale,
       0,
       maxY,
     );
-    const followRate = hasProjectiles() ? 0.27 : 0.13;
+    const followRate = hasProjectiles() ? 0.27 : 0.14;
     camera.x += (targetX - camera.x) * followRate;
     camera.y += (targetY - camera.y) * followRate;
   }
@@ -1106,58 +1105,118 @@
   }
 
   function drawSky() {
-    const sky = ctx.createLinearGradient(0, 0, 0, window.innerHeight);
-    sky.addColorStop(0, "#5cb8ff");
-    sky.addColorStop(0.52, "#bfeeff");
-    sky.addColorStop(1, "#eaf8ff");
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const now = performance.now() * 0.001;
+    const sky = ctx.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0, "#14376d");
+    sky.addColorStop(0.32, "#2f73b8");
+    sky.addColorStop(0.68, "#7ac5e8");
+    sky.addColorStop(0.92, "#f7d9b0");
+    sky.addColorStop(1, "#ffebd0");
     ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+    ctx.fillRect(0, 0, w, h);
 
-    drawMountainLayer(565, "#7aa9a1", [
-      [0, 0],
-      [180, -72],
-      [390, -24],
-      [650, -104],
-      [920, -34],
-      [1240, -116],
-      [1580, -28],
-      [1900, -92],
-      [world.width, -20],
-    ]);
-    drawMountainLayer(620, "#4e8376", [
-      [0, -22],
-      [240, -94],
-      [520, -36],
-      [780, -118],
-      [1080, -42],
-      [1390, -96],
-      [1690, -34],
-      [1970, -86],
-      [world.width, -46],
-    ]);
-
+    // Subtle atmospheric horizon bloom
     const view = getView();
-    const sun = toScreen(1780, 140);
-    ctx.fillStyle = "rgba(255, 235, 137, 0.26)";
+    const sun = toScreen(1760, 155);
+    const sunGlow = ctx.createRadialGradient(
+      sun.x,
+      sun.y,
+      12 * view.scale,
+      sun.x,
+      sun.y,
+      260 * view.scale,
+    );
+    sunGlow.addColorStop(0, "rgba(255, 248, 210, 0.88)");
+    sunGlow.addColorStop(0.24, "rgba(255, 224, 146, 0.36)");
+    sunGlow.addColorStop(0.6, "rgba(255, 198, 130, 0.12)");
+    sunGlow.addColorStop(1, "rgba(255, 198, 130, 0)");
+    ctx.fillStyle = sunGlow;
     ctx.beginPath();
-    ctx.arc(sun.x, sun.y, 72 * view.scale, 0, Math.PI * 2);
+    ctx.arc(sun.x, sun.y, 260 * view.scale, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "rgba(255, 238, 148, 0.95)";
+
+    // Soft rotating sunbeams
+    ctx.save();
+    ctx.translate(sun.x, sun.y);
+    ctx.rotate(now * 0.03);
+    for (let i = 0; i < 8; i += 1) {
+      ctx.rotate(Math.PI / 4);
+      const rayGrad = ctx.createLinearGradient(0, 0, 0, 210 * view.scale);
+      rayGrad.addColorStop(0, "rgba(255, 244, 196, 0.14)");
+      rayGrad.addColorStop(1, "rgba(255, 244, 196, 0)");
+      ctx.fillStyle = rayGrad;
+      ctx.beginPath();
+      ctx.moveTo(-10 * view.scale, 0);
+      ctx.lineTo(10 * view.scale, 0);
+      ctx.lineTo(36 * view.scale, 210 * view.scale);
+      ctx.lineTo(-36 * view.scale, 210 * view.scale);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.fillStyle = "#fff9dc";
     ctx.beginPath();
-    ctx.arc(sun.x, sun.y, 38 * view.scale, 0, Math.PI * 2);
+    ctx.arc(sun.x, sun.y, 34 * view.scale, 0, Math.PI * 2);
     ctx.fill();
-    drawCloud(240, 170, 1.2);
-    drawCloud(620, 108, 0.72);
-    drawCloud(1120, 110, 1);
-    drawCloud(1580, 235, 0.86);
-    drawCloud(1980, 148, 1.05);
+
+    // Distant parallax alpine ridges with atmospheric perspective
+    drawMountainLayer(
+      535,
+      "#4f7b99",
+      "#8cb5ca",
+      [
+        [0, 10],
+        [180, -82],
+        [390, -24],
+        [650, -124],
+        [920, -34],
+        [1240, -136],
+        [1580, -28],
+        [1900, -108],
+        [world.width, -20],
+      ],
+      true,
+    );
+    drawMountainLayer(
+      605,
+      "#2d5c6d",
+      "#558890",
+      [
+        [0, -22],
+        [240, -104],
+        [520, -36],
+        [780, -126],
+        [1080, -42],
+        [1390, -102],
+        [1690, -34],
+        [1970, -92],
+        [world.width, -46],
+      ],
+      false,
+    );
+
+    drawCloud(240, 155, 1.25);
+    drawCloud(620, 105, 0.78);
+    drawCloud(1120, 112, 1.08);
+    drawCloud(1580, 220, 0.9);
+    drawCloud(1980, 145, 1.12);
     drawFloatingIslands();
     drawWindStreamers();
     drawWindIndicator();
   }
 
-  function drawMountainLayer(baseY, color, points) {
-    ctx.fillStyle = color;
+  function drawMountainLayer(baseY, darkColor, lightColor, points, snowCap) {
+    const view = getView();
+    const topScreen = toScreen(0, baseY - 140);
+    const botScreen = toScreen(0, world.height);
+    const grad = ctx.createLinearGradient(0, topScreen.y, 0, botScreen.y);
+    grad.addColorStop(0, lightColor);
+    grad.addColorStop(0.55, darkColor);
+    grad.addColorStop(1, "rgba(22, 48, 56, 0.92)");
+    ctx.fillStyle = grad;
     ctx.beginPath();
     points.forEach(([x, offset], index) => {
       const point = toScreen(x, baseY + offset);
@@ -1170,39 +1229,52 @@
     ctx.lineTo(left.x, left.y);
     ctx.closePath();
     ctx.fill();
+
+    if (snowCap) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 250, 236, 0.36)";
+      ctx.lineWidth = Math.max(1.5, 3 * view.scale);
+      ctx.beginPath();
+      points.forEach(([x, offset], index) => {
+        const point = toScreen(x, baseY + offset);
+        if (index === 0) ctx.moveTo(point.x, point.y);
+        else ctx.lineTo(point.x, point.y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   function drawCloud(x, y, size) {
     const view = getView();
     const wind = Number(state.wind || 0);
-    const drift = ((performance.now() / 1000) * wind * 0.08) % world.width;
+    const drift =
+      ((performance.now() / 1000) * (wind * 0.08 + 4)) % world.width;
     const worldX = (x + drift + world.width) % world.width || x;
     const base = toScreen(worldX, y);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+    const s = size * view.scale;
+    // Soft underside shadow
+    ctx.fillStyle = "rgba(130, 174, 210, 0.28)";
     ctx.beginPath();
-    ctx.arc(base.x, base.y, 24 * size * view.scale, 0, Math.PI * 2);
-    ctx.arc(
-      base.x + 32 * size * view.scale,
-      base.y - 8 * size * view.scale,
-      30 * size * view.scale,
-      0,
-      Math.PI * 2,
-    );
-    ctx.arc(
-      base.x + 67 * size * view.scale,
-      base.y,
-      22 * size * view.scale,
-      0,
-      Math.PI * 2,
-    );
+    ctx.arc(base.x + 2 * s, base.y + 5 * s, 25 * s, 0, Math.PI * 2);
+    ctx.arc(base.x + 34 * s, base.y - 3 * s, 31 * s, 0, Math.PI * 2);
+    ctx.arc(base.x + 69 * s, base.y + 5 * s, 23 * s, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "rgba(129, 181, 204, 0.16)";
-    ctx.fillRect(
-      base.x - 34 * size * view.scale,
-      base.y + 20 * size * view.scale,
-      132 * size * view.scale,
-      Math.max(1, 3 * view.scale),
+    // Sunlit cloud body
+    const cloudGrad = ctx.createLinearGradient(
+      base.x,
+      base.y - 34 * s,
+      base.x,
+      base.y + 24 * s,
     );
+    cloudGrad.addColorStop(0, "rgba(255, 252, 242, 0.94)");
+    cloudGrad.addColorStop(1, "rgba(218, 238, 252, 0.72)");
+    ctx.fillStyle = cloudGrad;
+    ctx.beginPath();
+    ctx.arc(base.x, base.y, 24 * s, 0, Math.PI * 2);
+    ctx.arc(base.x + 32 * s, base.y - 9 * s, 30 * s, 0, Math.PI * 2);
+    ctx.arc(base.x + 67 * s, base.y, 22 * s, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   function drawFloatingIslands() {
@@ -1365,6 +1437,7 @@
 
   function drawTerrain() {
     const view = getView();
+    // Main earth + bedrock body
     ctx.beginPath();
     const first = toScreen(0, state.terrain[0]);
     ctx.moveTo(first.x, first.y);
@@ -1372,45 +1445,47 @@
       const point = toScreen(x, state.terrain[x]);
       ctx.lineTo(point.x, point.y);
     }
-    const bottomRight = toScreen(world.width, world.height);
-    const bottomLeft = toScreen(0, world.height);
+    const bottomY = Math.max(
+      toScreen(world.width, world.height).y,
+      window.innerHeight + 120,
+    );
+    const bottomRight = {
+      x: toScreen(world.width, world.height).x,
+      y: bottomY,
+    };
+    const bottomLeft = { x: toScreen(0, world.height).x, y: bottomY };
     ctx.lineTo(bottomRight.x, bottomRight.y);
     ctx.lineTo(bottomLeft.x, bottomLeft.y);
     ctx.closePath();
     const gradient = ctx.createLinearGradient(
       0,
-      view.y + 360 * view.scale,
+      view.y + 340 * view.scale,
       0,
       view.y + world.height * view.scale,
     );
-    gradient.addColorStop(0, "#4f8f3a");
-    gradient.addColorStop(0.45, "#315f2b");
-    gradient.addColorStop(1, "#18341d");
+    gradient.addColorStop(0, "#4f7c3c");
+    gradient.addColorStop(0.14, "#6f533a");
+    gradient.addColorStop(0.45, "#4c3b2f");
+    gradient.addColorStop(0.78, "#2b2833");
+    gradient.addColorStop(1, "#141824");
     ctx.fillStyle = gradient;
     ctx.fill();
 
-    ctx.strokeStyle = "#72c84f";
-    ctx.lineWidth = Math.max(2, 5 * view.scale);
-    ctx.beginPath();
-    for (let x = 0; x <= world.width; x += 4) {
-      const point = toScreen(x, state.terrain[x]);
-      if (x === 0) ctx.moveTo(point.x, point.y);
-      else ctx.lineTo(point.x, point.y);
-    }
-    ctx.stroke();
-
-    [26, 58, 96].forEach((offset, index) => {
+    // Rich subterranean rock strata bands
+    [22, 54, 96, 148].forEach((offset, index) => {
       ctx.strokeStyle = [
-        "rgba(150, 102, 54, 0.34)",
-        "rgba(83, 62, 38, 0.32)",
-        "rgba(18, 36, 24, 0.34)",
+        "rgba(182, 134, 82, 0.36)",
+        "rgba(116, 86, 62, 0.34)",
+        "rgba(46, 52, 72, 0.42)",
+        "rgba(20, 26, 42, 0.45)",
       ][index];
-      ctx.lineWidth = Math.max(1, 2 * view.scale);
+      ctx.lineWidth = Math.max(1.5, (4.5 - index * 0.6) * view.scale);
       ctx.beginPath();
       for (let x = 0; x <= world.width; x += 12) {
+        const wave = Math.sin(x * 0.018 + index * 1.9) * 5;
         const point = toScreen(
           x,
-          Math.min(world.height, state.terrain[x] + offset),
+          Math.min(world.height, state.terrain[x] + offset + wave),
         );
         if (x === 0) ctx.moveTo(point.x, point.y);
         else ctx.lineTo(point.x, point.y);
@@ -1418,28 +1493,56 @@
       ctx.stroke();
     });
 
-    ctx.fillStyle = "rgba(255, 232, 142, 0.24)";
-    for (let x = 36; x < world.width; x += 78) {
+    // Lush emerald turf shadow lip
+    ctx.strokeStyle = "#265326";
+    ctx.lineWidth = Math.max(4, 11 * view.scale);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (let x = 0; x <= world.width; x += 4) {
+      const point = toScreen(x, state.terrain[x] + 5);
+      if (x === 0) ctx.moveTo(point.x, point.y);
+      else ctx.lineTo(point.x, point.y);
+    }
+    ctx.stroke();
+
+    // Bright sunlit grass ridge
+    const grassGrad = ctx.createLinearGradient(0, 0, window.innerWidth, 0);
+    grassGrad.addColorStop(0, "#64d85b");
+    grassGrad.addColorStop(0.5, "#8ef06e");
+    grassGrad.addColorStop(1, "#57c85a");
+    ctx.strokeStyle = grassGrad;
+    ctx.lineWidth = Math.max(2.5, 6.5 * view.scale);
+    ctx.beginPath();
+    for (let x = 0; x <= world.width; x += 4) {
+      const point = toScreen(x, state.terrain[x]);
+      if (x === 0) ctx.moveTo(point.x, point.y);
+      else ctx.lineTo(point.x, point.y);
+    }
+    ctx.stroke();
+    ctx.lineCap = "butt";
+
+    // Embedded geological pebbles & mineral flecks
+    for (let x = 36; x < world.width; x += 68) {
       const seed = Math.sin(x * 12.9898) * 43758.5453;
-      if (seed - Math.floor(seed) < 0.36) continue;
-      const y = terrainAt(state.terrain, x) + 10 + (x % 4);
+      const frac = seed - Math.floor(seed);
+      if (frac < 0.3) continue;
+      const y = terrainAt(state.terrain, x) + 18 + (x % 38);
       const point = toScreen(x, y);
+      ctx.fillStyle =
+        frac > 0.72 ? "rgba(255, 224, 148, 0.22)" : "rgba(18, 22, 32, 0.34)";
       ctx.beginPath();
-      ctx.arc(point.x, point.y, Math.max(1, 2.6 * view.scale), 0, Math.PI * 2);
+      ctx.ellipse(
+        point.x,
+        point.y,
+        Math.max(2, (3 + frac * 4) * view.scale),
+        Math.max(1.5, (2 + frac * 2) * view.scale),
+        frac * 1.4,
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
     }
 
-    ctx.fillStyle = "rgba(255,255,255,.12)";
-    for (let x = 90; x < world.width; x += 150) {
-      const y = terrainAt(state.terrain, x) - 13;
-      const point = toScreen(x, y);
-      ctx.fillRect(
-        point.x - 6 * view.scale,
-        point.y,
-        12 * view.scale,
-        18 * view.scale,
-      );
-    }
     drawTerrainSurfaceDetails(view);
   }
 
@@ -1819,15 +1922,23 @@
     const player = currentPlayer();
     if (!player || !state.ready || hasProjectiles() || state.gameOver) return;
     const preview = simulateAimTrajectory(player, {
-      maxSteps: 20,
-      dt: 0.055,
-      includeSplit: false,
+      maxSteps: 36,
+      dt: 0.052,
+      includeSplit: true,
     });
     if (!preview.points.length) return;
     const view = getView();
     const color = weaponConfig(player.weapon).color;
     drawAimPath(preview.points, color, view.scale);
+    if (preview.branches?.length) {
+      preview.branches.forEach((b) =>
+        drawAimPath(b.points, color, view.scale, true),
+      );
+    }
     drawAimWindTicks(preview.points, view.scale);
+    if (preview.impact && preview.impact.kind === "terrain") {
+      drawAimLandingMarker(preview, player, view.scale);
+    }
   }
 
   function drawPlayer(player, index) {
@@ -1852,115 +1963,183 @@
     ctx.fill();
 
     if (isActive) {
-      ctx.strokeStyle = palette.glow;
-      ctx.lineWidth = 5 * scale;
+      const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.007);
+      const aura = ctx.createRadialGradient(
+        0,
+        -22 * scale,
+        8 * scale,
+        0,
+        -22 * scale,
+        (52 + pulse * 8) * scale,
+      );
+      aura.addColorStop(0, "rgba(255, 224, 130, 0.28)");
+      aura.addColorStop(0.65, palette.glow);
+      aura.addColorStop(1, "rgba(255, 224, 130, 0)");
+      ctx.fillStyle = aura;
       ctx.beginPath();
-      ctx.arc(0, -20 * scale, 48 * scale, 0, Math.PI * 2);
+      ctx.arc(0, -22 * scale, (52 + pulse * 8) * scale, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = palette.accent;
+      ctx.lineWidth = 2.4 * scale;
+      ctx.setLineDash([8 * scale, 6 * scale]);
+      ctx.beginPath();
+      ctx.arc(0, -22 * scale, 46 * scale, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Bouncing turn indicator chevron
+      const arrowY = (-80 - pulse * 6) * scale;
       ctx.fillStyle = palette.accent;
+      ctx.shadowColor = palette.accent;
+      ctx.shadowBlur = 10 * scale;
       ctx.beginPath();
-      ctx.moveTo(0, -76 * scale);
-      ctx.lineTo(-9 * scale, -61 * scale);
-      ctx.lineTo(9 * scale, -61 * scale);
+      ctx.moveTo(0, arrowY + 14 * scale);
+      ctx.lineTo(-9 * scale, arrowY);
+      ctx.lineTo(9 * scale, arrowY);
       ctx.closePath();
       ctx.fill();
+      ctx.shadowBlur = 0;
     }
 
-    ctx.fillStyle = palette.tread;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+    // Armored tread housing with specular rim
+    const treadGrad = ctx.createLinearGradient(0, -16 * scale, 0, 5 * scale);
+    treadGrad.addColorStop(0, "#3b4758");
+    treadGrad.addColorStop(0.45, palette.tread);
+    treadGrad.addColorStop(1, "#0d121a");
+    ctx.fillStyle = treadGrad;
+    ctx.strokeStyle = "rgba(226, 240, 255, 0.36)";
     ctx.lineWidth = 2 * scale;
     ctx.beginPath();
-    drawRoundRect(-34 * scale, -14 * scale, 68 * scale, 18 * scale, 9 * scale);
+    drawRoundRect(
+      -35 * scale,
+      -15 * scale,
+      70 * scale,
+      19 * scale,
+      9.5 * scale,
+    );
     ctx.fill();
     ctx.stroke();
 
-    for (let wheel = -22; wheel <= 22; wheel += 22) {
-      ctx.fillStyle = "#394955";
+    for (let wheel = -24; wheel <= 24; wheel += 16) {
+      ctx.fillStyle = "#526577";
       ctx.beginPath();
-      ctx.arc(wheel * scale, -5 * scale, 7 * scale, 0, Math.PI * 2);
+      ctx.arc(wheel * scale, -5 * scale, 6.2 * scale, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#101820";
+      ctx.fillStyle = "#121a24";
       ctx.beginPath();
       ctx.arc(wheel * scale, -5 * scale, 3 * scale, 0, Math.PI * 2);
       ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.5)";
+      ctx.beginPath();
+      ctx.arc((wheel - 1.5) * scale, -6.5 * scale, 1.3 * scale, 0, Math.PI * 2);
+      ctx.fill();
     }
 
+    // Main sloped armored chassis
     const bodyGradient = ctx.createLinearGradient(
       -28 * scale,
-      -36 * scale,
+      -38 * scale,
       28 * scale,
-      -10 * scale,
+      -8 * scale,
     );
-    bodyGradient.addColorStop(0, palette.trim);
-    bodyGradient.addColorStop(0.18, palette.body);
+    bodyGradient.addColorStop(0, "#ffffff");
+    bodyGradient.addColorStop(0.14, palette.trim);
+    bodyGradient.addColorStop(0.42, palette.body);
     bodyGradient.addColorStop(1, palette.bodyDark);
     ctx.fillStyle = bodyGradient;
-    ctx.strokeStyle = index === mySlot ? "#ffffff" : "rgba(0, 0, 0, 0.52)";
-    ctx.lineWidth = (index === mySlot ? 3 : 2) * scale;
+    ctx.strokeStyle =
+      index === mySlot ? "rgba(255,255,255,0.92)" : "rgba(10, 18, 28, 0.72)";
+    ctx.lineWidth = (index === mySlot ? 2.6 : 2) * scale;
     ctx.beginPath();
-    drawRoundRect(-28 * scale, -32 * scale, 56 * scale, 25 * scale, 7 * scale);
+    drawRoundRect(-29 * scale, -33 * scale, 58 * scale, 24 * scale, 8 * scale);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = palette.bodyDark;
+    // Specular armor plate trim line
+    ctx.fillStyle = "rgba(255, 255, 255, 0.24)";
     ctx.beginPath();
-    drawRoundRect(-15 * scale, -45 * scale, 30 * scale, 19 * scale, 8 * scale);
+    drawRoundRect(-23 * scale, -30 * scale, 46 * scale, 5 * scale, 2.5 * scale);
+    ctx.fill();
+
+    // Domed turret cupola
+    const turretGrad = ctx.createLinearGradient(0, -48 * scale, 0, -28 * scale);
+    turretGrad.addColorStop(0, palette.trim);
+    turretGrad.addColorStop(0.4, palette.body);
+    turretGrad.addColorStop(1, palette.bodyDark);
+    ctx.fillStyle = turretGrad;
+    ctx.beginPath();
+    drawRoundRect(-16 * scale, -47 * scale, 32 * scale, 20 * scale, 9 * scale);
     ctx.fill();
     ctx.stroke();
 
-    ctx.strokeStyle = "#17212a";
-    ctx.lineWidth = 9 * scale;
+    // Ribbed artillery cannon with muzzle brake
+    const cosA = Math.cos(radians);
+    const sinA = Math.sin(radians);
+    ctx.strokeStyle = "#111a24";
+    ctx.lineWidth = 10.5 * scale;
     ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(
-      Math.cos(radians) * 4 * scale,
-      -36 * scale - Math.sin(radians) * 4 * scale,
-    );
-    ctx.lineTo(
-      Math.cos(radians) * 56 * scale,
-      -36 * scale - Math.sin(radians) * 56 * scale,
-    );
+    ctx.moveTo(cosA * 4 * scale, -37 * scale - sinA * 4 * scale);
+    ctx.lineTo(cosA * 57 * scale, -37 * scale - sinA * 57 * scale);
     ctx.stroke();
     ctx.strokeStyle = palette.trim;
-    ctx.lineWidth = 4 * scale;
+    ctx.lineWidth = 5 * scale;
     ctx.beginPath();
-    ctx.moveTo(
-      Math.cos(radians) * 7 * scale,
-      -36 * scale - Math.sin(radians) * 7 * scale,
-    );
-    ctx.lineTo(
-      Math.cos(radians) * 53 * scale,
-      -36 * scale - Math.sin(radians) * 53 * scale,
-    );
+    ctx.moveTo(cosA * 8 * scale, -37 * scale - sinA * 8 * scale);
+    ctx.lineTo(cosA * 53 * scale, -37 * scale - sinA * 53 * scale);
     ctx.stroke();
     ctx.lineCap = "butt";
 
-    const muzzleX = Math.cos(radians) * 59 * scale;
-    const muzzleY = -36 * scale - Math.sin(radians) * 59 * scale;
-    ctx.fillStyle = "#111827";
+    const muzzleX = cosA * 59 * scale;
+    const muzzleY = -37 * scale - sinA * 59 * scale;
+    ctx.fillStyle = "#1c2635";
+    ctx.strokeStyle = palette.accent;
+    ctx.lineWidth = 1.6 * scale;
     ctx.beginPath();
-    ctx.arc(muzzleX, muzzleY, 5 * scale, 0, Math.PI * 2);
+    ctx.arc(muzzleX, muzzleY, 5.5 * scale, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
 
+    // Glowing cockpit/headlight optics
     ctx.fillStyle = palette.accent;
+    ctx.shadowColor = palette.accent;
+    ctx.shadowBlur = 8 * scale;
     ctx.beginPath();
-    ctx.arc(-10 * scale, -24 * scale, 3 * scale, 0, Math.PI * 2);
-    ctx.arc(8 * scale, -24 * scale, 3 * scale, 0, Math.PI * 2);
+    ctx.arc(-11 * scale, -22 * scale, 3.2 * scale, 0, Math.PI * 2);
+    ctx.arc(11 * scale, -22 * scale, 3.2 * scale, 0, Math.PI * 2);
     ctx.fill();
+    ctx.shadowBlur = 0;
 
     if (player.activeItem === "power") {
-      ctx.strokeStyle = "rgba(255, 224, 102, 0.86)";
+      ctx.strokeStyle = "rgba(255, 224, 102, 0.92)";
+      ctx.shadowColor = "#ffd166";
+      ctx.shadowBlur = 12 * scale;
       ctx.lineWidth = 3 * scale;
       ctx.beginPath();
-      ctx.arc(0, -22 * scale, 42 * scale, 0, Math.PI * 2);
+      ctx.arc(0, -22 * scale, 43 * scale, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.shadowBlur = 0;
     }
 
     if (player.shield) {
-      ctx.strokeStyle = "rgba(105, 220, 255, 0.9)";
-      ctx.lineWidth = 4 * scale;
+      const shieldGrad = ctx.createRadialGradient(
+        -8 * scale,
+        -30 * scale,
+        6 * scale,
+        0,
+        -22 * scale,
+        45 * scale,
+      );
+      shieldGrad.addColorStop(0, "rgba(180, 244, 255, 0.14)");
+      shieldGrad.addColorStop(0.8, "rgba(86, 212, 255, 0.24)");
+      shieldGrad.addColorStop(1, "rgba(105, 220, 255, 0.58)");
+      ctx.fillStyle = shieldGrad;
+      ctx.strokeStyle = "rgba(140, 236, 255, 0.92)";
+      ctx.lineWidth = 2.6 * scale;
       ctx.beginPath();
-      ctx.arc(0, -21 * scale, 43 * scale, 0, Math.PI * 2);
+      ctx.arc(0, -22 * scale, 45 * scale, 0, Math.PI * 2);
+      ctx.fill();
       ctx.stroke();
     }
 
@@ -2139,17 +2318,20 @@
 
   function drawFortressMinimap() {
     if (!state.terrain?.length) return;
-    const mapScale = Math.min(230 / world.width, 118 / world.height);
+    const compact = window.innerWidth <= 680;
+    const maxW = compact ? 142 : 226;
+    const maxH = compact ? 64 : 104;
+    const mapScale = Math.min(maxW / world.width, maxH / world.height);
     const width = world.width * mapScale;
     const height = world.height * mapScale;
-    const x = Math.max(18, window.innerWidth - width - 74);
-    const y = Math.max(96, window.innerHeight - height - 18);
+    const x = Math.max(12, window.innerWidth - width - 14);
+    const y = compact ? 104 : 66;
     ctx.save();
-    ctx.fillStyle = "rgba(7,17,31,.82)";
-    ctx.strokeStyle = "rgba(245,251,255,.28)";
-    ctx.lineWidth = 1;
+    ctx.fillStyle = "rgba(8, 16, 29, 0.84)";
+    ctx.strokeStyle = "rgba(186, 224, 255, 0.34)";
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.roundRect?.(x, y, width, height, 8);
+    ctx.roundRect?.(x, y, width, height, 10);
     if (!ctx.roundRect) ctx.rect(x, y, width, height);
     ctx.fill();
     ctx.stroke();
@@ -2303,18 +2485,142 @@
     ctx.restore();
   }
 
+  const fortressFx = window.GoodEtcFx ? window.GoodEtcFx.createEngine() : null;
+  let lastFortressExplosionKey = "";
+  let lastFortressProjectileCount = 0;
+  let lastFortressGameOver = false;
+  let fortressTopbar = null;
+  let fortressConsole = null;
+
+  function syncFortressFx(dt) {
+    if (!fortressFx) return;
+    fortressFx.update(dt);
+    const projectiles = state.projectiles || [];
+    if (
+      projectiles.length > lastFortressProjectileCount &&
+      projectiles.length > 0
+    ) {
+      const p0 = projectiles[0];
+      const wSpec = weaponConfig(p0.weapon);
+      fortressFx.muzzle(
+        p0.x,
+        p0.y,
+        Math.atan2(p0.vy || -1, p0.vx || 1),
+        wSpec.color,
+      );
+      window.GoodEtcFx.audio.play("rocket", 0.9);
+    }
+    lastFortressProjectileCount = projectiles.length;
+
+    projectiles.forEach((proj) => {
+      if (Math.random() < 0.72) {
+        const wSpec = weaponConfig(proj.weapon);
+        fortressFx.smoke(proj.x, proj.y, "rgba(240, 246, 255, 0.45)", 1);
+        fortressFx.spark(proj.x, proj.y, wSpec.color || "#ffd166", 1);
+      }
+    });
+
+    if (state.explosion) {
+      const key = `${Math.round(state.explosion.x)}_${Math.round(state.explosion.y)}_${Math.round(state.explosion.radius)}`;
+      if (key !== lastFortressExplosionKey && state.explosion.age < 0.16) {
+        lastFortressExplosionKey = key;
+        const wSpec = weaponConfig(state.explosion.weapon);
+        fortressFx.explode(state.explosion.x, state.explosion.y, {
+          radius: state.explosion.radius || 54,
+          color: wSpec.color || "#ff7a45",
+          gravity: 340,
+          sound: true,
+        });
+        fortressFx.hitstop(0.04);
+      }
+    }
+
+    if (state.gameOver && !lastFortressGameOver) {
+      lastFortressGameOver = true;
+      const winner = state.players.find((p) => p.health > 0);
+      if (winner) {
+        fortressFx.confetti(winner.x, winner.y - 36, 48);
+        window.GoodEtcFx.audio.play("victory");
+        window.GoodEtcFx.showBanner(`${winner.name} 승리!`, {
+          subtext: "재시작 버튼 또는 R 키로 새 라운드 시작",
+          accent: "#ffd166",
+          duration: 3200,
+        });
+      }
+    } else if (!state.gameOver) {
+      lastFortressGameOver = false;
+    }
+  }
+
+  function updateFortressTopbarAndConsole() {
+    const p1 = state.players[0];
+    const p2 = state.players[1];
+    const active = currentPlayer();
+    if (fortressTopbar) {
+      fortressTopbar.setStat("fStatTurn", active ? active.name : "-");
+      const windVal = Math.round(state.wind || 0);
+      fortressTopbar.setStat(
+        "fStatWind",
+        windVal === 0
+          ? "0"
+          : windVal > 0
+            ? `→ ${windVal}`
+            : `← ${Math.abs(windVal)}`,
+      );
+      fortressTopbar.setStat(
+        "fStatP1",
+        p1 ? `${Math.max(0, Math.round(p1.health))}` : "-",
+      );
+      fortressTopbar.setStat(
+        "fStatP2",
+        p2 ? `${Math.max(0, Math.round(p2.health))}` : "-",
+      );
+    }
+    if (fortressConsole && active) {
+      const ratio = clamp(
+        ((active.power - powerMin) / (powerMax - powerMin)) * 100,
+        0,
+        100,
+      );
+      const fill = fortressConsole.querySelector("#fPowerFill");
+      const label = fortressConsole.querySelector("#fPowerLabel");
+      if (fill) fill.style.width = `${ratio}%`;
+      if (label) {
+        const moveVal = Math.max(0, Math.round(Number(active.moveLeft ?? 0)));
+        label.textContent =
+          window.innerWidth <= 680
+            ? `각 ${Math.round(active.angle)}° · 파워 ${Math.round(active.power)}`
+            : `각도 ${Math.round(active.angle)}° · 파워 ${Math.round(active.power)} · 이동 ${moveVal}`;
+      }
+      fortressConsole.querySelectorAll("[data-f-weapon]").forEach((btn) => {
+        btn.classList.toggle(
+          "is-active",
+          btn.dataset.fWeapon === active.weapon,
+        );
+      });
+      const items = active.items || {};
+      const repairBtn = fortressConsole.querySelector("[data-f-item='repair']");
+      const shieldBtn = fortressConsole.querySelector("[data-f-item='shield']");
+      const powerBtn = fortressConsole.querySelector("[data-f-item='power']");
+      if (repairBtn) repairBtn.textContent = `수리(${items.repair ?? 0})`;
+      if (shieldBtn) shieldBtn.textContent = `보호(${items.shield ?? 0})`;
+      if (powerBtn) powerBtn.textContent = `강화(${items.power ?? 0})`;
+    }
+  }
+
   function draw() {
     resizeCanvas();
     updateCamera();
     drawSky();
+    const fxOffset = fortressFx ? fortressFx.getCameraOffset() : { x: 0, y: 0 };
     const shake = state.explosion
       ? Math.pow(Math.max(0, 1 - state.explosion.age / 0.55), 2) * 5
       : 0;
     ctx.save();
-    if (shake) {
+    if (shake || fxOffset.x || fxOffset.y) {
       ctx.translate(
-        Math.sin(performance.now() / 18) * shake,
-        Math.cos(performance.now() / 21) * shake,
+        Math.sin(performance.now() / 18) * shake + fxOffset.x,
+        Math.cos(performance.now() / 21) * shake + fxOffset.y,
       );
     }
     drawTerrain();
@@ -2324,14 +2630,26 @@
     state.players.forEach(drawPlayer);
     drawProjectile();
     drawExplosion();
+    if (fortressFx) {
+      const view = getView();
+      ctx.save();
+      ctx.translate(view.x, view.y);
+      ctx.scale(view.scale, view.scale);
+      fortressFx.renderWorld(ctx);
+      ctx.restore();
+    }
     ctx.restore();
     drawFortressMinimap();
+    updateFortressTopbarAndConsole();
   }
 
   function frame(now) {
     const dt = Math.min(0.04, (now - lastFrame) / 1000);
     lastFrame = now;
-    updateLocal(dt);
+    syncFortressFx(dt);
+    if (!fortressFx || !fortressFx.isHitstopped()) {
+      updateLocal(dt);
+    }
     if (mode === "local") syncUi();
     draw();
     requestAnimationFrame(frame);
@@ -2402,6 +2720,190 @@
     if (key === "3") action("item", { item: "power" });
     if (key === "r") action("reset");
   });
+
+  // Mount Arcade 2.0 Topbar, Exclusive Drawers, Bottom Console & Drag-to-Aim
+  if (window.GoodEtcHud) {
+    shell.classList.add("has-topbar");
+    ui.panel.classList.add("hud-drawer");
+    netInfo.panel.classList.add("hud-drawer");
+
+    fortressTopbar = window.GoodEtcHud.mountTopbar(shell, {
+      title: mode === "multi" ? "포트리스 멀티" : "포트리스",
+      accent: "#ffb84a",
+      landscapeHint: true,
+      stats: [
+        { id: "fStatTurn", label: "턴", value: "P1" },
+        { id: "fStatWind", label: "바람", value: "0" },
+        { id: "fStatP1", label: "P1", value: "100" },
+        { id: "fStatP2", label: "P2", value: "100" },
+      ],
+      actions: [
+        { id: "fPanelBtn", icon: "⚙", title: "상세 상태/조작" },
+        { id: "fNetBtn", icon: "i", title: "접속 및 초대 정보" },
+      ],
+    });
+
+    const drawers = window.GoodEtcHud.createDrawerManager();
+    drawers.register("panel", {
+      button: fortressTopbar.getAction("fPanelBtn"),
+      setOpen: (open) => {
+        ui.panel.classList.toggle("is-open", open);
+        ui.panel.classList.toggle("collapsed", !open);
+      },
+    });
+    drawers.register("net", {
+      button: fortressTopbar.getAction("fNetBtn"),
+      setOpen: (open) => {
+        netInfo.panel.classList.toggle("is-open", open);
+        netInfo.panel.classList.toggle("collapsed", !open);
+      },
+    });
+
+    fortressConsole = document.createElement("section");
+    fortressConsole.className = "fortress-console";
+    fortressConsole.setAttribute("aria-label", "포트리스 하단 조작 바");
+    fortressConsole.innerHTML = `
+      <div class="fortress-console-top">
+        <div class="fortress-console-group">
+          <button type="button" data-f-act="left" aria-label="왼쪽 이동">◀</button>
+          <button type="button" data-f-act="right" aria-label="오른쪽 이동">▶</button>
+          <button type="button" data-f-act="angUp" aria-label="포각 올리기">각+</button>
+          <button type="button" data-f-act="angDown" aria-label="포각 내리기">각-</button>
+        </div>
+        <div class="fortress-power-bar" id="fPowerBar" title="클릭/드래그로 파워 조절">
+          <div class="fortress-power-fill" id="fPowerFill"></div>
+          <span class="fortress-power-label" id="fPowerLabel">파워 145</span>
+        </div>
+        <div class="fortress-console-group">
+          <button type="button" class="is-fire" data-f-act="fire">발사 🔥</button>
+          <button type="button" data-f-act="reset" title="재시작(R)">↺</button>
+        </div>
+      </div>
+      <div class="fortress-console-bottom">
+        <div class="fortress-console-group">
+          <button type="button" data-f-weapon="standard">표준</button>
+          <button type="button" data-f-weapon="impact">강타</button>
+          <button type="button" data-f-weapon="burst">광역</button>
+          <button type="button" data-f-weapon="split">분열</button>
+          <button type="button" data-f-weapon="drill">굴착</button>
+        </div>
+        <div class="fortress-console-group">
+          <button type="button" data-f-item="repair">수리</button>
+          <button type="button" data-f-item="shield">보호</button>
+          <button type="button" data-f-item="power">강화</button>
+        </div>
+      </div>
+    `;
+    shell.appendChild(fortressConsole);
+
+    const holdRepeater = (btn, fn) => {
+      let timer = 0;
+      const stop = () => {
+        window.clearInterval(timer);
+        timer = 0;
+      };
+      btn.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        fn();
+        stop();
+        timer = window.setInterval(fn, 110);
+      });
+      btn.addEventListener("pointerup", stop);
+      btn.addEventListener("pointercancel", stop);
+      btn.addEventListener("pointerleave", stop);
+    };
+
+    holdRepeater(fortressConsole.querySelector('[data-f-act="left"]'), () =>
+      action("move", { delta: -14 }),
+    );
+    holdRepeater(fortressConsole.querySelector('[data-f-act="right"]'), () =>
+      action("move", { delta: 14 }),
+    );
+    holdRepeater(fortressConsole.querySelector('[data-f-act="angUp"]'), () =>
+      action("angle", { delta: 2 }),
+    );
+    holdRepeater(fortressConsole.querySelector('[data-f-act="angDown"]'), () =>
+      action("angle", { delta: -2 }),
+    );
+    fortressConsole
+      .querySelector('[data-f-act="fire"]')
+      .addEventListener("click", () => action("fire"));
+    fortressConsole
+      .querySelector('[data-f-act="reset"]')
+      .addEventListener("click", () => action("reset"));
+    fortressConsole.querySelectorAll("[data-f-weapon]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        window.GoodEtcFx?.audio.play("click", 0.7);
+        action("weapon", { weapon: btn.dataset.fWeapon });
+      });
+    });
+    fortressConsole.querySelectorAll("[data-f-item]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        window.GoodEtcFx?.audio.play("pickup", 0.85);
+        action("item", { item: btn.dataset.fItem });
+      });
+    });
+
+    const powerBar = fortressConsole.querySelector("#fPowerBar");
+    let powerDragging = false;
+    const setPowerFromPointer = (ev) => {
+      const active = currentPlayer();
+      if (!active || !powerBar) return;
+      const rect = powerBar.getBoundingClientRect();
+      const ratio = clamp(
+        (ev.clientX - rect.left) / Math.max(1, rect.width),
+        0,
+        1,
+      );
+      const targetPower = Math.round(powerMin + ratio * (powerMax - powerMin));
+      const delta = targetPower - Math.round(active.power);
+      if (Math.abs(delta) >= 2) action("power", { delta });
+    };
+    powerBar.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      powerDragging = true;
+      powerBar.setPointerCapture?.(ev.pointerId);
+      setPowerFromPointer(ev);
+    });
+    powerBar.addEventListener("pointermove", (ev) => {
+      if (powerDragging) setPowerFromPointer(ev);
+    });
+    const endPower = () => {
+      powerDragging = false;
+    };
+    powerBar.addEventListener("pointerup", endPower);
+    powerBar.addEventListener("pointercancel", endPower);
+
+    // Direct canvas drag-to-aim (vertical = angle, horizontal = power)
+    let aimDrag = null;
+    canvas.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 && ev.pointerType === "mouse") return;
+      aimDrag = { x: ev.clientX, y: ev.clientY, accumX: 0, accumY: 0 };
+      canvas.setPointerCapture?.(ev.pointerId);
+    });
+    canvas.addEventListener("pointermove", (ev) => {
+      if (!aimDrag) return;
+      aimDrag.accumX += ev.clientX - aimDrag.x;
+      aimDrag.accumY += aimDrag.y - ev.clientY;
+      aimDrag.x = ev.clientX;
+      aimDrag.y = ev.clientY;
+      if (Math.abs(aimDrag.accumY) >= 8) {
+        const step = Math.trunc(aimDrag.accumY / 8) * 2;
+        aimDrag.accumY %= 8;
+        action("angle", { delta: step });
+      }
+      if (Math.abs(aimDrag.accumX) >= 12) {
+        const step = Math.trunc(aimDrag.accumX / 12) * powerStep;
+        aimDrag.accumX %= 12;
+        action("power", { delta: step });
+      }
+    });
+    const stopAimDrag = () => {
+      aimDrag = null;
+    };
+    canvas.addEventListener("pointerup", stopAimDrag);
+    canvas.addEventListener("pointercancel", stopAimDrag);
+  }
 
   if (mode === "multi") connectMulti();
   updateNetInfo();

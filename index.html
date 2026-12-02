@@ -487,7 +487,61 @@
         border-color: var(--b);
       }
       .game-tabs {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 8px;
         margin-bottom: 12px;
+      }
+      .game-tabs button {
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: center;
+        gap: 3px;
+        min-height: 58px;
+        padding: 9px 11px;
+        text-align: left;
+        border-radius: 13px;
+      }
+      .game-tabs button small {
+        font-size: 0.7rem;
+        font-weight: 700;
+        opacity: 0.75;
+      }
+      .game-lobby-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 14px;
+        margin-bottom: 12px;
+        border-radius: 14px;
+        border: 1px solid var(--b);
+        background: linear-gradient(
+          135deg,
+          var(--accent-soft),
+          var(--input-bg)
+        );
+      }
+      .game-lobby-banner span {
+        font-size: 0.82rem;
+        color: var(--tm);
+        line-height: 1.4;
+      }
+      .game-lobby-banner strong {
+        display: block;
+        font-size: 0.9rem;
+        color: var(--t);
+      }
+      .game-primary-actions {
+        margin: 10px 0 12px;
+      }
+      .game-primary-actions button {
+        flex: 1;
+        justify-content: center;
+        min-height: 42px;
+      }
+      .game-net-details {
+        margin-top: 8px;
       }
       .game-pane {
         display: none;
@@ -2568,6 +2622,13 @@
         .lan-grid {
           grid-template-columns: 1fr;
         }
+        .game-tabs {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .game-lobby-banner {
+          flex-direction: column;
+          align-items: stretch;
+        }
         .c1y,
         .c2f {
           width: 44px;
@@ -3404,6 +3465,15 @@
             </button>
           </div>
         </div>
+        <div class="game-lobby-banner">
+          <div>
+            <strong>풀스크린 아케이드 허브</strong>
+            <span>PC·모바일 최적화 8종 게임 선택 및 실시간 방 목록</span>
+          </div>
+          <button type="button" id="gameOpenLobby">
+            <i class="fas fa-th-large"></i> 아케이드 열기
+          </button>
+        </div>
         <div class="c29 game-tabs" role="tablist" aria-label="게임 선택">
           <button
             type="button"
@@ -3411,7 +3481,8 @@
             id="gameTabArena"
             data-game-tab="arena"
           >
-            LAN 아레나
+            <span><i class="fas fa-crosshairs"></i> LAN 아레나</span>
+            <small>액션 슈터</small>
           </button>
           <button
             type="button"
@@ -3419,7 +3490,8 @@
             id="gameTabFortress"
             data-game-tab="fortress"
           >
-            포트리스
+            <span><i class="fas fa-bomb"></i> 포트리스</span>
+            <small>턴제 포격</small>
           </button>
           <button
             type="button"
@@ -3427,7 +3499,8 @@
             id="gameTabDefense"
             data-game-tab="defense"
           >
-            웨이브 디펜스
+            <span><i class="fas fa-shield-alt"></i> 웨이브 디펜스</span>
+            <small>타워 디펜스</small>
           </button>
           <button
             type="button"
@@ -3435,7 +3508,8 @@
             id="gameTabKart"
             data-game-tab="kart"
           >
-            카트 랠리
+            <span><i class="fas fa-flag-checkered"></i> 카트 랠리</span>
+            <small>레이싱</small>
           </button>
           <button
             type="button"
@@ -3443,7 +3517,8 @@
             id="gameTabBomb"
             data-game-tab="bomb"
           >
-            폭탄 그리드
+            <span><i class="fas fa-fire"></i> 폭탄 그리드</span>
+            <small>아케이드</small>
           </button>
           <button
             type="button"
@@ -3451,7 +3526,8 @@
             id="gameTabSnake"
             data-game-tab="snake"
           >
-            스네이크 배틀
+            <span><i class="fas fa-dragon"></i> 스네이크 배틀</span>
+            <small>서바이벌</small>
           </button>
           <button
             type="button"
@@ -3459,10 +3535,12 @@
             id="gameTabCoin"
             data-game-tab="coin"
           >
-            코인 러시
+            <span><i class="fas fa-coins"></i> 코인 러시</span>
+            <small>스코어 어택</small>
           </button>
           <button type="button" class="ck" id="gameTabRpg" data-game-tab="rpg">
-            서약의 연대기
+            <span><i class="fas fa-book-open"></i> 서약의 연대기</span>
+            <small>싱글 RPG</small>
           </button>
         </div>
         <div class="game-pane active" id="gameArenaPane" data-game-pane="arena">
@@ -3676,62 +3754,73 @@
             </div>
           </div>
         </div>
-        <div class="c2c" id="gameNetworkFields">
-          <div>
-            <span class="c1g">호스트 IP / 온라인 서버</span>
-            <input
-              id="gameHost"
-              class="c26"
-              placeholder="예: 192.168.0.10 또는 wss://game.example.com"
-            />
-          </div>
-          <div>
-            <span class="c1g">게임 포트</span>
-            <input id="gamePort" class="c26" inputmode="numeric" value="7000" />
-          </div>
-        </div>
-        <div class="c1j">
-          <button type="button" id="gameOpenServer">
-            <i class="fas fa-play"></i> 호스트</button
-          ><button class="ck" type="button" id="gameOpenLocal">
-            <i class="fas fa-folder-open"></i> 입장하기
+        <div class="c1j game-primary-actions">
+          <button type="button" id="gameOpenSolo">
+            <i class="fas fa-user"></i> 혼자하기 바로 시작
           </button>
-          <button class="ck" type="button" id="gameOpenSolo">
-            <i class="fas fa-user"></i> 포트리스 혼자하기
+          <button class="ck" type="button" id="gameOpenServer">
+            <i class="fas fa-play"></i> 호스트
           </button>
-        </div>
-        <div class="c2c" id="gameFirewallFields">
-          <div>
-            <span class="c1g">허용할 원격 IP</span>
-            <input
-              id="gameRemoteIp"
-              class="c26"
-              placeholder="비우면 localsubnet"
-            />
-          </div>
-          <div>
-            <span class="c1g">방화벽 규칙명</span>
-            <input id="gameRuleName" class="c26" value="LAN_ARENA_7000" />
-          </div>
-        </div>
-        <textarea
-          id="gameFirewallCommand"
-          class="c1c cw"
-          readonly
-          spellcheck="false"
-        ></textarea>
-        <div class="c1j" id="gameFirewallActions">
-          <button class="ck" type="button" id="gameCopyFirewall">
-            <i class="fas fa-copy"></i> bat 내용 복사</button
-          ><button class="ck" type="button" id="gameDownloadFirewall">
-            <i class="fas fa-download"></i> bat 다운로드
+          <button class="ck" type="button" id="gameOpenLocal">
+            <i class="fas fa-sign-in-alt"></i> 입장하기
           </button>
         </div>
         <div class="c1o" id="gameStatus">
-          서버 실행 후 방화벽에서 TCP 7000 포트를 허용해야 LAN 접속이
-          가능합니다.
+          게임을 선택하고 바로 시작하거나 멀티 서버에 연결하세요.
         </div>
-        <div class="c1o" id="gameConnectionInfo"></div>
+        <details class="c16 game-net-details" id="gameNetworkDetails">
+          <summary>멀티플레이어 서버 / 공유 주소 설정</summary>
+          <div class="c2c" id="gameNetworkFields">
+            <div>
+              <span class="c1g">호스트 IP / 온라인 서버</span>
+              <input
+                id="gameHost"
+                class="c26"
+                placeholder="예: 192.168.0.10 또는 wss://game.example.com"
+              />
+            </div>
+            <div>
+              <span class="c1g">게임 포트</span>
+              <input
+                id="gamePort"
+                class="c26"
+                inputmode="numeric"
+                value="7000"
+              />
+            </div>
+          </div>
+          <div class="c1o" id="gameConnectionInfo"></div>
+        </details>
+        <details class="c16 game-net-details" id="gameFirewallDetails">
+          <summary>호스트 PC Windows 방화벽(.bat) 설정</summary>
+          <div class="c2c" id="gameFirewallFields">
+            <div>
+              <span class="c1g">허용할 원격 IP</span>
+              <input
+                id="gameRemoteIp"
+                class="c26"
+                placeholder="비우면 localsubnet"
+              />
+            </div>
+            <div>
+              <span class="c1g">방화벽 규칙명</span>
+              <input id="gameRuleName" class="c26" value="LAN_ARENA_7000" />
+            </div>
+          </div>
+          <textarea
+            id="gameFirewallCommand"
+            class="c1c cw"
+            readonly
+            spellcheck="false"
+          ></textarea>
+          <div class="c1j" id="gameFirewallActions">
+            <button class="ck" type="button" id="gameCopyFirewall">
+              <i class="fas fa-copy"></i> bat 내용 복사</button
+            ><button class="ck" type="button" id="gameDownloadFirewall">
+              <i class="fas fa-download"></i> bat 다운로드
+            </button>
+          </div>
+        </details>
       </div>
       <div class="c28 cp" id="chatPanel">
         <div class="c1t">
@@ -6624,11 +6713,22 @@
           /^127(?:\.|$)/.test(n)
         );
       }
+      function gameBaseDirHref() {
+        const cur = new URL(window.location.href);
+        if (
+          cur.protocol !== "file:" &&
+          !cur.pathname.endsWith("/") &&
+          !/\.[^/]+$/.test(cur.pathname)
+        ) {
+          cur.pathname += "/";
+        }
+        return cur.href;
+      }
       function gameLanShareUrl() {
         const ep = gameEndpoint(),
           useRelativeClient = "https:" === window.location.protocol,
           e = useRelativeClient
-            ? new URL("game/index.html", window.location.href)
+            ? new URL("game/index.html", gameBaseDirHref())
             : new URL(ep.originHttp + "/game/index.html");
         e.searchParams.set("host", ep.host);
         e.searchParams.set("port", ep.port);
@@ -6796,7 +6896,7 @@
         } else {
           baseUrl = "game/index.html";
         }
-        const url = new URL(baseUrl, window.location.href);
+        const url = new URL(baseUrl, gameBaseDirHref());
         Object.entries(extra).forEach(([k, v]) => {
           v != null && "" !== String(v) && url.searchParams.set(k, String(v));
         });
@@ -6914,16 +7014,22 @@
           : gameLocalClientUrl();
       }
       function gameSyncNetworkControls() {
-        const e = "rpg" === gameActiveTab;
+        const isRpg = "rpg" === gameActiveTab;
+        const isHttpsStatic = "https:" === window.location.protocol;
+        const netDetails = t("gameNetworkDetails");
+        const fwDetails = t("gameFirewallDetails");
+        netDetails && (netDetails.style.display = isRpg ? "none" : "");
+        fwDetails &&
+          (fwDetails.style.display = isRpg || isHttpsStatic ? "none" : "");
         [
           "gameNetworkFields",
           "gameFirewallFields",
           "gameFirewallActions",
         ].forEach((n) => {
           const i = t(n);
-          i && (i.style.display = e ? "none" : "");
+          i && (i.style.display = isRpg ? "none" : "");
         });
-        t("gameFirewallCommand").style.display = e ? "none" : "";
+        t("gameFirewallCommand").style.display = isRpg ? "none" : "";
       }
       function gameSyncGameButtons() {
         if ("rpg" === gameActiveTab) {
@@ -7013,12 +7119,18 @@
           gameSyncGameButtons(),
           gameSyncFirewallCommand());
       }
+      function isGithubPagesHost() {
+        return (
+          "https:" === window.location.protocol &&
+          /\.github\.io$/i.test(window.location.hostname || "")
+        );
+      }
       function gameLauncherParams() {
         const n = window.GOOD_ETC_LAUNCHER_CONFIG || {},
           e = new URLSearchParams(window.location.search);
         return {
           host: gameCleanBatValue(
-            n.gameHost || e.get("gameHost") || e.get("host"),
+            n.gameHost || e.get("server") || e.get("gameHost") || e.get("host"),
             "",
           ),
           port: gameCleanBatValue(
@@ -7034,12 +7146,20 @@
           n = t("gamePort"),
           i = t("gameRemoteIp"),
           o = t("gameRuleName"),
-          a = gameLauncherParams();
-        ((e.value = a.host || window.location.hostname || "localhost"),
-          (n.value = a.port || n.value || "7000"),
-          (o.value = o.value || "LAN_ARENA_" + n.value),
-          [e, n, i, o].forEach((e) => {
-            e.oninput = () => {
+          a = gameLauncherParams(),
+          savedOnline = s.getItem("arcade_online_server_v1") || "";
+        ((e.value =
+          a.host ||
+          (isGithubPagesHost()
+            ? savedOnline
+            : window.location.hostname || "localhost")),
+          (n.value = a.port || (isGithubPagesHost() ? "" : n.value || "7000")),
+          (o.value = o.value || "LAN_ARENA_" + (n.value || "7000")),
+          [e, n, i, o].forEach((el) => {
+            el.oninput = () => {
+              if (el === e && /^(?:https?|wss?):\/\//i.test(e.value.trim())) {
+                s.setItem("arcade_online_server_v1", e.value.trim());
+              }
               n.value && (o.value = o.value || "LAN_ARENA_" + n.value);
               gameSyncFirewallCommand();
             };
@@ -7047,6 +7167,32 @@
           document.querySelectorAll("[data-game-tab]").forEach((e) => {
             e.onclick = () => gameSetActiveTab(e.dataset.gameTab || "arena");
           }),
+          t("gameOpenLobby") &&
+            (t("gameOpenLobby").onclick = () => {
+              const launcher = gameLauncherParams();
+              const base =
+                "exe" === launcher.launcher && launcher.gameUrl
+                  ? launcher.gameUrl
+                  : "game/index.html";
+              const url = new URL(base, gameBaseDirHref());
+              url.search = "";
+              url.searchParams.set("lobby", "1");
+              url.searchParams.set("v", GAME_ASSET_VERSION);
+              if (launcher.launcher)
+                url.searchParams.set("launcher", launcher.launcher);
+              try {
+                const ep = gameEndpoint();
+                if (ep.isExplicitUrl || ep.secure) {
+                  url.searchParams.set("server", ep.originWs);
+                } else if (ep.host) {
+                  url.searchParams.set("host", ep.host);
+                  url.searchParams.set("port", ep.port);
+                }
+              } catch (err) {
+                // Open lobby even if host input is empty or custom.
+              }
+              gameOpenUrl(url.toString());
+            }),
           (t("gameOpenServer").onclick = () => {
             try {
               gameOpenUrl(gameSelectedHostUrl());
@@ -7127,19 +7273,31 @@
         connectFailed: !1,
       };
       function lanParamDefaults() {
-        const e = gameLauncherParams();
+        const e = gameLauncherParams(),
+          savedOnline = s.getItem("arcade_online_server_v1") || "";
         return {
           host:
             e.host ||
-            ("file:" === window.location.protocol
-              ? "localhost"
-              : window.location.hostname || "localhost"),
+            (isGithubPagesHost()
+              ? savedOnline
+              : "file:" === window.location.protocol
+                ? "localhost"
+                : window.location.hostname || "localhost"),
           port:
-            e.port || t("gamePort")?.value || window.location.port || "7000",
+            e.port ||
+            (isGithubPagesHost()
+              ? ""
+              : t("gamePort")?.value || window.location.port || "7000"),
         };
       }
       function lanEndpoint() {
-        return parseNetworkEndpoint(t("lanHost")?.value, t("lanPort")?.value);
+        const rawHost = String(t("lanHost")?.value || "").trim();
+        if (!rawHost && isGithubPagesHost()) {
+          throw new Error(
+            "온라인 멀티 서버 주소(예: wss://game.example.com)를 입력하세요.",
+          );
+        }
+        return parseNetworkEndpoint(rawHost, t("lanPort")?.value);
       }
       function lanHostValue() {
         return lanEndpoint().host;
@@ -7213,15 +7371,35 @@
       }
       function dropParseInvite(e = "", n = "") {
         let i = String(e || "").trim(),
-          o = String(n || "").trim();
+          o = String(n || "").trim(),
+          host = "",
+          port = "";
         try {
-          const e = new URL(i, window.location.href);
-          if (
-            e.searchParams.has("room") ||
-            "drop" === e.searchParams.get("tool")
-          ) {
-            i = e.searchParams.get("room") || "";
-            o = o || e.searchParams.get("pin") || "";
+          if (/^https?:\/\//i.test(i) || i.includes("?")) {
+            const parsed = new URL(i, window.location.href);
+            if (
+              parsed.searchParams.has("room") ||
+              "drop" === parsed.searchParams.get("tool") ||
+              "lan" === parsed.searchParams.get("tool")
+            ) {
+              i = parsed.searchParams.get("room") || "";
+              o = o || parsed.searchParams.get("pin") || "";
+              const explicit =
+                parsed.searchParams.get("server") ||
+                parsed.searchParams.get("host") ||
+                "";
+              if (explicit) {
+                host = explicit;
+                port = parsed.searchParams.get("port") || "";
+              } else if (
+                /^https?:$/i.test(parsed.protocol) &&
+                !/\.github\.io$/i.test(parsed.hostname)
+              ) {
+                host = parsed.hostname;
+                port =
+                  parsed.port || ("https:" === parsed.protocol ? "443" : "80");
+              }
+            }
           }
         } catch {}
         return {
@@ -7230,6 +7408,8 @@
             .toUpperCase()
             .slice(0, 16),
           pin: o.slice(0, 24),
+          host,
+          port,
         };
       }
       function dropCurrentRoomId() {
@@ -7243,20 +7423,17 @@
         if (!n) return;
         const i = dropCurrentRoomId(),
           o = lanState.connected,
-          a = (() => {
+          ep = (() => {
             try {
-              return lanHostValue() + ":" + lanPortValue();
+              return lanEndpoint();
             } catch {
-              return "-";
+              return null;
             }
           })(),
-          s = (() => {
-            try {
-              return gameIsLoopbackHost(lanHostValue());
-            } catch {
-              return !1;
-            }
-          })();
+          a = ep ? ep.originWs : "-",
+          s = ep ? gameIsLoopbackHost(ep.host) : !1,
+          httpsPlainWarn =
+            "https:" === window.location.protocol && ep && !ep.secure;
         t("dropCopyShare") && (t("dropCopyShare").disabled = !i);
         t("dropChatInput") && (t("dropChatInput").disabled = !i);
         t("dropSendChat") && (t("dropSendChat").disabled = !i);
@@ -7270,17 +7447,22 @@
             "</code> · 참가자 " +
             Me(lanState.peers.length || lanState.room?.count || 1) +
             "명</span>" +
-            "<span>접속 주소 <code>" +
+            "<span>접속 서버 <code>" +
             Me(a) +
             "</code></span>" +
             (s
-              ? '<span class="warn">다른 PC는 localhost 대신 호스트 PC의 LAN IP로 접속해야 합니다.</span>'
+              ? '<span class="warn">다른 PC는 localhost 대신 호스트 PC의 LAN IP 또는 wss:// 주소로 접속해야 합니다.</span>'
+              : "") +
+            (httpsPlainWarn
+              ? '<span class="warn">HTTPS(GitHub Pages)에서는 평문 ws:// 연결이 차단됩니다. wss:// 서버를 사용하세요.</span>'
               : "");
           return;
         }
         n.innerHTML = o
           ? "Hub 연결됨. 새 공유방을 만들거나 받은 초대 링크/코드를 붙여넣고 참여하세요."
-          : "새 공유방을 누르면 Hub 연결과 방 생성이 한 번에 진행됩니다.";
+          : isGithubPagesHost() && !ep
+            ? "GitHub Pages에서는 접속 설정에서 온라인 wss:// 서버를 입력하거나, 받은 초대 링크 전체를 붙여넣어 참여하세요."
+            : "새 공유방을 누르면 Hub 연결과 방 생성이 한 번에 진행됩니다.";
       }
       function lanSetConnectBusy(e) {
         const n = t("lanConnect");
@@ -7301,23 +7483,28 @@
       function lanDiagnosticsText() {
         const e = [];
         try {
-          const n = lanHostValue();
-          e.push("Hub: <code>" + Me(lanWsUrl()) + "</code>");
+          const ep = lanEndpoint();
+          e.push("Hub: <code>" + Me(ep.originWs + "/hub") + "</code>");
           e.push(
             "Share: <code>" + Me(t("lanShareUrl").value || "") + "</code>",
           );
-          e.push("Game: <code>" + Me(n + ":" + lanPortValue()) + "</code>");
+          e.push("Game: <code>" + Me(ep.originWs) + "</code>");
           e.push("Runtime: <code>" + Me(lanRuntimeInfo().runtime) + "</code>");
-          gameIsLoopbackHost(n) &&
+          gameIsLoopbackHost(ep.host) &&
             e.push(
-              "<strong>Warning:</strong> localhost/127.x는 이 PC에서만 유효합니다. 다른 PC는 호스트 LAN IP를 사용해야 합니다.",
+              "<strong>주의:</strong> localhost/127.x는 이 PC에서만 유효합니다. 다른 PC는 호스트 LAN IP 또는 wss:// 주소를 사용해야 합니다.",
             );
           gameIsLoopbackHost(window.location.hostname) &&
             e.push(
-              "<strong>Warning:</strong> 현재 페이지가 localhost/127.x로 열렸습니다. 다른 PC에는 LAN Share URL을 전달하세요.",
+              "<strong>주의:</strong> 현재 페이지가 localhost/127.x로 열렸습니다. 다른 PC에는 공유 주소를 전달하세요.",
+            );
+          "https:" === window.location.protocol &&
+            !ep.secure &&
+            e.push(
+              "<strong>주의:</strong> HTTPS(GitHub Pages 등)에서는 평문 ws:// 연결이 차단됩니다. Cloudflare Tunnel 등의 wss:// 서버 주소를 입력하세요.",
             );
         } catch (n) {
-          e.push("<strong>설정 오류:</strong> " + Me(n.message));
+          e.push("<strong>안내:</strong> " + Me(n.message));
         }
         if (lanState.pingAt) {
           e.push(
@@ -7469,7 +7656,7 @@
           a = i.gameUrl
             ? new URL(i.gameUrl)
             : useRelative
-              ? new URL("game/index.html", window.location.href)
+              ? new URL("game/index.html", gameBaseDirHref())
               : new URL(ep.originHttp + "/game/index.html");
         a.searchParams.set("host", ep.host);
         a.searchParams.set("port", ep.port);
@@ -7933,9 +8120,20 @@
           dropSetStatus("받은 초대 링크 또는 코드를 입력하세요.");
           return;
         }
+        let serverChanged = !1;
+        if (e.host) {
+          const prevHost = t("lanHost").value.trim();
+          const prevPort = t("lanPort").value.trim();
+          if (prevHost !== e.host || prevPort !== e.port) {
+            t("lanHost").value = e.host;
+            t("lanPort").value = e.port;
+            serverChanged = !0;
+            lanRefreshShareUrls();
+          }
+        }
         t("dropRoomId").value = n;
         t("dropRoomPin").value = e.pin;
-        if (!lanState.connected) {
+        if (!lanState.connected || serverChanged) {
           lanConnect({ roomId: n, pin: e.pin });
           return;
         }
@@ -8367,9 +8565,19 @@
         t("dropRoomPin").value = n.get("pin") || "";
         ["lanName", "lanHost", "lanPort", "dropRoomId"].forEach((e) => {
           t(e).addEventListener("input", () => {
+            if ("lanHost" === e) {
+              const raw = t("lanHost").value.trim();
+              if (/^(?:https?|wss?):\/\//i.test(raw)) {
+                s.setItem("arcade_online_server_v1", raw);
+              }
+            }
             if ("dropRoomId" === e) {
               const n = dropParseInvite(t(e).value);
               t("dropRoomPin").value = n.pin;
+              if (n.host) {
+                t("lanHost").value = n.host;
+                t("lanPort").value = n.port;
+              }
             }
             lanRefreshShareUrls();
             "dropRoomId" !== e &&
@@ -8379,7 +8587,12 @@
         });
         t("lanConnect").onclick = () => lanConnect();
         t("lanDisconnect").onclick = lanDisconnect;
-        t("lanCopyShare").onclick = () => Ce(t("lanShareUrl").value);
+        t("lanCopyShare").onclick = () =>
+          Ce(t("lanShareUrl").value)
+            .then(() =>
+              showToast("통합 입장 센터 공유 주소를 복사했습니다.", "success"),
+            )
+            .catch((err) => showToast("복사 실패: " + err.message, "error"));
         t("lanCreateGameRoom").onclick = () => lanCreateGameRoom();
         t("lanCopyGameInvite").onclick = () =>
           lanCopyWithFeedback(

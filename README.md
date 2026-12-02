@@ -282,6 +282,8 @@ EXE 또는 로컬 HTTP 서버로 실행하면 RPG 저장 데이터는 사용자 
 
 66차 종합 최적화 및 Design System v2 고도화로 `home.html`을 `index.html` 단일 진입점으로 통합하고(`/home.html` 자동 리다이렉트 유지), 초기 로딩을 차단하던 PixiJS·GSAP·Markdown 동기 CDN 스크립트와 `storage.js` 동기 XHR을 제거했습니다. 배경 오라와 진입/패널 모션은 순수 CSS로 경량화하고, Markdown/DOMPurify는 필요 시 지연 로드합니다. 타이포그래피(`Pretendard` + 모노스페이스), 라이트/다크 서피스 계층, 인앱 토스트·확인 다이얼로그, 상단 `Ctrl+K` 빠른 명령 칩, 모든 패널 닫기(`×`) 버튼을 정돈했고, 게임 클라이언트 공통 네트워크·유틸 코드를 `game/common.js`로 통합해 GitHub Pages 및 온라인 `wss://` 멀티플레이어 접속을 지원합니다.
 
+67차 게임 Arcade 2.0 전면 고도화로 풀스크린 아케이드 허브(`game/lobby.js`), 공통 파티클·카메라 쉐이크·히트스톱·Web Audio 프로시저럴 효과음 엔진(`game/fx.js`), 단일 상호 배타 드로어 HUD·멀티터치 듀얼 조이스틱 컨트롤러(`game/hud.js`)를 도입했습니다. `/game/` 진입 시 8종 게임을 바로 고르는 아케이드 로비가 열리며, 로컬 IP 직접 접속·EXE·GitHub Pages 환경을 자동 인식해 불필요한 설정/방화벽 UI를 숨깁니다. `100dvh`와 Safe-Area, 초슬림 상단바, 단일 드로어로 PC·모바일 화면 겹침과 가림을 제거했고, 포트리스 하단 콘솔/직접 드래그 조준, 디펜스 모바일 2탭 안전 배치, 아레나 듀얼 스틱, 파티 4종·RPG VFX/효과음까지 통합 고도화했습니다.
+
 ### Windows 단일 EXE 런처
 
 `pyluncher/`에는 `index.html`과 `game/`을 단일 Windows EXE로 묶는 Python 런처가 있습니다. 사용자는 `GoodETC_Launcher.exe` 하나만 실행하면 게임 서버를 만들고 pywebview 창에서 바로 입장할 수 있습니다.
@@ -379,9 +381,12 @@ Windows EXE의 기본 사용자 데이터 폴더는 `%APPDATA%\Good_ETC`입니�
 ├── index.html                 # 메인 대시보드 단일 페이지 (/home.html 자동 리다이렉트)
 ├── game/                      # 게임 클라이언트와 LAN/온라인 Python 서버
 │   ├── index.html
-│   ├── style.css
+│   ├── style.css              # 100dvh·Safe-Area·초슬림 HUD·아케이드 로비 스타일
 │   ├── storage.js             # 비동기 로컬/원격 저장소 브리지
-│   ├── common.js              # 게임 클라이언트 공통 유틸·온라인 wss:// 주소 빌더
+│   ├── common.js              # 공통 유틸·환경 감지·카탈로그·온라인 wss:// 빌더
+│   ├── fx.js                  # 파티클·쉐이크·히트스톱·Web Audio 프로시저럴 사운드
+│   ├── hud.js                 # 초슬림 상단바·단일 상호 배타 드로어·멀티터치 컨트롤러
+│   ├── lobby.js               # 풀스크린 8종 아케이드 허브 및 실시간 방 목록
 │   ├── game.js
 │   ├── fortress.js
 │   ├── defense.js
