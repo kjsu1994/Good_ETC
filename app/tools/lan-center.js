@@ -16,6 +16,77 @@
   const CLOUD_MAX_FILE_BYTES = 200 * 1024 * 1024; // 200MB (protects Render 100GB/mo free tier)
   const LOCAL_MAX_FILE_BYTES = 1024 * 1024 * 1024; // 1GB on Local LAN / Single-EXE
   const P2P_MAX_FILE_BYTES = 1024 * 1024 * 1024; // 1GB on Serverless WebRTC P2P (0MB server traffic)
+  const MAX_RECV_CACHE_BYTES = 1536 * 1024 * 1024; // 1.5GB RAM budget (always keeps latest 1GB file intact)
+  const MAX_RECV_CACHE_COUNT = 10;
+
+  function revokeTransferBlob(tr) {
+    if (!tr) return;
+    if (tr.blobUrl) {
+      try {
+        URL.revokeObjectURL(tr.blobUrl);
+      } catch (_e) {}
+      tr.blobUrl = "";
+    }
+    if (Array.isArray(tr.chunks)) tr.chunks = [];
+  }
+
+  function pruneRecvTransfers(map, protectId) {
+    const completed = Array.from(map.values()).filter(
+      (t) => t.done && t.blobUrl,
+    );
+    let totalBytes = completed.reduce(
+      (acc, t) => acc + (Number(t.size) || 0),
+      0,
+    );
+    let remaining = completed.length;
+    let evicted = 0;
+
+    for (const tr of completed) {
+      if (tr.id === protectId) continue;
+      const overCount = remaining > MAX_RECV_CACHE_COUNT;
+      const overBytes = totalBytes > MAX_RECV_CACHE_BYTES && remaining > 1;
+      if (!overCount && !overBytes) break;
+      revokeTransferBlob(tr);
+      map.delete(tr.id);
+      totalBytes -= Number(tr.size) || 0;
+      remaining -= 1;
+      evicted += 1;
+    }
+    if (evicted > 0) {
+      UI.showToast(
+        `브라우저 메모리 보호를 위해 오래된 임시 파일 ${evicted}건을 자동 정리했습니다.`,
+        "info",
+        3400,
+      );
+    }
+  }
+
+  function clearRecvMap(map) {
+    let count = 0;
+    for (const tr of map.values()) {
+      revokeTransferBlob(tr);
+      count += 1;
+    }
+    map.clear();
+    return count;
+  }
+
+  function getRecvCacheStats(map) {
+    let count = 0;
+    let bytes = 0;
+    for (const tr of map.values()) {
+      if (tr.done && tr.blobUrl) {
+        count += 1;
+        bytes += Number(tr.size) || 0;
+      }
+    }
+    return { count, bytes };
+  }
+
+  window.addEventListener("pagehide", () => {
+    for (const tr of hub.recvTransfers.values()) revokeTransferBlob(tr);
+    for (const tr of p2p.recvTransfers.values()) revokeTransferBlob(tr);
+  });
 
   function isLocalLanEndpoint(ep) {
     if (!ep) return false;
@@ -340,6 +411,7 @@
         const blob = new Blob(tr.chunks.filter(Boolean), { type: tr.mime });
         tr.chunks = [];
         tr.blobUrl = URL.createObjectURL(blob);
+        pruneRecvTransfers(hub.recvTransfers, tr.id);
         UI.showToast(`파일 수신 완료: ${tr.name}`, "success");
       }
     }
@@ -532,6 +604,7 @@
           const blob = new Blob(tr.chunks.filter(Boolean), { type: tr.mime });
           tr.chunks = [];
           tr.blobUrl = URL.createObjectURL(blob);
+          pruneRecvTransfers(p2p.recvTransfers, tr.id);
           UI.showToast(`P2P 파일 수신 완료: ${tr.name}`, "success");
         }
       }
@@ -1111,7 +1184,13 @@
               <input type="file" id="drop-file-input" multiple class="hidden" />
               <div class="pane-head"><strong>보낸 파일</strong></div>
               <div id="drop-send-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-              <div class="pane-head"><strong>받은 파일</strong></div>
+              <div class="pane-head">
+                <strong>받은 파일</strong>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="badge" id="drop-recv-ram">임시 메모리 0 B</span>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btn-drop-clear-recv">목록 비우기</button>
+                </div>
+              </div>
               <div id="drop-recv-list" style="display:flex;flex-direction:column;gap:6px;"></div>
             </div>
 
@@ -1226,7 +1305,13 @@
               <input type="file" id="p2p-file-input" multiple class="hidden" />
               <div class="pane-head"><strong>보낸 파일</strong></div>
               <div id="p2p-send-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-              <div class="pane-head"><strong>받은 파일</strong></div>
+              <div class="pane-head">
+                <strong>받은 파일</strong>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="badge" id="p2p-recv-ram">임시 메모리 0 B</span>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btn-p2p-clear-recv">목록 비우기</button>
+                </div>
+              </div>
               <div id="p2p-recv-list" style="display:flex;flex-direction:column;gap:6px;"></div>
             </div>
 
@@ -1270,7 +1355,7 @@
       const chatFeed = root.querySelector("#drop-chat-feed");
       const chatInput = root.querySelector("#drop-chat-input");
 
-      const renderTransferRows = (listEl, items, isRecv) => {
+      const renderTransferRows = (listEl, items, isRecv, onRemove) => {
         listEl.innerHTML = items.length
           ? items
               .map((t) => {
@@ -1284,16 +1369,29 @@
                   <strong>${App.escapeHtml(t.name)}</strong> <small>(${App.formatBytes(t.size)}${isRecv && t.from ? ` · ${App.escapeHtml(t.from)}` : ""})</small>
                   <div class="progress-mini"><span style="width:${pct}%"></span></div>
                 </div>
-                ${
-                  isRecv && t.done && t.blobUrl
-                    ? `<a class="btn btn-sm btn-primary" href="${t.blobUrl}" download="${App.escapeHtml(t.name)}">다운로드</a>`
-                    : `<span class="badge ${t.done ? "badge-ok" : "badge-info"}">${t.done ? "완료" : `${pct}%`}</span>`
-                }
+                <div style="display:flex;align-items:center;gap:5px;flex:0 0 auto;">
+                  ${
+                    isRecv && t.done && t.blobUrl
+                      ? `<a class="btn btn-sm btn-primary" href="${t.blobUrl}" download="${App.escapeHtml(t.name)}">다운로드</a>`
+                      : `<span class="badge ${t.done ? "badge-ok" : "badge-info"}">${t.done ? "완료" : `${pct}%`}</span>`
+                  }
+                  ${
+                    isRecv
+                      ? `<button type="button" class="btn btn-sm btn-icon btn-ghost" data-rm-tr="${App.escapeHtml(t.id)}" title="임시 메모리에서 삭제" aria-label="임시 메모리에서 삭제">${Icons.svg("x", "svg-ic-sm")}</button>`
+                      : ""
+                  }
+                </div>
               </div>
             `;
               })
               .join("")
           : `<div class="badge">${isRecv ? "받은 파일 없음" : "보낸 파일 없음"}</div>`;
+
+        if (isRecv && typeof onRemove === "function") {
+          listEl.querySelectorAll("[data-rm-tr]").forEach((btn) => {
+            btn.onclick = () => onRemove(btn.dataset.rmTr);
+          });
+        }
       };
 
       const renderChatFeed = (feedEl, log) => {
@@ -1325,6 +1423,13 @@
           "is-disabled",
           !(hub.connected && hub.currentRoom),
         );
+        const hubRecvRam = root.querySelector("#drop-recv-ram");
+        if (hubRecvRam) {
+          const st = getRecvCacheStats(hub.recvTransfers);
+          hubRecvRam.textContent = st.count
+            ? `임시 보관 ${st.count}건 · ${App.formatBytes(st.bytes)}`
+            : "임시 메모리 0 B";
+        }
         renderTransferRows(
           sendList,
           Array.from(hub.sendTransfers.values()).reverse(),
@@ -1334,8 +1439,27 @@
           recvList,
           Array.from(hub.recvTransfers.values()).reverse(),
           true,
+          (id) => {
+            const tr = hub.recvTransfers.get(id);
+            if (!tr) return;
+            revokeTransferBlob(tr);
+            hub.recvTransfers.delete(id);
+            emitHub();
+            UI.showToast(`'${tr.name}' 임시 메모리를 해제했습니다.`, "info");
+          },
         );
         renderChatFeed(chatFeed, hub.chatLog);
+      };
+
+      root.querySelector("#btn-drop-clear-recv").onclick = () => {
+        const n = clearRecvMap(hub.recvTransfers);
+        emitHub();
+        UI.showToast(
+          n
+            ? `받은 임시 파일 ${n}건의 메모리를 비웠습니다.`
+            : "비울 임시 파일이 없습니다.",
+          "info",
+        );
       };
 
       root.querySelector("#btn-drop-goto-center").onclick = () =>
@@ -1493,6 +1617,13 @@
         guestStep2.classList.toggle("is-current", hasGuestAnswer);
         guestStep2.classList.toggle("is-muted", !hasGuestAnswer);
 
+        const p2pRecvRam = root.querySelector("#p2p-recv-ram");
+        if (p2pRecvRam) {
+          const st = getRecvCacheStats(p2p.recvTransfers);
+          p2pRecvRam.textContent = st.count
+            ? `임시 보관 ${st.count}건 · ${App.formatBytes(st.bytes)}`
+            : "임시 메모리 0 B";
+        }
         p2pDropZone.classList.toggle("is-disabled", !isOpen);
         renderTransferRows(
           p2pSendList,
@@ -1503,8 +1634,27 @@
           p2pRecvList,
           Array.from(p2p.recvTransfers.values()).reverse(),
           true,
+          (id) => {
+            const tr = p2p.recvTransfers.get(id);
+            if (!tr) return;
+            revokeTransferBlob(tr);
+            p2p.recvTransfers.delete(id);
+            emitP2p();
+            UI.showToast(`'${tr.name}' 임시 메모리를 해제했습니다.`, "info");
+          },
         );
         renderChatFeed(p2pChatFeed, p2p.chatLog);
+      };
+
+      root.querySelector("#btn-p2p-clear-recv").onclick = () => {
+        const n = clearRecvMap(p2p.recvTransfers);
+        emitP2p();
+        UI.showToast(
+          n
+            ? `받은 임시 파일 ${n}건의 메모리를 비웠습니다.`
+            : "비울 임시 파일이 없습니다.",
+          "info",
+        );
       };
 
       root.querySelector("#btn-p2p-offer").onclick = () => {
