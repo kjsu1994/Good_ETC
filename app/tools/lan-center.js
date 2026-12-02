@@ -250,6 +250,7 @@
     } else if (type === "room_list") {
       hub.rooms = Array.isArray(msg.rooms) ? msg.rooms : [];
     } else if (type === "room_joined") {
+      const prevId = hub.currentRoom?.id || "";
       hub.currentRoom = msg.room || {
         id: msg.roomId,
         name: msg.name || msg.roomId,
@@ -261,10 +262,12 @@
       hub.participants = Array.isArray(msg.participants)
         ? msg.participants
         : [];
-      hub.chatLog.push({
-        system: true,
-        text: `'${hub.currentRoom.name}' 방에 입장했습니다.`,
-      });
+      if (prevId !== hub.currentRoom.id) {
+        hub.chatLog.push({
+          system: true,
+          text: `'${hub.currentRoom.name}' 방에 입장했습니다.`,
+        });
+      }
     } else if (type === "presence") {
       hub.participants = Array.isArray(msg.participants)
         ? msg.participants
@@ -273,18 +276,21 @@
       UI.showToast(msg.message || "허브 요청 오류", "warn");
     } else if (type === "chat_message") {
       hub.chatLog.push({
-        from: msg.fromName || msg.name || "참여자",
-        text: msg.text || "",
-        mine: msg.fromId && msg.fromId === hub.clientId,
+        from: msg.senderName || msg.fromName || msg.name || "참여자",
+        text: String(msg.message ?? msg.text ?? ""),
+        mine: Boolean(
+          (msg.senderId || msg.fromId) &&
+            (msg.senderId || msg.fromId) === hub.clientId,
+        ),
       });
     } else if (type === "file_offer") {
       hub.recvTransfers.set(msg.transferId, {
         id: msg.transferId,
-        name: msg.name || "received-file",
-        size: Number(msg.size) || 0,
-        mime: msg.mime || "application/octet-stream",
+        name: msg.fileName || msg.name || "received-file",
+        size: Number(msg.fileSize ?? msg.size) || 0,
+        mime: msg.fileType || msg.mime || "application/octet-stream",
         totalChunks: Number(msg.totalChunks) || 1,
-        from: msg.fromName || "상대방",
+        from: msg.senderName || msg.fromName || "상대방",
         chunks: [],
         received: 0,
         done: false,
@@ -293,7 +299,8 @@
     } else if (type === "file_chunk") {
       const tr = hub.recvTransfers.get(msg.transferId);
       if (tr && typeof msg.data === "string") {
-        tr.chunks[msg.index] = base64ToUint8Array(msg.data);
+        const idx = Number(msg.chunkIndex ?? msg.index ?? tr.received);
+        tr.chunks[idx] = base64ToUint8Array(msg.data);
         tr.received += 1;
       }
     } else if (type === "file_done") {
@@ -334,9 +341,9 @@
       hubSend({
         type: "file_offer",
         transferId,
-        name: file.name,
-        size: file.size,
-        mime: file.type || "application/octet-stream",
+        fileName: file.name,
+        fileSize: file.size,
+        fileType: file.type || "application/octet-stream",
         totalChunks,
       });
 
@@ -347,7 +354,8 @@
         hubSend({
           type: "file_chunk",
           transferId,
-          index: i,
+          chunkIndex: i,
+          totalChunks,
           data: arrayBufferToBase64(slice),
         });
         record.sent = i + 1;
@@ -1293,7 +1301,12 @@
           UI.showToast("먼저 Share&Drop 방에 입장하세요.", "warn");
           return;
         }
-        hubSend({ type: "chat_message", text });
+        hubSend({
+          type: "chat_message",
+          message: text,
+          chatId: `chat_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+          sentAt: Date.now(),
+        });
         chatInput.value = "";
       };
       root.querySelector("#btn-drop-chat-send").onclick = sendChat;
