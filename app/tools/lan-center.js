@@ -1,8 +1,8 @@
 /* =========================================================================
-   Good ETC Studio OS — Unified LAN Entry Center & Share&Drop File Transfer
-   - Shared WebSocket Hub (/hub) connection for Room Discovery, Chat & File Drop
-   - Auto-detects Local PC IP / Single-EXE / file:// / GitHub Pages HTTPS
-   - Clear step-by-step usage guide for BOTH Local PC IP and GitHub Pages wss://
+   Good ETC Studio OS — Unified LAN/Cloud Entry Center & Share&Drop (+ P2P)
+   - Local PC IP / Single-EXE: auto-connects to ws://<host>:7000/hub
+   - GitHub Pages HTTPS: supports 1-click Render cloud wss:// hub (with
+     /health wake-up probe) + Serverless WebRTC P2P direct file & chat mode!
    ========================================================================= */
 (function () {
   "use strict";
@@ -14,9 +14,12 @@
   const CHUNK_SIZE = 32 * 1024;
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
+  /* ---- Shared WebSocket Hub State ---- */
   const hub = {
     ws: null,
     connected: false,
+    connecting: false,
+    statusText: "허브 미연결",
     clientId: "",
     name: "",
     host: "",
@@ -31,8 +34,32 @@
     listeners: new Set(),
   };
 
+  /* ---- Serverless WebRTC P2P State ---- */
+  const p2p = {
+    pc: null,
+    dc: null,
+    role: "", // "host" | "guest"
+    state: "idle", // idle | gathering | waiting-answer | connecting | open | closed
+    statusText: "대기 중 (서버 없이 브라우저끼리 직접 연결)",
+    localCode: "",
+    sendTransfers: new Map(),
+    recvTransfers: new Map(),
+    chatLog: [],
+    listeners: new Set(),
+  };
+
   function emitHub() {
     hub.listeners.forEach((fn) => {
+      try {
+        fn();
+      } catch (_err) {
+        // ignore
+      }
+    });
+  }
+
+  function emitP2p() {
+    p2p.listeners.forEach((fn) => {
       try {
         fn();
       } catch (_err) {
@@ -82,10 +109,20 @@
     return out;
   }
 
-  function connectHub(hostRaw, portRaw, nameRaw) {
+  async function connectHub(hostRaw, portRaw, nameRaw) {
     disconnectHub(true);
     const env = App.detectAppEnvironment();
-    const ep = App.parseNetworkEndpoint(hostRaw, portRaw, { path: "/hub" });
+    const trimmedHost = String(hostRaw || "").trim();
+    if (env.needsWss && !trimmedHost) {
+      UI.showToast(
+        "클라우드 서버 주소(예: good-etc-hub.onrender.com)를 입력하거나 서버 없는 P2P 탭을 이용하세요.",
+        "warn",
+        4200,
+      );
+      return;
+    }
+
+    const ep = App.parseNetworkEndpoint(trimmedHost, portRaw, { path: "/hub" });
     const name =
       String(nameRaw || "").trim() ||
       App.storage.get(App.STORAGE_KEYS.lanName, "") ||
@@ -93,25 +130,49 @@
 
     App.storage.set(App.STORAGE_KEYS.lanName, name);
     hub.name = name;
-    hub.host = hostRaw.trim() || ep.host;
-    hub.port = portRaw.trim() || ep.port;
+    hub.host = trimmedHost || ep.host;
+    hub.port = String(portRaw || "").trim() || ep.port;
     hub.endpoint = ep;
 
     if (ep.isMixedBlocked) {
       UI.showToast(
-        "GitHub Pages(HTTPS)에서는 평문 ws:// 로컬 IP에 연결할 수 없습니다. wss:// 터널 주소를 사용하거나 로컬 PC IP로 직접 접속하세요.",
+        "GitHub Pages(HTTPS)에서는 평문 ws:// 로컬 IP가 차단됩니다. 클라우드 wss:// 주소를 사용하거나 서버 없는 P2P 탭을 이용하세요.",
         "warn",
         5200,
       );
     }
 
+    // Friendly wake-up probe for free cloud servers (Render cold start 20~40s)
+    if (ep.isSecure && /onrender\.com|fly\.dev|railway\.app/i.test(ep.host)) {
+      hub.connecting = true;
+      hub.statusText = "클라우드 서버 깨우는 중... (최대 30초 소요)";
+      emitHub();
+      const wake = await App.wakeCloudServer(ep);
+      if (!wake.ok) {
+        hub.connecting = false;
+        hub.statusText = `클라우드 응답 대기 실패 (${wake.error})`;
+        emitHub();
+        UI.showToast(
+          `클라우드 서버 확인 실패: ${wake.error}. 주소가 맞는지 확인 후 다시 시도하세요.`,
+          "warn",
+          4200,
+        );
+        return;
+      }
+    }
+
+    hub.connecting = true;
+    hub.statusText = `연결 중... (${ep.display})`;
+    emitHub();
+
     try {
       const ws = new WebSocket(ep.wsUrl);
       hub.ws = ws;
-      emitHub();
 
       ws.onopen = () => {
         hub.connected = true;
+        hub.connecting = false;
+        hub.statusText = `연결됨 (${ep.display})`;
         hubSend({
           type: "hello",
           name: hub.name,
@@ -137,21 +198,28 @@
       };
 
       ws.onerror = () => {
+        hub.connecting = false;
+        hub.statusText = "연결 실패";
         UI.showToast(
-          `허브 연결 실패 (${ep.wsUrl}) — 서버 실행 여부와 방화벽/터널 주소를 확인하세요.`,
+          `허브 연결 실패 (${ep.wsUrl}) — 서버 실행 여부와 주소를 확인하세요.`,
           "error",
           4200,
         );
+        emitHub();
       };
 
       ws.onclose = () => {
         hub.connected = false;
+        hub.connecting = false;
         hub.currentRoom = null;
         hub.participants = [];
         hub.ws = null;
+        if (hub.statusText.startsWith("연결됨")) hub.statusText = "허브 미연결";
         emitHub();
       };
     } catch (err) {
+      hub.connecting = false;
+      hub.statusText = "연결 오류";
       UI.showToast(`연결 오류: ${err.message}`, "error");
       emitHub();
     }
@@ -167,8 +235,10 @@
       hub.ws = null;
     }
     hub.connected = false;
+    hub.connecting = false;
     hub.currentRoom = null;
     hub.participants = [];
+    hub.statusText = "허브 미연결";
     if (!silent) UI.showToast("허브 연결을 종료했습니다.", "info");
     emitHub();
   }
@@ -291,6 +361,291 @@
     }
   }
 
+  /* ---- Serverless WebRTC P2P Engine ---- */
+  const P2P_ICE_CONFIG = {
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+    ],
+  };
+
+  function encodeSignalPayload(desc) {
+    return App.encodeBase64Text(JSON.stringify({ t: desc.type, s: desc.sdp }));
+  }
+
+  function decodeSignalPayload(code) {
+    const clean = String(code || "").replace(/\s+/g, "");
+    const obj = JSON.parse(App.decodeBase64Text(clean));
+    if (!obj || !obj.t || !obj.s) throw new Error("잘못된 연결 코드입니다.");
+    return { type: obj.t, sdp: obj.s };
+  }
+
+  function waitForIceComplete(pc, timeoutMs = 4500) {
+    if (pc.iceGatheringState === "complete") return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        pc.removeEventListener("icegatheringstatechange", onChange);
+        resolve();
+      };
+      const onChange = () => {
+        if (pc.iceGatheringState === "complete") done();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      pc.addEventListener("icegatheringstatechange", onChange);
+    });
+  }
+
+  function closeP2p(silent = false) {
+    try {
+      p2p.dc?.close();
+    } catch (_e) {}
+    try {
+      p2p.pc?.close();
+    } catch (_e) {}
+    p2p.dc = null;
+    p2p.pc = null;
+    p2p.role = "";
+    p2p.state = "idle";
+    p2p.localCode = "";
+    p2p.statusText = "대기 중 (서버 없이 브라우저끼리 직접 연결)";
+    if (!silent) UI.showToast("P2P 직접 연결을 종료했습니다.", "info");
+    emitP2p();
+  }
+
+  function bindP2pChannel(dc) {
+    p2p.dc = dc;
+    dc.onopen = () => {
+      p2p.state = "open";
+      p2p.statusText = "P2P 직통 연결됨 (서버 없이 암호화 전송)";
+      p2p.chatLog.push({
+        system: true,
+        text: "상대방과 P2P 직접 연결이 성립되었습니다! 이제 채팅과 파일 전송을 바로 할 수 있습니다.",
+      });
+      UI.showToast("P2P 직통 연결 성공!", "success");
+      emitP2p();
+    };
+    dc.onclose = () => {
+      if (p2p.state !== "idle") {
+        p2p.state = "closed";
+        p2p.statusText = "P2P 연결 종료됨";
+        p2p.chatLog.push({
+          system: true,
+          text: "상대방과의 연결이 종료되었습니다.",
+        });
+        emitP2p();
+      }
+    };
+    dc.onerror = () => {
+      UI.showToast("P2P 채널 전송 오류가 발생했습니다.", "error");
+    };
+    dc.onmessage = (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch (_e) {
+        return;
+      }
+      if (msg.type === "chat") {
+        p2p.chatLog.push({
+          from: msg.from || "상대방",
+          text: msg.text || "",
+          mine: false,
+        });
+      } else if (msg.type === "file_offer") {
+        p2p.recvTransfers.set(msg.transferId, {
+          id: msg.transferId,
+          name: msg.name || "p2p-file",
+          size: Number(msg.size) || 0,
+          mime: msg.mime || "application/octet-stream",
+          totalChunks: Number(msg.totalChunks) || 1,
+          from: msg.from || "상대방",
+          chunks: [],
+          received: 0,
+          done: false,
+          blobUrl: "",
+        });
+      } else if (msg.type === "file_chunk") {
+        const tr = p2p.recvTransfers.get(msg.transferId);
+        if (tr && typeof msg.data === "string") {
+          tr.chunks[msg.index] = base64ToUint8Array(msg.data);
+          tr.received += 1;
+        }
+      } else if (msg.type === "file_done") {
+        const tr = p2p.recvTransfers.get(msg.transferId);
+        if (tr) {
+          tr.done = true;
+          const blob = new Blob(tr.chunks.filter(Boolean), { type: tr.mime });
+          tr.blobUrl = URL.createObjectURL(blob);
+          UI.showToast(`P2P 파일 수신 완료: ${tr.name}`, "success");
+        }
+      }
+      emitP2p();
+    };
+  }
+
+  async function p2pCreateOffer() {
+    if (typeof RTCPeerConnection === "undefined") {
+      UI.showToast("현재 브라우저는 WebRTC P2P를 지원하지 않습니다.", "error");
+      return;
+    }
+    closeP2p(true);
+    p2p.role = "host";
+    p2p.state = "gathering";
+    p2p.statusText = "초대 코드 생성 중 (ICE 후보 수집)...";
+    emitP2p();
+
+    try {
+      const pc = new RTCPeerConnection(P2P_ICE_CONFIG);
+      p2p.pc = pc;
+      const dc = pc.createDataChannel("goodetc-p2p", { ordered: true });
+      bindP2pChannel(dc);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitForIceComplete(pc);
+      p2p.localCode = encodeSignalPayload(pc.localDescription);
+      p2p.state = "waiting-answer";
+      p2p.statusText =
+        "초대 코드 생성 완료 — 상대방에게 전달 후 응답 코드를 입력하세요.";
+      emitP2p();
+      UI.showToast(
+        "초대 코드가 생성되었습니다. 복사해 상대방에게 보내주세요.",
+        "success",
+      );
+    } catch (err) {
+      closeP2p(true);
+      UI.showToast(`초대 코드 생성 실패: ${err.message}`, "error");
+    }
+  }
+
+  async function p2pAcceptOffer(remoteOfferCode) {
+    if (typeof RTCPeerConnection === "undefined") {
+      UI.showToast("현재 브라우저는 WebRTC P2P를 지원하지 않습니다.", "error");
+      return;
+    }
+    closeP2p(true);
+    p2p.role = "guest";
+    p2p.state = "gathering";
+    p2p.statusText = "초대 코드 해석 및 응답 코드 생성 중...";
+    emitP2p();
+
+    try {
+      const offer = decodeSignalPayload(remoteOfferCode);
+      const pc = new RTCPeerConnection(P2P_ICE_CONFIG);
+      p2p.pc = pc;
+      pc.ondatachannel = (ev) => bindP2pChannel(ev.channel);
+      await pc.setRemoteDescription(offer);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await waitForIceComplete(pc);
+      p2p.localCode = encodeSignalPayload(pc.localDescription);
+      p2p.state = "connecting";
+      p2p.statusText =
+        "응답 코드 생성 완료 — 방장에게 복사해 전달하면 즉시 연결됩니다.";
+      emitP2p();
+      UI.showToast(
+        "응답 코드를 생성했습니다! 복사해 방장에게 보내주세요.",
+        "success",
+      );
+    } catch (err) {
+      closeP2p(true);
+      UI.showToast(`초대 코드 오류: ${err.message}`, "error");
+    }
+  }
+
+  async function p2pCompleteWithAnswer(remoteAnswerCode) {
+    if (!p2p.pc || p2p.role !== "host") {
+      UI.showToast("먼저 1단계 '초대 코드 생성'을 진행하세요.", "warn");
+      return;
+    }
+    try {
+      const answer = decodeSignalPayload(remoteAnswerCode);
+      p2p.state = "connecting";
+      p2p.statusText = "P2P 직접 연결 시도 중...";
+      emitP2p();
+      await p2p.pc.setRemoteDescription(answer);
+    } catch (err) {
+      UI.showToast(`응답 코드 오류: ${err.message}`, "error");
+    }
+  }
+
+  function p2pSendChat(text) {
+    if (!p2p.dc || p2p.dc.readyState !== "open") {
+      UI.showToast("먼저 P2P 연결을 완료하세요.", "warn");
+      return false;
+    }
+    const nick = App.storage.get(App.STORAGE_KEYS.lanName, "") || "나";
+    p2p.dc.send(JSON.stringify({ type: "chat", from: nick, text }));
+    p2p.chatLog.push({ from: nick, text, mine: true });
+    emitP2p();
+    return true;
+  }
+
+  async function p2pSendFiles(fileList) {
+    if (!p2p.dc || p2p.dc.readyState !== "open") {
+      UI.showToast("먼저 P2P 직접 연결을 완료하세요.", "warn");
+      return;
+    }
+    const nick = App.storage.get(App.STORAGE_KEYS.lanName, "") || "상대방";
+    for (const file of Array.from(fileList || [])) {
+      if (file.size > MAX_FILE_BYTES) {
+        UI.showToast(`'${file.name}'은(는) 100MB 제한을 초과합니다.`, "warn");
+        continue;
+      }
+      const transferId = `p2p_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+      const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+      const record = {
+        id: transferId,
+        name: file.name,
+        size: file.size,
+        sent: 0,
+        totalChunks,
+        done: false,
+      };
+      p2p.sendTransfers.set(transferId, record);
+      emitP2p();
+
+      p2p.dc.send(
+        JSON.stringify({
+          type: "file_offer",
+          transferId,
+          name: file.name,
+          size: file.size,
+          mime: file.type || "application/octet-stream",
+          totalChunks,
+          from: nick,
+        }),
+      );
+
+      const buffer = await file.arrayBuffer();
+      for (let i = 0; i < totalChunks; i += 1) {
+        if (!p2p.dc || p2p.dc.readyState !== "open") break;
+        // Simple backpressure throttling for smooth large transfers
+        while (p2p.dc.bufferedAmount > 512 * 1024) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        const slice = buffer.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+        p2p.dc.send(
+          JSON.stringify({
+            type: "file_chunk",
+            transferId,
+            index: i,
+            data: arrayBufferToBase64(slice),
+          }),
+        );
+        record.sent = i + 1;
+        if (i % 6 === 0 || i === totalChunks - 1) emitP2p();
+      }
+      if (p2p.dc && p2p.dc.readyState === "open") {
+        p2p.dc.send(JSON.stringify({ type: "file_done", transferId }));
+        record.done = true;
+        emitP2p();
+        UI.showToast(`P2P 파일 전송 완료: ${file.name}`, "success");
+      }
+    }
+  }
+
+  /* ---- Environment Guide HTML (Local PC IP vs GitHub Pages Cloud/P2P) ---- */
   function renderEnvironmentGuideHtml(env) {
     const isLocalMode =
       env.mode === "lan-http" ||
@@ -306,9 +661,9 @@
             ${isLocalMode ? '<span class="badge badge-ok">현재 환경</span>' : '<span class="badge">같은 Wi-Fi / LAN</span>'}
           </h4>
           <ol>
-            <li>호스트 PC에서 <code>GoodETC_Launcher.exe</code> 또는 터미널에서 <code>python game/server.py --host 0.0.0.0 --port 7000</code>을 실행합니다.</li>
+            <li>호스트 PC에서 <code>GoodETC_Launcher.exe</code> 또는 <code>python game/server.py --host 0.0.0.0 --port 7000</code>을 실행합니다.</li>
             <li>Windows 방화벽에서 <strong>TCP 7000</strong> 포트를 허용합니다(게임 런처 탭에서 <code>.bat</code> 원클릭 생성 가능).</li>
-            <li>참여자는 브라우저 주소창에 <code>http://&lt;호스트PC IP&gt;:7000/</code>을 입력하거나, 아래 호스트 IP·포트(<code>7000</code>)를 입력하고 <strong>허브 연결</strong>을 누르면 멀티 게임·Share&Drop을 바로 이용할 수 있습니다.</li>
+            <li>참여자는 브라우저 주소창에 <code>http://&lt;호스트PC IP&gt;:7000/</code>을 입력하거나, 아래 호스트 IP·포트(<code>7000</code>)를 입력하고 <strong>허브 연결</strong>을 누르면 터널 없이 바로 연결됩니다.</li>
           </ol>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
             <button type="button" class="btn btn-sm" data-copy-cmd="python game/server.py --host 0.0.0.0 --port 7000">${Icons.svg("copy", "svg-ic-sm")} 서버 실행 명령 복사</button>
@@ -318,16 +673,18 @@
 
         <div class="env-guide-card ${isPagesMode ? "is-current" : ""}">
           <h4>
-            <span>2) GitHub Pages (외부 HTTPS 접속)</span>
+            <span>2) GitHub Pages (파이썬·EXE 없이 온라인)</span>
             ${isPagesMode ? '<span class="badge badge-info">현재 환경</span>' : '<span class="badge">인터넷 · 원격 공유</span>'}
           </h4>
           <ol>
-            <li><code>https://kjsu1994.github.io/Good_ETC/</code>는 HTTPS 보안 페이지이므로 브라우저 정책상 평문 <code>ws://192.168.x.x</code> 연결이 차단됩니다.</li>
-            <li>온라인 멀티 게임·Share&Drop을 쓰려면 호스트 PC에서 서버(<code>7000</code>)를 켠 뒤 <strong>Cloudflare Tunnel</strong>을 실행해 <code>https://xxx.trycloudflare.com</code> 주소를 발급받으세요.</li>
-            <li>발급된 도메인(예: <code>wss://xxx.trycloudflare.com</code>)을 아래 호스트 주소칸에 붙여넣고(포트 비움 또는 <code>443</code>) 연결하면 전 세계 어디서든 함께 접속됩니다. <strong>(솔로 8종 게임·개발 도구는 서버 없이 즉시 동작)</strong></li>
+            <li><strong>무료 클라우드 1회 배포 (추천 · 멀티 7종 + 파일공유 전부 지원)</strong>: 저장소에 포함된 <code>render.yaml</code>을 <a href="https://dashboard.render.com/blueprints" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;">Render Blueprint</a>에서 연결해 배포한 뒤, 발급된 도메인(예: <code>good-etc-hub.onrender.com</code>)을 아래에 저장하면 <strong>이후 내 PC에서 아무것도 안 켜고</strong> 바로 연결됩니다.</li>
+            <li><strong>서버 없는 P2P 직접 연결 (지금 바로 가능)</strong>: 서버 없이 브라우저끼리 파일공유·채팅을 바로 하려면 아래 <strong>P2P 파일공유 열기</strong>를 누르세요.</li>
+            <li><strong>임시 터널 대안 (내 PC 서버 열기)</strong>: <code>cloudflared</code>가 429 제한일 때는 설치 없이 Windows 기본 SSH로 <code>ssh -R 80:localhost:7000 nokey@localhost.run</code> 사용 가능.</li>
           </ol>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
-            <button type="button" class="btn btn-sm" data-copy-cmd="cloudflared tunnel --url http://localhost:7000">${Icons.svg("copy", "svg-ic-sm")} Cloudflare 터널 명령 복사</button>
+            <button type="button" class="btn btn-sm btn-primary" data-open-p2p>${Icons.svg("share2", "svg-ic-sm")} 서버 없는 P2P 파일공유 열기</button>
+            <button type="button" class="btn btn-sm" data-copy-cmd="ssh -R 80:localhost:7000 nokey@localhost.run">${Icons.svg("copy", "svg-ic-sm")} SSH 터널 명령 복사</button>
+            <button type="button" class="btn btn-sm" data-copy-cmd="cloudflared tunnel --url http://localhost:7000">${Icons.svg("copy", "svg-ic-sm")} Cloudflare 명령 복사</button>
           </div>
         </div>
       </div>
@@ -344,41 +701,64 @@
     container.querySelectorAll("[data-goto-game-fw]").forEach((btn) => {
       btn.onclick = () => UI.openTool("game");
     });
+    container.querySelectorAll("[data-open-p2p]").forEach((btn) => {
+      btn.onclick = () => UI.openTool("lanDrop", { dropMode: "p2p" });
+    });
   }
 
-  /* ---- Tool 1: 통합 입장 센터 (LAN Entry Center) ---- */
+  /* ---- Tool 1: 통합 입장 센터 (LAN / Cloud Entry Center) ---- */
   UI.registerTool({
     id: "lanCenter",
     title: "통합 입장 센터",
     shortTitle: "통합 입장 센터",
     subtitle:
-      "로컬 PC IP · GitHub Pages 환경별 멀티 게임·파일공유 허브 연결 및 방 목록",
+      "로컬 PC IP · 무료 클라우드(Render) · 서버 없는 P2P 환경별 멀티 게임·파일공유 허브",
     group: "network",
     icon: "wifi",
-    keywords: ["lan", "hub", "room", "통합", "입장", "멀티", "공유"],
+    keywords: [
+      "lan",
+      "hub",
+      "cloud",
+      "render",
+      "p2p",
+      "통합",
+      "입장",
+      "멀티",
+      "공유",
+    ],
     mount(root, { buildToolHeader, wireToolHeader }) {
       const env = App.detectAppEnvironment();
       const params = App.gameLauncherParams();
+      const savedCloud = App.getCloudHubHost();
       const initName =
         App.storage.get(App.STORAGE_KEYS.lanName, "") || "Player";
       const initHost =
         params.get("lanHost") ||
-        (env.needsWss ? "" : env.defaultHost || "127.0.0.1");
+        (env.needsWss ? savedCloud : env.defaultHost || "127.0.0.1");
       const initPort =
         params.get("lanPort") ||
         (env.needsWss ? "443" : env.defaultPort || "7000");
 
       root.innerHTML = `
         ${buildToolHeader(this, {
-          extraActionsHtml: `<button type="button" class="btn btn-sm" id="btn-lan-goto-drop">${Icons.svg("share2", "svg-ic-sm")} Share&Drop 열기</button>`,
+          extraActionsHtml: `
+            <button type="button" class="btn btn-sm" id="btn-lan-goto-p2p">${Icons.svg("bolt", "svg-ic-sm")} 서버 없는 P2P</button>
+            <button type="button" class="btn btn-sm" id="btn-lan-goto-drop">${Icons.svg("share2", "svg-ic-sm")} Share&Drop</button>
+          `,
           helpHtml:
-            "<div><strong>통합 입장 센터</strong>는 온라인 게임 방과 Share&Drop 파일공유 방을 한 번에 확인하고 입장할 수 있는 허브입니다. 현재 접속 경로에 맞는 안내 카드를 참고해 연결하세요.</div>",
+            "<div><strong>자동 분기</strong>: 로컬 PC IP·단일 EXE에서는 내 PC 서버(7000)로 자동 연결되며, GitHub Pages에서는 저장한 클라우드(Render) 주소로 연결하거나 <strong>서버 없는 P2P</strong>로 바로 파일공유·채팅을 쓸 수 있습니다.</div>",
         })}
 
         <div class="stat-strip">
           <span class="badge ${env.badgeClass}">현재 접속 경로: ${App.escapeHtml(env.label)}</span>
           <span class="badge" id="lan-conn-badge">허브 미연결</span>
-          ${env.needsWss ? '<span class="badge badge-warn">HTTPS 페이지: 원격 허브 연결 시 wss:// 주소 필요</span>' : '<span class="badge badge-ok">로컬/사내망 ws:// 직접 연결 가능</span>'}
+          ${
+            env.needsWss
+              ? savedCloud
+                ? `<span class="badge badge-ok">클라우드 기본 주소 설정됨: ${App.escapeHtml(savedCloud)}</span>`
+                : '<span class="badge badge-info">GitHub Pages: Render 클라우드 주소 저장 또는 서버 없는 P2P 사용 가능</span>'
+              : '<span class="badge badge-ok">로컬/사내망 ws:// 직접 연결 가능</span>'
+          }
         </div>
 
         ${renderEnvironmentGuideHtml(env)}
@@ -388,6 +768,8 @@
             <strong>허브 서버 연결 설정</strong>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-sm btn-primary" id="btn-lan-connect">허브 연결</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-wake">${Icons.svg("activity", "svg-ic-sm")} 서버 확인·깨우기</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-save-cloud">${Icons.svg("cloud", "svg-ic-sm")} 클라우드 기본값 저장</button>
               <button type="button" class="btn btn-sm" id="btn-lan-disconnect">연결 해제</button>
               <button type="button" class="btn btn-sm" id="btn-lan-refresh">${Icons.svg("refresh", "svg-ic-sm")} 방 새로고침</button>
               <button type="button" class="btn btn-sm" id="btn-lan-copy-share">${Icons.svg("copy", "svg-ic-sm")} 초대 링크 복사</button>
@@ -399,13 +781,13 @@
               <input id="lan-name" class="field" value="${App.escapeHtml(initName)}" placeholder="닉네임" />
             </div>
             <div>
-              <label class="setting-label"><span>호스트 IP 또는 wss:// 터널 주소</span></label>
-              <input id="lan-host" class="field is-mono" value="${App.escapeHtml(initHost)}" placeholder="${env.needsWss ? "예: wss://xxxx.trycloudflare.com" : "예: 192.168.1.50 또는 127.0.0.1"}" />
+              <label class="setting-label"><span>호스트 IP 또는 클라우드(Render) 도메인</span></label>
+              <input id="lan-host" class="field is-mono" value="${App.escapeHtml(initHost)}" placeholder="${env.needsWss ? "예: good-etc-hub.onrender.com" : "예: 192.168.1.50 또는 127.0.0.1"}" />
             </div>
           </div>
           <div class="form-grid-2">
             <div>
-              <label class="setting-label"><span>포트 (wss 터널은 443 또는 비움)</span></label>
+              <label class="setting-label"><span>포트 (클라우드/HTTPS는 443 또는 비움)</span></label>
               <input id="lan-port" class="field is-mono" value="${App.escapeHtml(initPort)}" placeholder="7000" />
             </div>
             <div>
@@ -452,10 +834,8 @@
       };
 
       const render = () => {
-        connBadge.className = `badge ${hub.connected ? "badge-ok" : ""}`;
-        connBadge.textContent = hub.connected
-          ? `연결됨 (${hub.endpoint?.display || ""})`
-          : "허브 미연결";
+        connBadge.className = `badge ${hub.connected ? "badge-ok" : hub.connecting ? "badge-warn" : ""}`;
+        connBadge.textContent = hub.statusText;
         shareEl.value = buildInviteUrl("lanCenter", hub.currentRoom?.id || "");
         roomCountEl.textContent = `${hub.rooms.length}개`;
         peerCountEl.textContent = `${hub.participants.length}명`;
@@ -526,6 +906,47 @@
 
       root.querySelector("#btn-lan-connect").onclick = () =>
         connectHub(hostEl.value, portEl.value, nameEl.value);
+
+      root.querySelector("#btn-lan-wake").onclick = async () => {
+        const raw = hostEl.value.trim();
+        if (!raw) {
+          UI.showToast("확인할 서버 주소를 먼저 입력하세요.", "warn");
+          return;
+        }
+        const ep = App.parseNetworkEndpoint(raw, portEl.value, {
+          path: "/hub",
+        });
+        hub.connecting = true;
+        hub.statusText = `서버 상태 확인 중... (${ep.display})`;
+        render();
+        const res = await App.wakeCloudServer(ep);
+        hub.connecting = false;
+        if (res.ok) {
+          hub.statusText = `서버 온라인 (${res.elapsedMs}ms · 방 ${res.rooms}개)`;
+          UI.showToast(
+            `서버 응답 정상 (${res.elapsedMs}ms)! 이제 '허브 연결'을 누르세요.`,
+            "success",
+          );
+        } else {
+          hub.statusText = `서버 미응답 (${res.error})`;
+          UI.showToast(`서버 확인 실패: ${res.error}`, "warn");
+        }
+        render();
+      };
+
+      root.querySelector("#btn-lan-save-cloud").onclick = () => {
+        const saved = App.setCloudHubHost(hostEl.value);
+        if (saved) {
+          UI.showToast(
+            `클라우드 기본 주소를 저장했습니다: ${saved} (게임 아케이드에도 자동 적용)`,
+            "success",
+            3600,
+          );
+        } else {
+          UI.showToast("저장된 클라우드 기본 주소를 비웠습니다.", "info");
+        }
+      };
+
       root.querySelector("#btn-lan-disconnect").onclick = () =>
         disconnectHub(false);
       root.querySelector("#btn-lan-refresh").onclick = () => {
@@ -541,7 +962,9 @@
         UI.showToast("통합 입장 초대 링크를 복사했습니다.", "success");
       };
       root.querySelector("#btn-lan-goto-drop").onclick = () =>
-        UI.openTool("lanDrop");
+        UI.openTool("lanDrop", { dropMode: "hub" });
+      root.querySelector("#btn-lan-goto-p2p").onclick = () =>
+        UI.openTool("lanDrop", { dropMode: "p2p" });
       hostEl.addEventListener("input", updateShare);
       portEl.addEventListener("input", updateShare);
 
@@ -551,71 +974,175 @@
     },
   });
 
-  /* ---- Tool 2: Share&Drop (File & Chat Transfer) ---- */
+  /* ---- Tool 2: Share&Drop (Hub Mode + Serverless WebRTC P2P Mode) ---- */
+  let switchDropModeFn = null;
+
   UI.registerTool({
     id: "lanDrop",
     title: "Share&Drop 파일공유",
     shortTitle: "Share&Drop",
     subtitle:
-      "실시간 방 채팅 및 드래그 앤 드롭 파일 전송 (최대 100MB, 32KB 청크)",
+      "허브 방 공유 또는 서버 없는 P2P(WebRTC) 직접 파일 전송·채팅 (최대 100MB)",
     group: "network",
     icon: "share2",
-    keywords: ["drop", "share", "file", "파일", "공유", "전송"],
+    keywords: [
+      "drop",
+      "share",
+      "file",
+      "p2p",
+      "webrtc",
+      "파일",
+      "공유",
+      "전송",
+    ],
+    onActivate(_section, opts) {
+      if (opts && opts.dropMode && typeof switchDropModeFn === "function") {
+        switchDropModeFn(opts.dropMode);
+      }
+    },
     mount(root, { buildToolHeader, wireToolHeader }) {
+      const env = App.detectAppEnvironment();
       const lastRoom = App.storage.get(App.STORAGE_KEYS.lanLastRoom, "");
+      const defaultMode = env.needsWss && !hub.connected ? "p2p" : "hub";
+
       root.innerHTML = `
         ${buildToolHeader(this, {
           extraActionsHtml: `<button type="button" class="btn btn-sm" id="btn-drop-goto-center">${Icons.svg("wifi", "svg-ic-sm")} 통합 입장 센터</button>`,
           helpHtml:
-            "<div><strong>Share&Drop 사용 순서</strong>: ① 통합 입장 센터에서 허브 서버 연결 → ② 방 만들기 또는 방 ID로 입장 → ③ 아래 드롭존에 파일을 끌어다 놓으면 같은 방 참여자 모두에게 즉시 전송됩니다.</div>",
+            "<div><strong>두 가지 모드</strong>: ① <strong>허브 방 모드</strong>는 로컬 PC IP·EXE·클라우드 서버에서 여러 명이 방으로 모여 전송합니다. ② <strong>서버 없는 P2P (WebRTC)</strong>는 서버/EXE 없이 GitHub.io에서도 초대·응답 코드 교환만으로 브라우저끼리 직접 대용량 파일·채팅을 주고받습니다.</div>",
         })}
-        <div class="stat-strip">
-          <span class="badge" id="drop-hub-badge">허브 미연결</span>
-          <span class="badge" id="drop-room-badge">방 미입장</span>
+
+        <div class="pill-tabs" id="drop-mode-tabs">
+          <button type="button" class="pill-tab ${defaultMode === "hub" ? "is-active" : ""}" data-drop-mode="hub">${Icons.svg("wifi", "svg-ic-sm")} 허브 방 모드 (로컬 · 클라우드)</button>
+          <button type="button" class="pill-tab ${defaultMode === "p2p" ? "is-active" : ""}" data-drop-mode="p2p">${Icons.svg("bolt", "svg-ic-sm")} 서버 없는 P2P 직접 연결 (WebRTC)</button>
         </div>
 
-        <div class="pane-box">
-          <div class="form-grid-2">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <input id="drop-room-name" class="field" style="flex:1;min-width:120px;" placeholder="새 방 이름 (예: 팀 공유방)" value="공유방" />
-              <input id="drop-room-pin" class="field" style="width:110px;" placeholder="PIN (선택)" />
-              <button type="button" class="btn btn-primary" id="btn-drop-create">방 만들기</button>
+        <!-- Mode A: Hub Room Share&Drop -->
+        <div id="drop-pane-hub" class="${defaultMode === "hub" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:14px;flex:1;">
+          <div class="stat-strip">
+            <span class="badge" id="drop-hub-badge">허브 미연결</span>
+            <span class="badge" id="drop-room-badge">방 미입장</span>
+          </div>
+
+          <div class="pane-box">
+            <div class="form-grid-2">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <input id="drop-room-name" class="field" style="flex:1;min-width:120px;" placeholder="새 방 이름 (예: 팀 공유방)" value="공유방" />
+                <input id="drop-room-pin" class="field" style="width:110px;" placeholder="PIN (선택)" />
+                <button type="button" class="btn btn-primary" id="btn-drop-create">방 만들기</button>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <input id="drop-join-id" class="field is-mono" style="flex:1;min-width:120px;" placeholder="입장할 방 ID" value="${App.escapeHtml(lastRoom)}" />
+                <button type="button" class="btn" id="btn-drop-join">방 입장</button>
+                <button type="button" class="btn" id="btn-drop-copy-link">${Icons.svg("copy", "svg-ic-sm")} 링크</button>
+              </div>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <input id="drop-join-id" class="field is-mono" style="flex:1;min-width:120px;" placeholder="입장할 방 ID" value="${App.escapeHtml(lastRoom)}" />
-              <button type="button" class="btn" id="btn-drop-join">방 입장</button>
-              <button type="button" class="btn" id="btn-drop-copy-link">${Icons.svg("copy", "svg-ic-sm")} 링크</button>
+          </div>
+
+          <div class="split-pane">
+            <div class="pane-box">
+              <div class="pane-head"><strong>파일 드롭존 (최대 100MB)</strong></div>
+              <div id="drop-zone" class="drop-zone-box is-disabled">
+                <div style="margin-bottom:6px;">${Icons.svg("upload", "svg-ic-lg")}</div>
+                <strong>여기에 파일을 끌어다 놓거나 클릭해 선택하세요</strong>
+                <div style="font-size:0.78rem;color:var(--text-3);margin-top:4px;">같은 Share&Drop 방에 있는 모든 참여자에게 실시간 전송</div>
+              </div>
+              <input type="file" id="drop-file-input" multiple class="hidden" />
+              <div class="pane-head"><strong>보낸 파일</strong></div>
+              <div id="drop-send-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+              <div class="pane-head"><strong>받은 파일</strong></div>
+              <div id="drop-recv-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+            </div>
+
+            <div class="pane-box">
+              <div class="pane-head"><strong>실시간 방 채팅</strong></div>
+              <div id="drop-chat-feed" class="chat-feed"></div>
+              <div style="display:flex;gap:6px;">
+                <input id="drop-chat-input" class="field" placeholder="메시지 또는 텍스트 스니펫 입력 후 Enter" />
+                <button type="button" class="btn btn-primary" id="btn-drop-chat-send">전송</button>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="split-pane">
-          <div class="pane-box">
-            <div class="pane-head"><strong>파일 드롭존 (최대 100MB)</strong></div>
-            <div id="drop-zone" class="drop-zone-box is-disabled">
-              <div style="margin-bottom:6px;">${Icons.svg("upload", "svg-ic-lg")}</div>
-              <strong>여기에 파일을 끌어다 놓거나 클릭해 선택하세요</strong>
-              <div style="font-size:0.78rem;color:var(--text-3);margin-top:4px;">같은 Share&Drop 방에 있는 모든 참여자에게 실시간 전송</div>
-            </div>
-            <input type="file" id="drop-file-input" multiple class="hidden" />
-            <div class="pane-head"><strong>보낸 파일</strong></div>
-            <div id="drop-send-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-            <div class="pane-head"><strong>받은 파일</strong></div>
-            <div id="drop-recv-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <!-- Mode B: Serverless WebRTC P2P Direct Mode -->
+        <div id="drop-pane-p2p" class="${defaultMode === "p2p" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:14px;flex:1;">
+          <div class="stat-strip">
+            <span class="badge badge-info">서버 · 파이썬 · EXE 불필요</span>
+            <span class="badge" id="p2p-status-badge">대기 중</span>
           </div>
 
           <div class="pane-box">
-            <div class="pane-head"><strong>실시간 방 채팅</strong></div>
-            <div id="drop-chat-feed" class="chat-feed"></div>
-            <div style="display:flex;gap:6px;">
-              <input id="drop-chat-input" class="field" placeholder="메시지 또는 텍스트 스니펫 입력 후 Enter" />
-              <button type="button" class="btn btn-primary" id="btn-drop-chat-send">전송</button>
+            <div class="pane-head">
+              <strong>P2P 직통 연결 (1:1 코드 교환)</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-primary" id="btn-p2p-offer">1) 방장: 초대 코드 생성</button>
+                <button type="button" class="btn btn-sm" id="btn-p2p-copy-local">${Icons.svg("copy", "svg-ic-sm")} 내 코드 복사</button>
+                <button type="button" class="btn btn-sm btn-danger" id="btn-p2p-close">연결 끊기</button>
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <label class="setting-label"><span>내 코드 (복사해서 상대방에게 전달)</span></label>
+                <textarea id="p2p-local-code" class="field is-mono" style="min-height:84px;font-size:0.75rem;" readonly placeholder="방장은 '초대 코드 생성', 참여자는 오른쪽에 초대 코드 붙여넣고 '응답 코드 생성'을 누르면 여기에 코드가 표시됩니다."></textarea>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <label class="setting-label"><span>상대방 코드 붙여넣기</span></label>
+                <textarea id="p2p-remote-code" class="field is-mono" style="min-height:84px;font-size:0.75rem;" placeholder="상대방에게 받은 초대 코드 또는 응답 코드를 여기에 붙여넣으세요."></textarea>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-primary" id="btn-p2p-answer">2) 참여자: 응답 코드 생성</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="btn-p2p-complete">3) 방장: 응답 적용(연결 완료)</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="split-pane">
+            <div class="pane-box">
+              <div class="pane-head"><strong>P2P 직통 파일 드롭존 (최대 100MB)</strong></div>
+              <div id="p2p-drop-zone" class="drop-zone-box is-disabled">
+                <div style="margin-bottom:6px;">${Icons.svg("upload", "svg-ic-lg")}</div>
+                <strong>P2P 연결 완료 후 파일을 끌어다 놓거나 클릭하세요</strong>
+                <div style="font-size:0.78rem;color:var(--text-3);margin-top:4px;">중계 서버를 거치지 않고 브라우저끼리 암호화 직접 전송</div>
+              </div>
+              <input type="file" id="p2p-file-input" multiple class="hidden" />
+              <div class="pane-head"><strong>보낸 파일</strong></div>
+              <div id="p2p-send-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+              <div class="pane-head"><strong>받은 파일</strong></div>
+              <div id="p2p-recv-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+            </div>
+
+            <div class="pane-box">
+              <div class="pane-head"><strong>P2P 직통 채팅</strong></div>
+              <div id="p2p-chat-feed" class="chat-feed"></div>
+              <div style="display:flex;gap:6px;">
+                <input id="p2p-chat-input" class="field" placeholder="메시지 입력 후 Enter" />
+                <button type="button" class="btn btn-primary" id="btn-p2p-chat-send">전송</button>
+              </div>
             </div>
           </div>
         </div>
       `;
       wireToolHeader(root);
 
+      const paneHub = root.querySelector("#drop-pane-hub");
+      const paneP2p = root.querySelector("#drop-pane-p2p");
+      switchDropModeFn = (mode) => {
+        const isP2p = mode === "p2p";
+        paneHub.classList.toggle("hidden", isP2p);
+        paneP2p.classList.toggle("hidden", !isP2p);
+        root.querySelectorAll("[data-drop-mode]").forEach((b) => {
+          b.classList.toggle(
+            "is-active",
+            b.dataset.dropMode === (isP2p ? "p2p" : "hub"),
+          );
+        });
+      };
+      root.querySelectorAll("[data-drop-mode]").forEach((btn) => {
+        btn.onclick = () => switchDropModeFn(btn.dataset.dropMode);
+      });
+
+      /* ---- Wire Hub Share&Drop ---- */
       const hubBadge = root.querySelector("#drop-hub-badge");
       const roomBadge = root.querySelector("#drop-room-badge");
       const dropZone = root.querySelector("#drop-zone");
@@ -625,7 +1152,46 @@
       const chatFeed = root.querySelector("#drop-chat-feed");
       const chatInput = root.querySelector("#drop-chat-input");
 
-      const render = () => {
+      const renderTransferRows = (listEl, items, isRecv) => {
+        listEl.innerHTML = items.length
+          ? items
+              .map((t) => {
+                const count = isRecv ? t.received : t.sent;
+                const pct = Math.round(
+                  (count / Math.max(1, t.totalChunks)) * 100,
+                );
+                return `
+              <div class="transfer-row">
+                <div style="flex:1;min-width:0;">
+                  <strong>${App.escapeHtml(t.name)}</strong> <small>(${App.formatBytes(t.size)}${isRecv && t.from ? ` · ${App.escapeHtml(t.from)}` : ""})</small>
+                  <div class="progress-mini"><span style="width:${pct}%"></span></div>
+                </div>
+                ${
+                  isRecv && t.done && t.blobUrl
+                    ? `<a class="btn btn-sm btn-primary" href="${t.blobUrl}" download="${App.escapeHtml(t.name)}">다운로드</a>`
+                    : `<span class="badge ${t.done ? "badge-ok" : "badge-info"}">${t.done ? "완료" : `${pct}%`}</span>`
+                }
+              </div>
+            `;
+              })
+              .join("")
+          : `<div class="badge">${isRecv ? "받은 파일 없음" : "보낸 파일 없음"}</div>`;
+      };
+
+      const renderChatFeed = (feedEl, log) => {
+        feedEl.innerHTML = log.length
+          ? log
+              .map((m) =>
+                m.system
+                  ? `<div class="chat-msg is-system"><div class="chat-bubble">${App.escapeHtml(m.text)}</div></div>`
+                  : `<div class="chat-msg ${m.mine ? "is-user" : ""}"><small style="color:var(--text-3);margin:0 4px 2px;">${App.escapeHtml(m.from)}</small><div class="chat-bubble">${App.escapeHtml(m.text)}</div></div>`,
+              )
+              .join("")
+          : `<div class="todo-empty">연결 후 대화를 시작하세요.</div>`;
+        feedEl.scrollTop = feedEl.scrollHeight;
+      };
+
+      const renderHubDrop = () => {
         hubBadge.className = `badge ${hub.connected ? "badge-ok" : "badge-warn"}`;
         hubBadge.textContent = hub.connected
           ? `허브 연결됨 (${hub.endpoint?.display || ""})`
@@ -638,55 +1204,17 @@
           "is-disabled",
           !(hub.connected && hub.currentRoom),
         );
-
-        const sends = Array.from(hub.sendTransfers.values()).reverse();
-        sendList.innerHTML = sends.length
-          ? sends
-              .map((t) => {
-                const pct = Math.round(
-                  (t.sent / Math.max(1, t.totalChunks)) * 100,
-                );
-                return `
-              <div class="transfer-row">
-                <div style="flex:1;min-width:0;">
-                  <strong>${App.escapeHtml(t.name)}</strong> <small>(${App.formatBytes(t.size)})</small>
-                  <div class="progress-mini"><span style="width:${pct}%"></span></div>
-                </div>
-                <span class="badge ${t.done ? "badge-ok" : "badge-info"}">${t.done ? "완료" : `${pct}%`}</span>
-              </div>
-            `;
-              })
-              .join("")
-          : `<div class="badge">보낸 파일 없음</div>`;
-
-        const recvs = Array.from(hub.recvTransfers.values()).reverse();
-        recvList.innerHTML = recvs.length
-          ? recvs
-              .map((t) => {
-                const pct = Math.round(
-                  (t.received / Math.max(1, t.totalChunks)) * 100,
-                );
-                return `
-              <div class="transfer-row">
-                <div style="flex:1;min-width:0;">
-                  <strong>${App.escapeHtml(t.name)}</strong> <small>(${App.formatBytes(t.size)} · ${App.escapeHtml(t.from)})</small>
-                  <div class="progress-mini"><span style="width:${pct}%"></span></div>
-                </div>
-                ${t.done && t.blobUrl ? `<a class="btn btn-sm btn-primary" href="${t.blobUrl}" download="${App.escapeHtml(t.name)}">다운로드</a>` : `<span class="badge badge-info">${pct}%</span>`}
-              </div>
-            `;
-              })
-              .join("")
-          : `<div class="badge">받은 파일 없음</div>`;
-
-        chatFeed.innerHTML = hub.chatLog
-          .map((m) =>
-            m.system
-              ? `<div class="chat-msg is-system"><div class="chat-bubble">${App.escapeHtml(m.text)}</div></div>`
-              : `<div class="chat-msg ${m.mine ? "is-user" : ""}"><small style="color:var(--text-3);margin:0 4px 2px;">${App.escapeHtml(m.from)}</small><div class="chat-bubble">${App.escapeHtml(m.text)}</div></div>`,
-          )
-          .join("");
-        chatFeed.scrollTop = chatFeed.scrollHeight;
+        renderTransferRows(
+          sendList,
+          Array.from(hub.sendTransfers.values()).reverse(),
+          false,
+        );
+        renderTransferRows(
+          recvList,
+          Array.from(hub.recvTransfers.values()).reverse(),
+          true,
+        );
+        renderChatFeed(chatFeed, hub.chatLog);
       };
 
       root.querySelector("#btn-drop-goto-center").onclick = () =>
@@ -776,10 +1304,102 @@
         }
       });
 
-      hub.listeners.add(render);
-      render();
+      /* ---- Wire Serverless WebRTC P2P ---- */
+      const p2pBadge = root.querySelector("#p2p-status-badge");
+      const p2pLocalEl = root.querySelector("#p2p-local-code");
+      const p2pRemoteEl = root.querySelector("#p2p-remote-code");
+      const p2pDropZone = root.querySelector("#p2p-drop-zone");
+      const p2pFileInput = root.querySelector("#p2p-file-input");
+      const p2pSendList = root.querySelector("#p2p-send-list");
+      const p2pRecvList = root.querySelector("#p2p-recv-list");
+      const p2pChatFeed = root.querySelector("#p2p-chat-feed");
+      const p2pChatInput = root.querySelector("#p2p-chat-input");
+
+      const renderP2p = () => {
+        p2pBadge.className = `badge ${p2p.state === "open" ? "badge-ok" : p2p.state === "idle" ? "" : "badge-warn"}`;
+        p2pBadge.textContent = p2p.statusText;
+        p2pLocalEl.value = p2p.localCode;
+        p2pDropZone.classList.toggle("is-disabled", p2p.state !== "open");
+        renderTransferRows(
+          p2pSendList,
+          Array.from(p2p.sendTransfers.values()).reverse(),
+          false,
+        );
+        renderTransferRows(
+          p2pRecvList,
+          Array.from(p2p.recvTransfers.values()).reverse(),
+          true,
+        );
+        renderChatFeed(p2pChatFeed, p2p.chatLog);
+      };
+
+      root.querySelector("#btn-p2p-offer").onclick = () => p2pCreateOffer();
+      root.querySelector("#btn-p2p-copy-local").onclick = async () => {
+        if (!p2p.localCode) {
+          UI.showToast("먼저 초대 코드 또는 응답 코드를 생성하세요.", "warn");
+          return;
+        }
+        await App.copyText(p2p.localCode);
+        UI.showToast("내 P2P 연결 코드를 복사했습니다.", "success");
+      };
+      root.querySelector("#btn-p2p-answer").onclick = () => {
+        if (!p2pRemoteEl.value.trim()) {
+          UI.showToast("방장에게 받은 초대 코드를 먼저 붙여넣으세요.", "warn");
+          return;
+        }
+        p2pAcceptOffer(p2pRemoteEl.value);
+      };
+      root.querySelector("#btn-p2p-complete").onclick = () => {
+        if (!p2pRemoteEl.value.trim()) {
+          UI.showToast(
+            "참여자에게 받은 응답 코드를 먼저 붙여넣으세요.",
+            "warn",
+          );
+          return;
+        }
+        p2pCompleteWithAnswer(p2pRemoteEl.value);
+      };
+      root.querySelector("#btn-p2p-close").onclick = () => closeP2p(false);
+
+      p2pDropZone.onclick = () => {
+        if (p2p.state === "open") p2pFileInput.click();
+      };
+      p2pFileInput.onchange = (e) => {
+        p2pSendFiles(e.target.files);
+        p2pFileInput.value = "";
+      };
+      p2pDropZone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        p2pDropZone.classList.add("is-dragging");
+      });
+      p2pDropZone.addEventListener("dragleave", () =>
+        p2pDropZone.classList.remove("is-dragging"),
+      );
+      p2pDropZone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        p2pDropZone.classList.remove("is-dragging");
+        p2pSendFiles(e.dataTransfer?.files);
+      });
+
+      const sendP2pMsg = () => {
+        const text = p2pChatInput.value.trim();
+        if (!text) return;
+        if (p2pSendChat(text)) p2pChatInput.value = "";
+      };
+      root.querySelector("#btn-p2p-chat-send").onclick = sendP2pMsg;
+      p2pChatInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          sendP2pMsg();
+        }
+      });
+
+      hub.listeners.add(renderHubDrop);
+      p2p.listeners.add(renderP2p);
+      renderHubDrop();
+      renderP2p();
     },
   });
 
-  window.GoodEtcLanHub = { hub, connectHub, disconnectHub };
+  window.GoodEtcLanHub = { hub, p2p, connectHub, disconnectHub, closeP2p };
 })();

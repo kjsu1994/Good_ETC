@@ -94,7 +94,9 @@ docker compose --profile tunnel up -d
 ### GitHub Pages 및 온라인 멀티플레이어 연결
 
 - **솔로 모드(서버 불필요)**: GitHub Pages(`https://<아이디>.github.io/Good_ETC/`)에 저장소를 정적 배포하면 대시보드와 게임 8종 혼자하기(LAN 아레나 훈련장, 포트리스, 웨이브 디펜스, 파티 4종, 서약의 연대기 RPG)가 추가 서버 없이 브라우저에서 바로 동작합니다.
-- **온라인 실시간 멀티(`wss://`)**: HTTPS 페이지(GitHub Pages)에서는 보안 정책상 평문 `ws://IP:7000` 연결이 차단됩니다. `game/server.py`를 Cloudflare Tunnel(`docker compose --profile tunnel up -d`)이나 무료 Python 호스팅(Render/Fly.io 등)에 올린 뒤, 대시보드의 게임 패널 또는 통합 입장 센터 호스트 입력창에 `wss://서버도메인`을 입력하면 온라인 멀티플레이어와 Share&Drop을 그대로 사용할 수 있습니다.
+- **서버 없는 P2P 직접 파일공유·채팅 (WebRTC)**: `Share&Drop`의 **서버 없는 P2P 직접 연결** 탭에서는 파이썬·EXE·클라우드 서버 없이 브라우저끼리 초대/응답 코드 교환만으로 최대 100MB 파일 전송과 실시간 채팅이 가능합니다.
+- **무료 클라우드 1회 배포 (`render.yaml`, 멀티 7종 + 파일공유 전부 지원)**: 저장소에 포함된 `render.yaml`을 [Render Blueprint](https://dashboard.render.com/blueprints)에 연결해 한 번 배포하면 고정 `wss://도메인`이 발급됩니다. 통합 입장 센터에 해당 도메인을 **클라우드 기본값 저장**해두면 이후 내 PC에서 EXE·파이썬·터널을 전혀 켜지 않아도 GitHub Pages에서 멀티 게임 7종과 Share&Drop을 바로 이용할 수 있습니다. (무료 플랜 절전 시 통합 입장 센터에서 `/health`로 자동 깨우기 지원)
+- **로컬 / 사내망 PC IP 직접 접속**: 같은 Wi-Fi·사내망에서는 클라우드나 터널 없이 `GoodETC_Launcher.exe` 또는 `python game/server.py --host 0.0.0.0 --port 7000`을 실행하고 `http://<호스트IP>:7000/`으로 접속하면 기존과 동일하게 즉시 동작합니다.
 
 MinIO와 Oracle XE까지 함께 쓰려면 전체 서비스를 실행합니다.
 

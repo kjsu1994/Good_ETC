@@ -138,8 +138,22 @@
     }
 
     const explicitServer = params.get("server");
-    const rawHost = String(params.get("host") || "").trim();
+    let rawHost = String(params.get("host") || "").trim();
     const rawPort = String(params.get("port") || "").trim();
+    if (
+      !explicitServer &&
+      !rawHost &&
+      String(window.location.hostname || "")
+        .toLowerCase()
+        .endsWith(".github.io")
+    ) {
+      try {
+        const savedCloud = String(
+          window.localStorage.getItem("goodetc_cloud_hub_host_v1") || "",
+        ).trim();
+        if (savedCloud) rawHost = savedCloud;
+      } catch {}
+    }
     let origin = "";
 
     if (explicitServer) {

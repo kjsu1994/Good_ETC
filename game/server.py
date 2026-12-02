@@ -3856,6 +3856,23 @@ class ArenaServer:
     ) -> None:
         parsed = urlparse(request_path)
         path = unquote(parsed.path)
+        if path == "/health":
+            payload = json.dumps(
+                {
+                    "ok": True,
+                    "service": "good-etc-hub",
+                    "rooms": len(self.hub_rooms),
+                    "clients": len(self.hub_clients),
+                }
+            ).encode("utf-8")
+            await self.write_response(
+                writer,
+                200,
+                b"" if method.upper() == "HEAD" else payload,
+                "application/json; charset=utf-8",
+                extra_headers=["Access-Control-Allow-Origin: *"],
+            )
+            return
         if path == "/home.html":
             location = "/index.html" + (f"?{parsed.query}" if parsed.query else "")
             await self.write_response(
@@ -5538,7 +5555,9 @@ async def main() -> None:
     parser = argparse.ArgumentParser(description="Run the LAN Arena server.")
     parser.add_argument("--host", default=os.environ.get("LAN_ARENA_HOST", "0.0.0.0"))
     parser.add_argument(
-        "--port", type=int, default=int(os.environ.get("LAN_ARENA_PORT", "7000"))
+        "--port",
+        type=int,
+        default=int(os.environ.get("PORT") or os.environ.get("LAN_ARENA_PORT") or "7000"),
     )
     args = parser.parse_args()
 

@@ -70,6 +70,7 @@
     ],
     mount(root, { buildToolHeader, wireToolHeader }) {
       const env = App.detectAppEnvironment();
+      const savedCloud = App.getCloudHubHost();
       const catalog = getCatalog();
       let selectedGame = catalog[0]?.id || "arena";
 
@@ -107,8 +108,8 @@
           </div>
           <div class="form-grid-2">
             <div>
-              <label class="setting-label"><span>멀티 서버 호스트 (로컬 IP 또는 wss:// 터널)</span></label>
-              <input id="game-host-in" class="field is-mono" value="${App.escapeHtml(env.needsWss ? "" : env.defaultHost || "127.0.0.1")}" placeholder="${env.needsWss ? "예: wss://xxxx.trycloudflare.com" : "예: 192.168.1.50"}" />
+              <label class="setting-label"><span>멀티 서버 호스트 (로컬 IP 또는 클라우드 Render 도메인)</span></label>
+              <input id="game-host-in" class="field is-mono" value="${App.escapeHtml(env.needsWss ? savedCloud : env.defaultHost || "127.0.0.1")}" placeholder="${env.needsWss ? "예: good-etc-hub.onrender.com" : "예: 192.168.1.50"}" />
             </div>
             <div>
               <label class="setting-label"><span>포트 (기본 7000, wss는 443)</span></label>

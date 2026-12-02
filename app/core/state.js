@@ -46,7 +46,11 @@
     logPrefix: "analysis_log_",
     patternPrefix: "analysis_pattern_",
     timelinePrefix: "analysis_timeline_",
+    cloudHubHost: "goodetc_cloud_hub_host_v1",
   };
+
+  // Optional default Render/cloud hub domain for GitHub Pages users (set after 1-click Render deploy)
+  const DEFAULT_CLOUD_HUB_HOST = "";
 
   const DEFAULT_UI_PREFS = {
     accent: "#10b981",
@@ -632,8 +636,65 @@
     window.dispatchEvent(new CustomEvent("goodetc:app-refresh"));
   });
 
+  function getCloudHubHost() {
+    const saved = String(
+      storage.get(STORAGE_KEYS.cloudHubHost, "") || "",
+    ).trim();
+    return saved || DEFAULT_CLOUD_HUB_HOST;
+  }
+
+  function setCloudHubHost(raw) {
+    const clean = String(raw || "")
+      .trim()
+      .replace(/^https?:\/\//i, "")
+      .replace(/^wss?:\/\//i, "")
+      .replace(/\/.*$/, "");
+    if (!clean) {
+      storage.remove(STORAGE_KEYS.cloudHubHost);
+      return "";
+    }
+    storage.set(STORAGE_KEYS.cloudHubHost, clean);
+    return clean;
+  }
+
+  async function wakeCloudServer(endpoint, onStatus) {
+    if (!endpoint || !endpoint.httpUrl)
+      return { ok: false, error: "주소 없음" };
+    const url = `${endpoint.httpUrl}/health`;
+    if (typeof onStatus === "function")
+      onStatus("서버 상태 확인 / 깨우는 중...");
+    const ctrl =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 38000) : null;
+    try {
+      const t0 = performance.now();
+      const res = await fetch(url, {
+        method: "GET",
+        mode: "cors",
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json().catch(() => ({ ok: true }));
+      return {
+        ok: true,
+        elapsedMs: Math.round(performance.now() - t0),
+        rooms: data.rooms ?? 0,
+        clients: data.clients ?? 0,
+      };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      return {
+        ok: false,
+        error: err.name === "AbortError" ? "응답 시간 초과" : err.message,
+      };
+    }
+  }
+
   window.GoodEtcApp = {
     STORAGE_KEYS,
+    DEFAULT_CLOUD_HUB_HOST,
     DEFAULT_UI_PREFS,
     UI_PRESETS,
     ACCENT_SWATCHES,
@@ -654,6 +715,9 @@
     detectAppEnvironment,
     gameBaseDirHref,
     parseNetworkEndpoint,
+    getCloudHubHost,
+    setCloudHubHost,
+    wakeCloudServer,
     getTheme,
     applyTheme,
     toggleTheme,
