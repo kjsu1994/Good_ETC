@@ -1126,34 +1126,91 @@
           </div>
         </div>
 
-        <!-- Mode B: Serverless WebRTC P2P Direct Mode -->
+        <!-- Mode B: Serverless WebRTC P2P Direct Mode (Guided Role Wizard) -->
         <div id="drop-pane-p2p" class="${defaultMode === "p2p" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:14px;flex:1;">
           <div class="stat-strip">
             <span class="badge badge-info">서버 · 파이썬 · EXE 불필요</span>
             <span class="badge" id="p2p-status-badge">대기 중</span>
           </div>
 
-          <div class="pane-box">
+          <!-- Connected Compact Banner (auto-replaces wizard when connected) -->
+          <div id="p2p-connected-bar" class="p2p-connected-bar hidden">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="badge badge-ok">연결 완료</span>
+              <strong>상대방과 P2P 직통 연결되었습니다! 아래에서 바로 파일 전송과 채팅을 시작하세요.</strong>
+            </div>
+            <button type="button" class="btn btn-sm btn-danger" id="btn-p2p-close-bar">연결 끊기</button>
+          </div>
+
+          <!-- Role-Split Guided Connection Wizard -->
+          <div id="p2p-wizard" class="pane-box">
             <div class="pane-head">
-              <strong>P2P 직통 연결 (1:1 코드 교환)</strong>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-sm btn-primary" id="btn-p2p-offer">1) 방장: 초대 코드 생성</button>
-                <button type="button" class="btn btn-sm" id="btn-p2p-copy-local">${Icons.svg("copy", "svg-ic-sm")} 내 코드 복사</button>
-                <button type="button" class="btn btn-sm btn-danger" id="btn-p2p-close">연결 끊기</button>
+              <strong>1단계: 먼저 내 역할을 선택하세요</strong>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-p2p-reset">처음부터 다시</button>
+            </div>
+            <div class="p2p-role-grid">
+              <button type="button" class="p2p-role-card is-active" data-p2p-role="host">
+                <strong>${Icons.svg("rocket", "svg-ic-sm")} 방장 (초대 만들기)</strong>
+                <small>내가 먼저 초대 코드를 만들고, 상대방이 보내준 응답 코드를 입력해 연결합니다.</small>
+              </button>
+              <button type="button" class="p2p-role-card" data-p2p-role="guest">
+                <strong>${Icons.svg("users", "svg-ic-sm")} 참여자 (초대 코드 받음)</strong>
+                <small>방장에게 받은 초대 코드를 붙여넣고, 생성된 응답 코드를 방장에게 보내 연결합니다.</small>
+              </button>
+            </div>
+
+            <!-- Host Flow (Only visible when Host is selected) -->
+            <div id="p2p-flow-host" class="p2p-steps">
+              <div class="p2p-step-card is-current" id="p2p-host-step1">
+                <div class="p2p-step-head">
+                  <span class="p2p-step-num">1</span>
+                  <strong>초대 코드 만들어 상대방에게 보내기</strong>
+                </div>
+                <p class="p2p-step-desc">아래 버튼을 눌러 초대 코드를 생성한 뒤, 복사해서 카톡·메신저로 참여자에게 보내주세요.</p>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary" id="btn-p2p-offer">초대 코드 만들기</button>
+                  <button type="button" class="btn" id="btn-p2p-copy-offer" disabled>${Icons.svg("copy", "svg-ic-sm")} 초대 코드 복사</button>
+                </div>
+                <textarea id="p2p-host-offer-code" class="field is-mono" style="min-height:66px;font-size:0.74rem;" readonly placeholder="'초대 코드 만들기'를 누르면 여기에 코드가 생성됩니다."></textarea>
+              </div>
+
+              <div class="p2p-step-card is-muted" id="p2p-host-step2">
+                <div class="p2p-step-head">
+                  <span class="p2p-step-num">2</span>
+                  <strong>참여자의 '응답 코드' 붙여넣고 연결 완료</strong>
+                </div>
+                <p class="p2p-step-desc">참여자가 보내준 응답 코드를 아래 칸에 붙여넣고 버튼을 누르면 즉시 연결됩니다.</p>
+                <textarea id="p2p-host-answer-in" class="field is-mono" style="min-height:66px;font-size:0.74rem;" placeholder="참여자에게 받은 응답 코드를 여기에 붙여넣으세요."></textarea>
+                <div>
+                  <button type="button" class="btn btn-primary" id="btn-p2p-complete">연결 완료하기</button>
+                </div>
               </div>
             </div>
-            <div class="form-grid-2">
-              <div style="display:flex;flex-direction:column;gap:6px;">
-                <label class="setting-label"><span>내 코드 (복사해서 상대방에게 전달)</span></label>
-                <textarea id="p2p-local-code" class="field is-mono" style="min-height:84px;font-size:0.75rem;" readonly placeholder="방장은 '초대 코드 생성', 참여자는 오른쪽에 초대 코드 붙여넣고 '응답 코드 생성'을 누르면 여기에 코드가 표시됩니다."></textarea>
-              </div>
-              <div style="display:flex;flex-direction:column;gap:6px;">
-                <label class="setting-label"><span>상대방 코드 붙여넣기</span></label>
-                <textarea id="p2p-remote-code" class="field is-mono" style="min-height:84px;font-size:0.75rem;" placeholder="상대방에게 받은 초대 코드 또는 응답 코드를 여기에 붙여넣으세요."></textarea>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-sm btn-primary" id="btn-p2p-answer">2) 참여자: 응답 코드 생성</button>
-                  <button type="button" class="btn btn-sm btn-primary" id="btn-p2p-complete">3) 방장: 응답 적용(연결 완료)</button>
+
+            <!-- Guest Flow (Only visible when Guest is selected) -->
+            <div id="p2p-flow-guest" class="p2p-steps hidden">
+              <div class="p2p-step-card is-current" id="p2p-guest-step1">
+                <div class="p2p-step-head">
+                  <span class="p2p-step-num">1</span>
+                  <strong>방장의 '초대 코드' 붙여넣기</strong>
                 </div>
+                <p class="p2p-step-desc">방장이 보내준 초대 코드를 아래 칸에 붙여넣고 '응답 코드 만들기'를 누르세요.</p>
+                <textarea id="p2p-guest-offer-in" class="field is-mono" style="min-height:66px;font-size:0.74rem;" placeholder="방장에게 받은 초대 코드를 여기에 붙여넣으세요."></textarea>
+                <div>
+                  <button type="button" class="btn btn-primary" id="btn-p2p-answer">응답 코드 만들기</button>
+                </div>
+              </div>
+
+              <div class="p2p-step-card is-muted" id="p2p-guest-step2">
+                <div class="p2p-step-head">
+                  <span class="p2p-step-num">2</span>
+                  <strong>생성된 '응답 코드'를 방장에게 보내기</strong>
+                </div>
+                <p class="p2p-step-desc">아래 응답 코드를 복사해 방장에게 보내세요. 방장이 적용하면 자동으로 연결됩니다!</p>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary" id="btn-p2p-copy-answer" disabled>${Icons.svg("copy", "svg-ic-sm")} 응답 코드 복사</button>
+                </div>
+                <textarea id="p2p-guest-answer-code" class="field is-mono" style="min-height:66px;font-size:0.74rem;" readonly placeholder="1단계 완료 후 여기에 응답 코드가 생성됩니다."></textarea>
               </div>
             </div>
           </div>
@@ -1373,22 +1430,70 @@
         }
       });
 
-      /* ---- Wire Serverless WebRTC P2P ---- */
+      /* ---- Wire Serverless WebRTC P2P (Role-Split Guided Wizard) ---- */
       const p2pBadge = root.querySelector("#p2p-status-badge");
-      const p2pLocalEl = root.querySelector("#p2p-local-code");
-      const p2pRemoteEl = root.querySelector("#p2p-remote-code");
+      const p2pWizard = root.querySelector("#p2p-wizard");
+      const p2pConnectedBar = root.querySelector("#p2p-connected-bar");
+      const flowHost = root.querySelector("#p2p-flow-host");
+      const flowGuest = root.querySelector("#p2p-flow-guest");
+      const hostStep1 = root.querySelector("#p2p-host-step1");
+      const hostStep2 = root.querySelector("#p2p-host-step2");
+      const guestStep1 = root.querySelector("#p2p-guest-step1");
+      const guestStep2 = root.querySelector("#p2p-guest-step2");
+      const hostOfferCode = root.querySelector("#p2p-host-offer-code");
+      const hostAnswerIn = root.querySelector("#p2p-host-answer-in");
+      const guestOfferIn = root.querySelector("#p2p-guest-offer-in");
+      const guestAnswerCode = root.querySelector("#p2p-guest-answer-code");
+      const copyOfferBtn = root.querySelector("#btn-p2p-copy-offer");
+      const copyAnswerBtn = root.querySelector("#btn-p2p-copy-answer");
       const p2pDropZone = root.querySelector("#p2p-drop-zone");
       const p2pFileInput = root.querySelector("#p2p-file-input");
       const p2pSendList = root.querySelector("#p2p-send-list");
       const p2pRecvList = root.querySelector("#p2p-recv-list");
       const p2pChatFeed = root.querySelector("#p2p-chat-feed");
       const p2pChatInput = root.querySelector("#p2p-chat-input");
+      let selectedUiRole = "host";
+
+      const setUiRole = (role) => {
+        selectedUiRole = role === "guest" ? "guest" : "host";
+        root.querySelectorAll("[data-p2p-role]").forEach((btn) => {
+          btn.classList.toggle(
+            "is-active",
+            btn.dataset.p2pRole === selectedUiRole,
+          );
+        });
+        flowHost.classList.toggle("hidden", selectedUiRole !== "host");
+        flowGuest.classList.toggle("hidden", selectedUiRole !== "guest");
+      };
+
+      root.querySelectorAll("[data-p2p-role]").forEach((btn) => {
+        btn.onclick = () => setUiRole(btn.dataset.p2pRole);
+      });
 
       const renderP2p = () => {
-        p2pBadge.className = `badge ${p2p.state === "open" ? "badge-ok" : p2p.state === "idle" ? "" : "badge-warn"}`;
+        const isOpen = p2p.state === "open";
+        p2pBadge.className = `badge ${isOpen ? "badge-ok" : p2p.state === "idle" ? "" : "badge-warn"}`;
         p2pBadge.textContent = p2p.statusText;
-        p2pLocalEl.value = p2p.localCode;
-        p2pDropZone.classList.toggle("is-disabled", p2p.state !== "open");
+        p2pWizard.classList.toggle("hidden", isOpen);
+        p2pConnectedBar.classList.toggle("hidden", !isOpen);
+
+        const hasHostOffer = p2p.role === "host" && Boolean(p2p.localCode);
+        hostOfferCode.value = hasHostOffer ? p2p.localCode : "";
+        copyOfferBtn.disabled = !hasHostOffer;
+        hostStep1.classList.toggle("is-done", hasHostOffer);
+        hostStep1.classList.toggle("is-current", !hasHostOffer);
+        hostStep2.classList.toggle("is-current", hasHostOffer);
+        hostStep2.classList.toggle("is-muted", !hasHostOffer);
+
+        const hasGuestAnswer = p2p.role === "guest" && Boolean(p2p.localCode);
+        guestAnswerCode.value = hasGuestAnswer ? p2p.localCode : "";
+        copyAnswerBtn.disabled = !hasGuestAnswer;
+        guestStep1.classList.toggle("is-done", hasGuestAnswer);
+        guestStep1.classList.toggle("is-current", !hasGuestAnswer);
+        guestStep2.classList.toggle("is-current", hasGuestAnswer);
+        guestStep2.classList.toggle("is-muted", !hasGuestAnswer);
+
+        p2pDropZone.classList.toggle("is-disabled", !isOpen);
         renderTransferRows(
           p2pSendList,
           Array.from(p2p.sendTransfers.values()).reverse(),
@@ -1402,33 +1507,58 @@
         renderChatFeed(p2pChatFeed, p2p.chatLog);
       };
 
-      root.querySelector("#btn-p2p-offer").onclick = () => p2pCreateOffer();
-      root.querySelector("#btn-p2p-copy-local").onclick = async () => {
-        if (!p2p.localCode) {
-          UI.showToast("먼저 초대 코드 또는 응답 코드를 생성하세요.", "warn");
-          return;
-        }
-        await App.copyText(p2p.localCode);
-        UI.showToast("내 P2P 연결 코드를 복사했습니다.", "success");
+      root.querySelector("#btn-p2p-offer").onclick = () => {
+        setUiRole("host");
+        p2pCreateOffer();
       };
-      root.querySelector("#btn-p2p-answer").onclick = () => {
-        if (!p2pRemoteEl.value.trim()) {
-          UI.showToast("방장에게 받은 초대 코드를 먼저 붙여넣으세요.", "warn");
-          return;
-        }
-        p2pAcceptOffer(p2pRemoteEl.value);
+      copyOfferBtn.onclick = async () => {
+        if (!hostOfferCode.value) return;
+        await App.copyText(hostOfferCode.value);
+        UI.showToast(
+          "초대 코드를 복사했습니다! 카톡/메신저로 참여자에게 보내세요.",
+          "success",
+          3200,
+        );
+        hostAnswerIn.focus();
       };
       root.querySelector("#btn-p2p-complete").onclick = () => {
-        if (!p2pRemoteEl.value.trim()) {
+        if (!hostAnswerIn.value.trim()) {
           UI.showToast(
             "참여자에게 받은 응답 코드를 먼저 붙여넣으세요.",
             "warn",
           );
+          hostAnswerIn.focus();
           return;
         }
-        p2pCompleteWithAnswer(p2pRemoteEl.value);
+        p2pCompleteWithAnswer(hostAnswerIn.value);
       };
-      root.querySelector("#btn-p2p-close").onclick = () => closeP2p(false);
+
+      root.querySelector("#btn-p2p-answer").onclick = () => {
+        setUiRole("guest");
+        if (!guestOfferIn.value.trim()) {
+          UI.showToast("방장에게 받은 초대 코드를 먼저 붙여넣으세요.", "warn");
+          guestOfferIn.focus();
+          return;
+        }
+        p2pAcceptOffer(guestOfferIn.value);
+      };
+      copyAnswerBtn.onclick = async () => {
+        if (!guestAnswerCode.value) return;
+        await App.copyText(guestAnswerCode.value);
+        UI.showToast(
+          "응답 코드를 복사했습니다! 방장에게 보내면 자동으로 연결됩니다.",
+          "success",
+          3200,
+        );
+      };
+
+      const resetWizard = () => {
+        hostAnswerIn.value = "";
+        guestOfferIn.value = "";
+        closeP2p(false);
+      };
+      root.querySelector("#btn-p2p-reset").onclick = resetWizard;
+      root.querySelector("#btn-p2p-close-bar").onclick = resetWizard;
 
       p2pDropZone.onclick = () => {
         if (p2p.state === "open") p2pFileInput.click();
