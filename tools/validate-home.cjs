@@ -89,6 +89,7 @@ const appJsFiles = [
   "app/tools/game-launcher.js",
   "app/tools/markdown.js",
   "app/tools/api-tester.js",
+  "app/tools/data-studio.js",
   "app/tools/dev-tools.js",
   "app/tools/wpf-workbench.js",
   "app/tools/log-workbench.js",
@@ -254,7 +255,131 @@ assert(
   "Unsafe Markdown URL allowed.",
 );
 
-// 7. Verify key runtime & environment-guide markers exist across app modules
+// 7. Execute Studio Tools v4 unit tests (cURL, Data Studio, JWT/Cron/HEX, Log Top Errors, WPF XAML/MVVM)
+const v4Win = {
+  GoodEtcApp: {
+    escapeHtml: mockWindow.GoodEtcApp.escapeHtml,
+    normalizeUrl: (u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`),
+    encodeBase64Text: (s) => Buffer.from(String(s), "utf8").toString("base64"),
+    decodeBase64Text: (s) => Buffer.from(String(s), "base64").toString("utf8"),
+  },
+  GoodEtcIcons: { svg: () => "" },
+  GoodEtcUI: { registerTool: () => {}, registerToolAlias: () => {} },
+};
+for (const rel of [
+  "app/tools/api-tester.js",
+  "app/tools/data-studio.js",
+  "app/tools/dev-tools.js",
+  "app/tools/log-workbench.js",
+  "app/tools/wpf-workbench.js",
+]) {
+  new Function("window", fs.readFileSync(path.join(rootDir, rel), "utf8"))(
+    v4Win,
+  );
+}
+
+// 7a. cURL parser
+const parsedCurl = v4Win.GoodEtcApi.parseCurlCommand(
+  `curl 'https://api.example.com/v1/users?page=2' -X POST -H 'Authorization: Bearer tok123' -H 'X-App: GoodETC' --data-raw '{"ok":true}'`,
+);
+assert(parsedCurl.method === "POST", "cURL method parse failed.");
+assert(
+  parsedCurl.url === "https://api.example.com/v1/users",
+  "cURL URL parse failed.",
+);
+assert(parsedCurl.query === "page=2", "cURL query parse failed.");
+assert(
+  parsedCurl.authType === "bearer" && parsedCurl.bearer === "tok123",
+  "cURL Bearer parse failed.",
+);
+assert(parsedCurl.headers["X-App"] === "GoodETC", "cURL header parse failed.");
+
+// 7b. Data Studio (JSON -> C#, TS, CSV, sorted diff)
+const csOut = v4Win.GoodEtcDataStudio.jsonToCSharp({
+  user_id: 1,
+  name: "Kim",
+  tags: ["a"],
+});
+assert(
+  csOut.includes("public class RootDto") &&
+    csOut.includes('[JsonPropertyName("user_id")]') &&
+    csOut.includes("public List<string> Tags"),
+  "JSON to C# generator failed.",
+);
+const tsOut = v4Win.GoodEtcDataStudio.jsonToTypeScript({
+  id: 1,
+  active: true,
+});
+assert(
+  tsOut.includes("export interface RootData") &&
+    tsOut.includes("active: boolean;"),
+  "JSON to TypeScript generator failed.",
+);
+const csvOut = v4Win.GoodEtcDataStudio.jsonToCsv([
+  { a: 1, b: "x,y" },
+  { a: 2, b: "z" },
+]);
+assert(csvOut.includes('"x,y"'), "JSON to CSV escaping failed.");
+
+// 7c. Dev Toolkit (JWT, Cron, Checksums)
+const b64u = (o) =>
+  Buffer.from(JSON.stringify(o))
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+const jwtDec = v4Win.GoodEtcDevTools.decodeJwtToken(
+  `${b64u({ alg: "HS256", typ: "JWT" })}.${b64u({ sub: "42", exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`,
+);
+assert(
+  jwtDec.header.alg === "HS256" &&
+    jwtDec.payload.sub === "42" &&
+    !jwtDec.isExpired,
+  "JWT decoder failed.",
+);
+const cronTxt = v4Win.GoodEtcDevTools.explainCronExpression("0 9 * * 1-5");
+assert(
+  cronTxt.includes("평일") && cronTxt.includes("9시"),
+  "Cron explainer failed.",
+);
+const cronRuns = v4Win.GoodEtcDevTools.getNextCronRuns("*/15 * * * *", 5);
+assert(cronRuns.length === 5, "Cron next runs generator failed.");
+const csHex = v4Win.GoodEtcDevTools.computeChecksums([0xaa, 0x55, 0x01]);
+assert(
+  csHex.xor === "FE" && csHex.sum8 === "00",
+  "HEX checksum calculation failed.",
+);
+
+// 7d. Log Top Errors grouping
+const topErrs = v4Win.GoodEtcLogWorkbench.groupTopErrors([
+  "2026-12-02 09:00:01 [ERROR] Timeout req=550e8400-e29b-41d4-a716-446655440000",
+  "2026-12-02 09:00:05 [ERROR] Timeout req=6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+]);
+assert(
+  topErrs.length === 1 && topErrs[0].count === 2,
+  "Log Top Errors deduplication failed.",
+);
+
+// 7e. WPF Grid XAML + MVVM Async/ObservableCollection
+const gridXaml = v4Win.GoodEtcWpf.generateGridXaml("240, *", "56, *");
+assert(
+  gridXaml.includes('<ColumnDefinition Width="240" />') &&
+    gridXaml.includes('<RowDefinition Height="56" />'),
+  "WPF Grid XAML generator failed.",
+);
+const mvvmCode = v4Win.GoodEtcWpf.generateMvvmSnippet(
+  "OrderVM",
+  "toolkit",
+  "ObservableCollection<string> Orders",
+  "async Load",
+);
+assert(
+  mvvmCode.includes("ObservableCollection<string> Orders { get; } = new();") &&
+    mvvmCode.includes("private async Task LoadAsync()"),
+  "WPF MVVM ObservableCollection/async generator failed.",
+);
+
+// 8. Verify key runtime & environment-guide markers exist across app modules
 [
   "detectAppEnvironment",
   "parseNetworkEndpoint",
@@ -267,6 +392,8 @@ assert(
   "showToast",
   "showConfirm",
   "showPrompt",
+  "sendToTool",
+  "registerToolAlias",
   "ensureMarkdownLibs",
 ].forEach((marker) =>
   assert(

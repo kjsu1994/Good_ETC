@@ -24,6 +24,7 @@ const files = [
   "app/tools/dev-tools.js",
   "app/tools/markdown.js",
   "app/tools/api-tester.js",
+  "app/tools/data-studio.js",
   "app/tools/wpf-workbench.js",
   "app/tools/log-workbench.js",
   "app/tools/lan-center.js",

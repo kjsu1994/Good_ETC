@@ -796,6 +796,19 @@
         UI.showToast("메모를 TXT 파일로 저장했습니다.", "success");
       });
 
+    document.getElementById("btn-memo-md")?.addEventListener("click", () => {
+      const active = getActiveMemo(loadMemos());
+      UI.sendToTool("markdown", {
+        content: active.content,
+        title: `${active.title || "memo"}.md`,
+        toast: `'${active.title || "메모"}'를 마크다운 스튜디오로 불러왔습니다.`,
+      });
+    });
+
+    window.addEventListener("goodetc:memos-changed", () => {
+      renderMemos();
+    });
+
     const wideBtn = document.getElementById("btn-memo-wide");
     const focusBtn = document.getElementById("btn-memo-focus");
     wideBtn?.addEventListener("click", () => {

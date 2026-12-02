@@ -1,7 +1,8 @@
 /* =========================================================================
-   Good ETC Studio OS — 2-Pane API Request/Response Studio
-   Supports Auto Direct/Proxy (/api/http-request), Query/Headers/Auth/Body,
-   Pretty JSON response viewer, and masked request history persistence.
+   Good ETC Studio OS — API Studio (v4)
+   Features: Direct/Proxy auto-routing, cURL Import/Export, Saved Collections,
+   Auth/Headers/Query/Body tabs, Response size/timing badges, and 1-click
+   Cross-Tool Pipeline to Data Studio / Smart Diff / AI Assistant.
    ========================================================================= */
 (function () {
   "use strict";
@@ -9,6 +10,7 @@
   const App = window.GoodEtcApp;
   const Icons = window.GoodEtcIcons;
   const UI = window.GoodEtcUI;
+  const COLLECTION_KEY = "api_saved_collections_v1";
 
   function parseKeyValueLines(raw) {
     const out = {};
@@ -43,15 +45,165 @@
     return masked;
   }
 
+  function tokenizeShell(input) {
+    const normalized = String(input || "")
+      .replace(/\\\r?\n/g, " ")
+      .replace(/\^\r?\n/g, " ")
+      .trim();
+    const tokens = [];
+    let cur = "";
+    let quote = "";
+    for (let i = 0; i < normalized.length; i += 1) {
+      const ch = normalized[i];
+      if (quote) {
+        if (ch === "\\" && quote === '"' && i + 1 < normalized.length) {
+          cur += normalized[i + 1];
+          i += 1;
+        } else if (ch === quote) {
+          quote = "";
+        } else {
+          cur += ch;
+        }
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+      } else if (/\s/.test(ch)) {
+        if (cur) {
+          tokens.push(cur);
+          cur = "";
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) tokens.push(cur);
+    return tokens;
+  }
+
+  function parseCurlCommand(raw) {
+    const tokens = tokenizeShell(raw);
+    if (!tokens.length) throw new Error("cURL 명령어가 비어 있습니다.");
+    let method = "";
+    let url = "";
+    const headers = {};
+    const dataParts = [];
+    let authType = "none";
+    let bearer = "";
+    let basicUser = "";
+    let basicPass = "";
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (i === 0 && tok.toLowerCase() === "curl") continue;
+      if ((tok === "-X" || tok === "--request") && tokens[i + 1]) {
+        method = tokens[++i].toUpperCase();
+      } else if ((tok === "-H" || tok === "--header") && tokens[i + 1]) {
+        const hdr = tokens[++i];
+        const colon = hdr.indexOf(":");
+        if (colon > 0) {
+          const k = hdr.slice(0, colon).trim();
+          const v = hdr.slice(colon + 1).trim();
+          if (k.toLowerCase() === "authorization" && /^bearer\s+/i.test(v)) {
+            authType = "bearer";
+            bearer = v.replace(/^bearer\s+/i, "").trim();
+          } else {
+            headers[k] = v;
+          }
+        }
+      } else if (
+        [
+          "-d",
+          "--data",
+          "--data-raw",
+          "--data-binary",
+          "--data-urlencode",
+        ].includes(tok) &&
+        tokens[i + 1]
+      ) {
+        dataParts.push(tokens[++i]);
+      } else if ((tok === "-u" || tok === "--user") && tokens[i + 1]) {
+        const pair = tokens[++i];
+        const idx = pair.indexOf(":");
+        authType = "basic";
+        basicUser = idx >= 0 ? pair.slice(0, idx) : pair;
+        basicPass = idx >= 0 ? pair.slice(idx + 1) : "";
+      } else if (tok === "--url" && tokens[i + 1]) {
+        url = tokens[++i];
+      } else if (
+        !tok.startsWith("-") &&
+        !url &&
+        /^(https?:\/\/|[a-z0-9.-]+\.[a-z]{2,})/i.test(tok)
+      ) {
+        url = tok;
+      }
+    }
+
+    if (!url) throw new Error("cURL 명령어에서 요청 URL을 찾지 못했습니다.");
+    const body = dataParts.join("&");
+    if (!method) method = body ? "POST" : "GET";
+
+    let cleanUrl = url;
+    const queryLines = [];
+    try {
+      const parsed = new URL(App.normalizeUrl(url));
+      parsed.searchParams.forEach((v, k) => queryLines.push(`${k}=${v}`));
+      if (queryLines.length) {
+        parsed.search = "";
+        cleanUrl = parsed.toString();
+      }
+    } catch (_err) {
+      // keep raw URL
+    }
+
+    return {
+      method,
+      url: cleanUrl,
+      query: queryLines.join("\n"),
+      headers,
+      body,
+      authType,
+      bearer,
+      basicUser,
+      basicPass,
+    };
+  }
+
+  function buildCurlCommand(req) {
+    const esc = (s) => String(s || "").replace(/'/g, "'\\''");
+    const parts = [`curl -X ${req.method || "GET"} '${esc(req.url)}'`];
+    Object.entries(req.headers || {}).forEach(([k, v]) => {
+      parts.push(`  -H '${esc(`${k}: ${v}`)}'`);
+    });
+    if (req.body) {
+      parts.push(`  --data-raw '${esc(req.body)}'`);
+    }
+    return parts.join(" \\\n");
+  }
+
+  function formatBytes(bytes) {
+    const b = Number(bytes) || 0;
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
   UI.registerTool({
     id: "api",
-    title: "API 테스트 스튜디오",
-    shortTitle: "API 테스터",
+    title: "API 스튜디오",
+    shortTitle: "API 스튜디오",
     subtitle:
-      "HTTP 요청 구성, Direct/Proxy 자동 라우팅, 인증 헤더 마스킹 히스토리",
+      "HTTP 요청 테스트, cURL 가져오기/복사, 요청 컬렉션 저장, Direct/Proxy 자동 라우팅",
     group: "dev",
     icon: "plug",
-    keywords: ["api", "http", "rest", "fetch", "postman", "curl"],
+    keywords: [
+      "api",
+      "http",
+      "rest",
+      "fetch",
+      "postman",
+      "curl",
+      "요청",
+      "컬렉션",
+    ],
     mount(root, { buildToolHeader, wireToolHeader }) {
       const env = App.detectAppEnvironment();
       const canProxy = env.mode === "lan-http" || env.mode === "launcher-exe";
@@ -59,12 +211,31 @@
       root.innerHTML = `
         ${buildToolHeader(this, {
           helpHtml:
-            "<div><strong>Direct vs Proxy</strong>: 로컬 Python 서버(<code>game/server.py</code>)나 EXE 런처에서 열었을 때 <code>Proxy</code> 모드를 사용하면 CORS 제한 없이 내부/외부 API를 호출할 수 있습니다.</div>",
+            "<div><strong>실무 팁</strong>: Chrome DevTools(Network 탭)에서 <code>Copy as cURL</code>한 명령어를 <strong>cURL 붙여넣기</strong>로 바로 불러올 수 있습니다. 응답 JSON은 상단 버튼으로 <strong>데이터 트리·Diff·AI</strong>에 즉시 넘기세요.</div>",
         })}
-        <div class="stat-strip">
-          <span class="badge ${env.badgeClass}">현재 환경: ${App.escapeHtml(env.label)}</span>
-          <span class="badge">${canProxy ? "서버 프록시(/api/http-request) 사용 가능" : "브라우저 Direct Fetch 모드"}</span>
+        <div class="md-toolbar">
+          <div class="stat-strip">
+            <span class="badge ${env.badgeClass}">환경: ${App.escapeHtml(env.label)}</span>
+            <span class="badge">${canProxy ? "Proxy(/api/http-request) 가능" : "Direct Fetch 모드"}</span>
+          </div>
+          <div class="bridge-bar">
+            <button type="button" class="btn btn-sm" id="btn-api-curl-toggle">${Icons.svg("terminal", "svg-ic-sm")} cURL 붙여넣기</button>
+            <button type="button" class="btn btn-sm" id="btn-api-curl-copy">${Icons.svg("copy", "svg-ic-sm")} cURL 복사</button>
+            <button type="button" class="btn btn-sm btn-bridge" id="btn-api-save-col">${Icons.svg("bookmark", "svg-ic-sm")} 요청 저장</button>
+          </div>
         </div>
+
+        <div id="api-curl-drawer" class="pane-box hidden anim-panel" style="padding:12px;">
+          <div class="pane-head">
+            <strong>cURL 명령어 자동 파싱</strong>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-api-curl-apply">파싱 후 적용</button>
+              <button type="button" class="btn btn-sm" id="btn-api-curl-close">닫기</button>
+            </div>
+          </div>
+          <textarea id="api-curl-input" class="field is-mono" style="min-height:84px;" placeholder="curl 'https://api.example.com/v1/items?page=1' -X POST -H 'Authorization: Bearer ...' --data-raw '{&quot;name&quot;:&quot;test&quot;}'"></textarea>
+        </div>
+
         <div class="api-url-bar">
           <select id="api-method" class="field" style="font-weight:800;">
             <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option>
@@ -85,15 +256,16 @@
               <button type="button" class="pill-tab" data-rtab="headers">Headers</button>
               <button type="button" class="pill-tab" data-rtab="auth">Auth</button>
               <button type="button" class="pill-tab" data-rtab="body">Body</button>
+              <button type="button" class="pill-tab" data-rtab="collections">저장됨</button>
               <button type="button" class="pill-tab" data-rtab="history">히스토리</button>
             </div>
-            <div data-rpane="query">
-              <textarea id="api-query" class="field is-mono" style="min-height:170px;" placeholder="한 줄에 하나씩 key=value 또는 key: value"></textarea>
+            <div data-rpane="query" class="anim-panel">
+              <textarea id="api-query" class="field is-mono" style="min-height:190px;" placeholder="한 줄에 하나씩 key=value 또는 key: value"></textarea>
             </div>
-            <div data-rpane="headers" class="hidden">
-              <textarea id="api-headers" class="field is-mono" style="min-height:170px;" placeholder="Accept: application/json"></textarea>
+            <div data-rpane="headers" class="hidden anim-panel">
+              <textarea id="api-headers" class="field is-mono" style="min-height:190px;" placeholder="Accept: application/json"></textarea>
             </div>
-            <div data-rpane="auth" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+            <div data-rpane="auth" class="hidden anim-panel" style="display:flex;flex-direction:column;gap:8px;">
               <select id="api-auth-type" class="field">
                 <option value="none">인증 없음</option>
                 <option value="bearer">Bearer Token</option>
@@ -107,34 +279,52 @@
                 <input id="api-basic-pass" type="password" class="field" placeholder="비밀번호" />
               </div>
             </div>
-            <div data-rpane="body" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
-              <select id="api-body-type" class="field">
-                <option value="json">JSON (application/json)</option>
-                <option value="text">Plain Text</option>
-                <option value="form">Form URL Encoded</option>
-              </select>
-              <textarea id="api-body" class="field is-mono" style="min-height:150px;" placeholder='{"key":"value"}'></textarea>
+            <div data-rpane="body" class="hidden anim-panel" style="display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;gap:8px;align-items:center;">
+                <select id="api-body-type" class="field" style="flex:1;">
+                  <option value="json">JSON (application/json)</option>
+                  <option value="text">Plain Text</option>
+                  <option value="form">Form URL Encoded</option>
+                </select>
+                <button type="button" class="btn btn-sm" id="btn-api-format-body">JSON 정렬</button>
+              </div>
+              <textarea id="api-body" class="field is-mono" style="min-height:160px;" placeholder='{"key":"value"}'></textarea>
             </div>
-            <div data-rpane="history" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+            <div data-rpane="collections" class="hidden anim-panel" style="display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span class="badge">자주 쓰는 요청 컬렉션 (로컬 저장)</span>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-api-save-col-inline">+ 현재 요청 저장</button>
+              </div>
+              <div id="api-col-list" class="api-history-list" style="max-height:240px;"></div>
+            </div>
+            <div data-rpane="history" class="hidden anim-panel" style="display:flex;flex-direction:column;gap:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <span class="badge">최근 요청 (민감 헤더 마스킹)</span>
                 <button type="button" class="btn btn-sm btn-danger" id="btn-api-clear-hist">기록 비우기</button>
               </div>
-              <div id="api-history-list" class="api-history-list"></div>
+              <div id="api-history-list" class="api-history-list" style="max-height:240px;"></div>
             </div>
           </div>
 
           <div class="pane-box">
             <div class="pane-head">
               <strong>응답 (Response)</strong>
-              <div style="display:flex;align-items:center;gap:6px;">
+              <div class="stat-strip">
                 <span id="api-status-badge" class="badge">대기 중</span>
-                <button type="button" class="btn btn-sm" id="btn-api-copy-res">${Icons.svg("copy", "svg-ic-sm")} 복사</button>
+                <span id="api-size-badge" class="badge hidden">0 B</span>
               </div>
             </div>
-            <div class="pill-tabs" id="api-res-tabs">
-              <button type="button" class="pill-tab is-active" data-restab="body">Body</button>
-              <button type="button" class="pill-tab" data-restab="headers">Headers</button>
+            <div class="md-toolbar">
+              <div class="pill-tabs" id="api-res-tabs">
+                <button type="button" class="pill-tab is-active" data-restab="body">Body</button>
+                <button type="button" class="pill-tab" data-restab="headers">Headers</button>
+              </div>
+              <div class="bridge-bar">
+                <button type="button" class="btn btn-sm btn-bridge" id="btn-api-to-json" title="응답을 데이터·비교 스튜디오 JSON 트리에서 보기">${Icons.svg("braces", "svg-ic-sm")} 트리 보기</button>
+                <button type="button" class="btn btn-sm btn-bridge" id="btn-api-to-diff" title="응답을 스마트 Diff 비교창으로 보내기">${Icons.svg("diff", "svg-ic-sm")} Diff 비교</button>
+                <button type="button" class="btn btn-sm btn-bridge" id="btn-api-to-ai" title="응답/오류를 AI 어시스턴트에게 분석 요청">${Icons.svg("bot", "svg-ic-sm")} AI 분석</button>
+                <button type="button" class="btn btn-sm" id="btn-api-copy-res">${Icons.svg("copy", "svg-ic-sm")} 복사</button>
+              </div>
             </div>
             <pre id="api-res-body" class="code-output"></pre>
             <pre id="api-res-headers" class="code-output hidden"></pre>
@@ -157,20 +347,29 @@
       const resBodyEl = root.querySelector("#api-res-body");
       const resHeadersEl = root.querySelector("#api-res-headers");
       const statusBadge = root.querySelector("#api-status-badge");
+      const sizeBadge = root.querySelector("#api-size-badge");
       const histListEl = root.querySelector("#api-history-list");
+      const colListEl = root.querySelector("#api-col-list");
+      const curlDrawer = root.querySelector("#api-curl-drawer");
+      const curlInput = root.querySelector("#api-curl-input");
+
+      let lastResponse = null;
+
+      function switchReqTab(target) {
+        root
+          .querySelectorAll("[data-rtab]")
+          .forEach((b) =>
+            b.classList.toggle("is-active", b.dataset.rtab === target),
+          );
+        root
+          .querySelectorAll("[data-rpane]")
+          .forEach((p) =>
+            p.classList.toggle("hidden", p.dataset.rpane !== target),
+          );
+      }
 
       root.querySelectorAll("[data-rtab]").forEach((btn) => {
-        btn.onclick = () => {
-          const target = btn.dataset.rtab;
-          root
-            .querySelectorAll("[data-rtab]")
-            .forEach((b) => b.classList.toggle("is-active", b === btn));
-          root
-            .querySelectorAll("[data-rpane]")
-            .forEach((p) =>
-              p.classList.toggle("hidden", p.dataset.rpane !== target),
-            );
-        };
+        btn.onclick = () => switchReqTab(btn.dataset.rtab);
       });
 
       root.querySelectorAll("[data-restab]").forEach((btn) => {
@@ -184,15 +383,159 @@
         };
       });
 
-      authTypeEl.onchange = () => {
+      function syncAuthVisibility() {
         root
           .querySelector("#api-auth-bearer")
           .classList.toggle("hidden", authTypeEl.value !== "bearer");
         root
           .querySelector("#api-auth-basic")
           .classList.toggle("hidden", authTypeEl.value !== "basic");
+      }
+      authTypeEl.onchange = syncAuthVisibility;
+
+      root.querySelector("#btn-api-format-body").onclick = () => {
+        try {
+          bodyEl.value = JSON.stringify(JSON.parse(bodyEl.value), null, 2);
+          UI.showToast("Body JSON을 정렬했습니다.", "success");
+        } catch (err) {
+          UI.showToast(`JSON 형식 오류: ${err.message}`, "warn");
+        }
       };
 
+      // cURL Drawer
+      root.querySelector("#btn-api-curl-toggle").onclick = () => {
+        curlDrawer.classList.toggle("hidden");
+        if (!curlDrawer.classList.contains("hidden")) curlInput.focus();
+      };
+      root.querySelector("#btn-api-curl-close").onclick = () => {
+        curlDrawer.classList.add("hidden");
+      };
+      root.querySelector("#btn-api-curl-apply").onclick = () => {
+        try {
+          const parsed = parseCurlCommand(curlInput.value);
+          methodEl.value = parsed.method;
+          urlEl.value = parsed.url;
+          queryEl.value = parsed.query || "";
+          headersEl.value = Object.entries(parsed.headers || {})
+            .map(([k, v]) => `${k}: ${v}`)
+            .join("\n");
+          bodyEl.value = parsed.body || "";
+          authTypeEl.value = parsed.authType || "none";
+          bearerEl.value = parsed.bearer || "";
+          basicUserEl.value = parsed.basicUser || "";
+          basicPassEl.value = parsed.basicPass || "";
+          syncAuthVisibility();
+          curlDrawer.classList.add("hidden");
+          UI.flashElement(urlEl);
+          UI.showToast(
+            `cURL 파싱 완료 (${parsed.method} ${parsed.url})`,
+            "success",
+          );
+        } catch (err) {
+          UI.showToast(err.message, "warn");
+        }
+      };
+
+      root.querySelector("#btn-api-curl-copy").onclick = async () => {
+        try {
+          const req = apiBuildRequest();
+          await App.copyText(buildCurlCommand(req));
+          UI.showToast("현재 요청을 cURL 명령어로 복사했습니다.", "success");
+        } catch (err) {
+          UI.showToast(err.message, "warn");
+        }
+      };
+
+      // Saved Collections
+      function loadCollections() {
+        const list = App.storage.getJson(COLLECTION_KEY, []);
+        return Array.isArray(list) ? list : [];
+      }
+
+      function saveCollections(list) {
+        App.storage.setJson(COLLECTION_KEY, list);
+      }
+
+      async function saveCurrentToCollection() {
+        const rawUrl = urlEl.value.trim();
+        if (!rawUrl) {
+          UI.showToast("먼저 요청 URL을 입력하세요.", "warn");
+          return;
+        }
+        const defaultName = `${methodEl.value} ${rawUrl.replace(/^https?:\/\//, "").slice(0, 32)}`;
+        const name = await UI.showPrompt(
+          "요청 컬렉션 저장",
+          "저장할 프리셋 이름을 입력하세요. (Authorization 등 민감 헤더는 마스킹됩니다)",
+          defaultName,
+        );
+        if (!name || !name.trim()) return;
+        const list = loadCollections();
+        list.unshift({
+          id: `col_${Date.now()}`,
+          name: name.trim(),
+          method: methodEl.value,
+          url: rawUrl,
+          query: queryEl.value,
+          headers: apiHistorySafeHeaders(parseKeyValueLines(headersEl.value)),
+          bodyType: bodyTypeEl.value,
+          body: bodyEl.value,
+        });
+        saveCollections(list.slice(0, 30));
+        renderCollections();
+        switchReqTab("collections");
+        UI.showToast(`'${name.trim()}' 요청을 저장했습니다.`, "success");
+      }
+
+      root.querySelector("#btn-api-save-col").onclick = saveCurrentToCollection;
+      root.querySelector("#btn-api-save-col-inline").onclick =
+        saveCurrentToCollection;
+
+      function renderCollections() {
+        const list = loadCollections();
+        if (!list.length) {
+          colListEl.innerHTML = `<div class="todo-empty">저장된 요청 프리셋이 없습니다. 상단 '요청 저장'으로 자주 쓰는 API를 등록해 보세요.</div>`;
+          return;
+        }
+        colListEl.innerHTML = list
+          .map(
+            (c, idx) => `
+          <div class="api-history-row">
+            <span class="badge badge-ok">${App.escapeHtml(c.method)}</span>
+            <code title="${App.escapeHtml(c.url)}"><strong>${App.escapeHtml(c.name)}</strong> · ${App.escapeHtml(c.url)}</code>
+            <button type="button" class="btn btn-sm" data-col-load="${idx}">불러오기</button>
+            <button type="button" class="btn btn-sm btn-icon btn-ghost" data-col-del="${idx}" title="삭제">${Icons.svg("trash", "svg-ic-sm")}</button>
+          </div>
+        `,
+          )
+          .join("");
+        colListEl.querySelectorAll("[data-col-load]").forEach((btn) => {
+          btn.onclick = () => {
+            const item = list[Number(btn.dataset.colLoad)];
+            if (!item) return;
+            methodEl.value = item.method || "GET";
+            urlEl.value = item.url || "";
+            queryEl.value = item.query || "";
+            bodyTypeEl.value = item.bodyType || "json";
+            bodyEl.value = item.body || "";
+            headersEl.value = Object.entries(item.headers || {})
+              .map(([k, v]) => `${k}: ${v}`)
+              .join("\n");
+            UI.flashElement(urlEl);
+            UI.showToast(`'${item.name}' 프리셋을 불러왔습니다.`, "info");
+          };
+        });
+        colListEl.querySelectorAll("[data-col-del]").forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.colDel);
+            list.splice(idx, 1);
+            saveCollections(list);
+            renderCollections();
+            UI.showToast("저장된 요청을 삭제했습니다.", "info");
+          };
+        });
+      }
+
+      // History
       function loadHistory() {
         const list = App.storage.getJson(App.STORAGE_KEYS.apiHistory, []);
         return Array.isArray(list) ? list : [];
@@ -227,6 +570,7 @@
                 .map(([k, v]) => `${k}: ${v}`)
                 .join("\n");
             }
+            UI.flashElement(urlEl);
             UI.showToast("히스토리 요청을 불러왔습니다.", "info");
           };
         });
@@ -307,6 +651,7 @@
           const req = apiBuildRequest();
           statusBadge.className = "badge badge-warn";
           statusBadge.textContent = "요청 중...";
+          sizeBadge.classList.add("hidden");
           resBodyEl.textContent = "응답을 기다리는 중입니다...";
 
           let result;
@@ -327,12 +672,17 @@
           statusBadge.className = `badge ${ok ? "badge-ok" : "badge-danger"}`;
           statusBadge.textContent = `${result.status} ${result.statusText} · ${result.elapsed}ms (${result.via})`;
 
+          const byteLen = new TextEncoder().encode(result.body || "").length;
+          sizeBadge.textContent = formatBytes(byteLen);
+          sizeBadge.classList.remove("hidden");
+
           let formattedBody = result.body;
           try {
             formattedBody = JSON.stringify(JSON.parse(result.body), null, 2);
           } catch (_e) {
             // keep plain text
           }
+          lastResponse = { req, result, formattedBody };
           resBodyEl.textContent = formattedBody || "(빈 응답 본문)";
           resHeadersEl.textContent = Object.entries(result.headers || {})
             .map(([k, v]) => `${k}: ${v}`)
@@ -350,22 +700,75 @@
           renderHistory();
         } catch (err) {
           statusBadge.className = "badge badge-danger";
-          statusBadge.textContent = "요청 실패";
-          resBodyEl.textContent = `오류: ${err.message}\n\n(브라우저 CORS 정책으로 차단된 경우 로컬 서버의 Proxy 모드를 사용하세요.)`;
+          statusBadge.textContent = "오류";
+          resBodyEl.textContent = `요청 실패: ${err.message}\n\nCORS 오류가 발생했다면 로컬 Python 서버/EXE 환경에서 '프록시(Proxy)' 모드를 사용해 보세요.`;
         }
       };
 
+      // Cross-Tool Bridge Buttons
+      root.querySelector("#btn-api-to-json").onclick = () => {
+        const text = lastResponse?.formattedBody || resBodyEl.textContent || "";
+        if (!text.trim()) {
+          UI.showToast("먼저 API 요청을 실행해 응답을 받아주세요.", "warn");
+          return;
+        }
+        UI.sendToTool("dataStudio", {
+          tab: "json",
+          content: text,
+          toast: "API 응답을 데이터 · 비교 스튜디오로 전달했습니다.",
+        });
+      };
+
+      root.querySelector("#btn-api-to-diff").onclick = () => {
+        const text = lastResponse?.formattedBody || resBodyEl.textContent || "";
+        if (!text.trim()) {
+          UI.showToast("먼저 API 요청을 실행해 응답을 받아주세요.", "warn");
+          return;
+        }
+        UI.sendToTool("dataStudio", {
+          tab: "diff",
+          diffTarget: "b",
+          content: text,
+          toast: "API 응답을 스마트 Diff(오른쪽)로 전달했습니다.",
+        });
+      };
+
+      root.querySelector("#btn-api-to-ai").onclick = () => {
+        const text = lastResponse?.formattedBody || resBodyEl.textContent || "";
+        if (!text.trim()) {
+          UI.showToast("분석할 API 응답이 없습니다.", "warn");
+          return;
+        }
+        const meta = lastResponse
+          ? `${lastResponse.req.method} ${lastResponse.req.url} -> HTTP ${lastResponse.result.status}`
+          : `${methodEl.value} ${urlEl.value}`;
+        UI.sendToTool("ai", {
+          role: "code",
+          prompt: `다음 API 응답을 분석하고, 데이터 구조 요약 및 잠재적 오류/개선 사항을 알려주세요.\n\n[요청] ${meta}\n[응답]\n${text.slice(0, 5000)}`,
+          toast: "API 응답을 AI 어시스턴트로 전달했습니다.",
+        });
+      };
+
       root.querySelector("#btn-api-copy-res").onclick = async () => {
-        await App.copyText(resBodyEl.textContent);
+        await App.copyText(resBodyEl.textContent || "");
         UI.showToast("응답 본문을 복사했습니다.", "success");
       };
+
       root.querySelector("#btn-api-clear-hist").onclick = () => {
         App.storage.setJson(App.STORAGE_KEYS.apiHistory, []);
         renderHistory();
-        UI.showToast("요청 히스토리를 비웠습니다.", "info");
+        UI.showToast("API 요청 히스토리를 비웠습니다.", "info");
       };
 
+      renderCollections();
       renderHistory();
     },
   });
+
+  window.GoodEtcApi = {
+    parseKeyValueLines,
+    apiHistorySafeHeaders,
+    parseCurlCommand,
+    buildCurlCommand,
+  };
 })();

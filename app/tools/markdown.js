@@ -247,22 +247,30 @@
 
   UI.registerTool({
     id: "markdown",
-    title: "마크다운 뷰어 · 스튜디오",
+    title: "마크다운 스튜디오",
     shortTitle: "마크다운",
     subtitle:
-      "실시간 분할 미리보기, 목차(TOC), 문서 검색, 파일 열기, HTML 내보내기 및 인쇄",
+      "실시간 분할 미리보기, 서식 툴바, 목차(TOC), 코드 복사, 홈 Memo 양방향 연동 및 HTML 내보내기",
     group: "dev",
     icon: "fileText",
-    keywords: ["markdown", "md", "viewer", "마크다운", "문서"],
+    keywords: [
+      "markdown",
+      "md",
+      "viewer",
+      "마크다운",
+      "문서",
+      "미리보기",
+      "메모",
+    ],
     mount(root, { buildToolHeader, wireToolHeader }) {
       const draft =
         App.storage.get(App.STORAGE_KEYS.markdownDraft, "") ||
-        "# Good ETC 마크다운 스튜디오\n\n왼쪽에서 작성하면 오른쪽에 실시간으로 렌더링됩니다.\n\n| 기능 | 상태 |\n| --- | --- |\n| 오프라인 XSS 안전 렌더러 | 지원 |\n| 분할/미리보기/전체화면 | 지원 |\n\n- [x] 파일 드래그 앤 드롭 지원\n- [x] 목차(TOC) 자동 생성\n";
+        "# Good ETC 마크다운 스튜디오\n\n왼쪽에서 작성하면 오른쪽에 실시간으로 렌더링됩니다.\n\n```js\nconst studio = 'Good ETC v4';\nconsole.log(studio);\n```\n\n| 기능 | 상태 |\n| --- | --- |\n| 오프라인 XSS 안전 렌더러 | 지원 |\n| 홈 Memo 양방향 연동 · 코드 복사 | 지원 |\n\n- [x] 파일 드래그 앤 드롭 지원\n- [x] 목차(TOC) 자동 생성\n";
 
       root.innerHTML = `
         ${buildToolHeader(this, {
           helpHtml:
-            "<div><strong>팁</strong>: <code>.md</code> 파일을 편집창에 끌어다 놓거나 <code>파일 열기</code>로 불러올 수 있습니다. 오프라인에서도 표·체크리스트·코드블록이 안전하게 렌더링됩니다.</div>",
+            "<div><strong>팁</strong>: <code>.md</code> 파일을 편집창에 끌어다 놓거나 홈 <code>Memo</code>와 양방향으로 주고받을 수 있습니다. 미리보기 코드블록 우상단의 <code>복사</code> 버튼으로 스니펫을 바로 복사하세요.</div>",
         })}
         <div class="md-toolbar">
           <div class="pill-tabs">
@@ -270,10 +278,13 @@
             <button type="button" class="pill-tab" data-md-view="edit">편집만</button>
             <button type="button" class="pill-tab" data-md-view="preview">미리보기만</button>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" id="btn-md-open">${Icons.svg("folder", "svg-ic-sm")} 파일 열기</button>
+          <div class="bridge-bar">
+            <button type="button" class="btn btn-sm btn-bridge" id="btn-md-pull-memo" title="홈의 현재 활성 메모 불러오기">${Icons.svg("stickyNote", "svg-ic-sm")} 홈 Memo 불러오기</button>
+            <button type="button" class="btn btn-sm btn-bridge" id="btn-md-push-memo" title="현재 문서를 홈 Memo에 새 메모로 저장">${Icons.svg("plus", "svg-ic-sm")} 홈 Memo 저장</button>
+            <button type="button" class="btn btn-sm btn-bridge" id="btn-md-to-ai" title="현재 문서를 AI 어시스턴트에게 요약·교정 요청">${Icons.svg("bot", "svg-ic-sm")} AI 요약</button>
+            <button type="button" class="btn btn-sm" id="btn-md-open">${Icons.svg("folder", "svg-ic-sm")} 파일</button>
             <input type="file" id="md-file-input" accept=".md,.markdown,.txt" class="hidden" />
-            <button type="button" class="btn btn-sm" id="btn-md-export">${Icons.svg("download", "svg-ic-sm")} HTML 저장</button>
+            <button type="button" class="btn btn-sm" id="btn-md-export">${Icons.svg("download", "svg-ic-sm")} HTML</button>
             <button type="button" class="btn btn-sm" id="btn-md-print">${Icons.svg("printer", "svg-ic-sm")} 인쇄</button>
             <button type="button" class="btn btn-sm" id="btn-md-fs">${Icons.svg("maximize", "svg-ic-sm")} 전체화면</button>
           </div>
@@ -282,7 +293,23 @@
           <div class="pane-box md-editor-pane" id="md-editor-pane">
             <div class="pane-head">
               <strong>마크다운 편집</strong>
-              <span class="badge" id="md-file-badge">draft.md</span>
+              <div class="stat-strip">
+                <span class="badge" id="md-stats-badge">0자 · ~1분 읽기</span>
+                <span class="badge" id="md-file-badge">draft.md</span>
+              </div>
+            </div>
+            <div class="md-format-bar" role="toolbar" aria-label="마크다운 빠른 서식">
+              <button type="button" class="md-format-btn" data-md-fmt="h1" title="제목 1">H1</button>
+              <button type="button" class="md-format-btn" data-md-fmt="h2" title="제목 2">H2</button>
+              <button type="button" class="md-format-btn" data-md-fmt="h3" title="제목 3">H3</button>
+              <button type="button" class="md-format-btn" data-md-fmt="bold" title="굵게"><strong>B</strong></button>
+              <button type="button" class="md-format-btn" data-md-fmt="italic" title="기울임"><em>I</em></button>
+              <button type="button" class="md-format-btn" data-md-fmt="code" title="인라인 코드">&lt;/&gt;</button>
+              <button type="button" class="md-format-btn" data-md-fmt="codeblock" title="코드 블록">&#96;&#96;&#96;</button>
+              <button type="button" class="md-format-btn" data-md-fmt="quote" title="인용구">&gt; 인용</button>
+              <button type="button" class="md-format-btn" data-md-fmt="check" title="체크리스트">☑ 체크</button>
+              <button type="button" class="md-format-btn" data-md-fmt="table" title="표 삽입">⊞ 표</button>
+              <button type="button" class="md-format-btn" data-md-fmt="link" title="링크">🔗 링크</button>
             </div>
             <textarea id="md-input" class="field is-mono" style="flex:1;min-height:420px;">${App.escapeHtml(draft)}</textarea>
           </div>
@@ -316,12 +343,82 @@
       const searchInput = root.querySelector("#md-search");
       const searchCount = root.querySelector("#md-search-count");
       const fileBadge = root.querySelector("#md-file-badge");
+      const statsBadge = root.querySelector("#md-stats-badge");
       const fileInput = root.querySelector("#md-file-input");
       const fsExitBtn = root.querySelector("#btn-md-fs-exit");
 
       let currentFile = "markdown-preview.md";
       let hits = [];
       let hitIdx = -1;
+
+      function updateStats() {
+        const text = input.value || "";
+        const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+        const mins = Math.max(1, Math.ceil(words / 220));
+        if (statsBadge) {
+          statsBadge.textContent = `${text.length.toLocaleString()}자 · ${words.toLocaleString()}단어 · ~${mins}분`;
+        }
+      }
+
+      function attachCodeCopyButtons() {
+        preview.querySelectorAll("pre").forEach((pre) => {
+          if (pre.parentElement?.classList.contains("md-code-wrap")) return;
+          const wrap = document.createElement("div");
+          wrap.className = "md-code-wrap";
+          pre.parentNode.insertBefore(wrap, pre);
+          wrap.appendChild(pre);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "md-code-copy";
+          btn.textContent = "복사";
+          btn.onclick = async () => {
+            const codeText =
+              pre.querySelector("code")?.textContent ?? pre.textContent ?? "";
+            await App.copyText(codeText);
+            btn.textContent = "복사됨 ✓";
+            btn.classList.add("is-copied");
+            setTimeout(() => {
+              btn.textContent = "복사";
+              btn.classList.remove("is-copied");
+            }, 1400);
+          };
+          wrap.appendChild(btn);
+        });
+      }
+
+      function insertFormat(kind) {
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? start;
+        const sel = input.value.slice(start, end);
+        const templates = {
+          h1: [`# ${sel || "제목 1"}\n`, 2],
+          h2: [`## ${sel || "제목 2"}\n`, 3],
+          h3: [`### ${sel || "제목 3"}\n`, 4],
+          bold: [`**${sel || "굵은 텍스트"}**`, 2],
+          italic: [`*${sel || "기울임"}*`, 1],
+          code: [`\`${sel || "code"}\``, 1],
+          codeblock: [
+            `\n\`\`\`\n${sel || "// 코드를 입력하세요"}\n\`\`\`\n`,
+            5,
+          ],
+          quote: [`\n> ${sel || "인용구"}\n`, 3],
+          check: [`\n- [ ] ${sel || "할 일 항목"}\n`, 7],
+          table: [`\n| 항목 | 설명 |\n| --- | --- |\n| 값 1 | 내용 |\n`, 3],
+          link: [`[${sel || "링크 제목"}](https://example.com)`, 1],
+        };
+        const [snippet, offset] = templates[kind] || ["", 0];
+        if (!snippet) return;
+        input.value =
+          input.value.slice(0, start) + snippet + input.value.slice(end);
+        const pos = start + (sel ? snippet.length : offset);
+        input.focus();
+        input.setSelectionRange(pos, pos);
+        render();
+      }
+
+      root.querySelectorAll("[data-md-fmt]").forEach((btn) => {
+        btn.onclick = () => insertFormat(btn.dataset.mdFmt);
+      });
 
       function buildMarkdownToc() {
         const headings = preview.querySelectorAll("h1, h2, h3, h4");
@@ -361,7 +458,7 @@
         while ((node = walker.nextNode())) {
           if (
             node.parentElement &&
-            ["SCRIPT", "STYLE"].includes(node.parentElement.tagName)
+            ["SCRIPT", "STYLE", "BUTTON"].includes(node.parentElement.tagName)
           )
             continue;
           if (node.nodeValue.toLowerCase().includes(q.toLowerCase()))
@@ -402,11 +499,13 @@
 
       function render() {
         App.storage.set(App.STORAGE_KEYS.markdownDraft, input.value);
+        updateStats();
         preview.innerHTML = renderMarkdownHtml(input.value);
         preview.querySelectorAll("a").forEach((a) => {
           a.target = "_blank";
           a.rel = "noopener noreferrer";
         });
+        attachCodeCopyButtons();
         buildMarkdownToc();
         if (searchInput.value.trim()) applySearchHighlights();
       }
@@ -414,6 +513,72 @@
       const debouncedRender = App.debounce(render, 140);
       input.addEventListener("input", debouncedRender);
       searchInput.addEventListener("input", App.debounce(render, 160));
+
+      root.querySelector("#btn-md-pull-memo").onclick = () => {
+        const notes = App.storage.getJson(App.STORAGE_KEYS.memoNotes, []);
+        const activeId = App.storage.get(App.STORAGE_KEYS.memoActive, "");
+        const active =
+          (Array.isArray(notes) && notes.find((n) => n.id === activeId)) ||
+          (Array.isArray(notes) && notes[0]);
+        if (!active) {
+          UI.showToast("불러올 홈 메모가 없습니다.", "warn");
+          return;
+        }
+        input.value = String(active.content || "");
+        currentFile = `${active.title || "memo"}.md`;
+        fileBadge.textContent = currentFile;
+        render();
+        UI.flashElement(editorPane);
+        UI.showToast(`홈 메모 '${active.title}'를 불러왔습니다.`, "success");
+      };
+
+      root.querySelector("#btn-md-push-memo").onclick = async () => {
+        const defaultTitle =
+          currentFile.replace(/\.(md|markdown|txt)$/i, "") || "마크다운 문서";
+        const title = await UI.showPrompt(
+          "홈 Memo에 저장",
+          "새 메모 제목을 입력하세요.",
+          defaultTitle,
+        );
+        if (!title || !title.trim()) return;
+        const notes = App.storage.getJson(App.STORAGE_KEYS.memoNotes, []);
+        const list = Array.isArray(notes) ? notes : [];
+        const next = {
+          id: `memo_${Date.now()}`,
+          title: title.trim(),
+          content: input.value,
+        };
+        list.unshift(next);
+        App.storage.setJson(App.STORAGE_KEYS.memoNotes, list);
+        App.storage.set(App.STORAGE_KEYS.memoActive, next.id);
+        window.dispatchEvent(new CustomEvent("goodetc:memos-changed"));
+        UI.showToast(`홈 Memo '${next.title}'로 저장했습니다.`, "success");
+      };
+
+      root.querySelector("#btn-md-to-ai").onclick = () => {
+        const content = input.value.trim();
+        if (!content) {
+          UI.showToast("요약할 문서 내용이 비어 있습니다.", "warn");
+          return;
+        }
+        UI.sendToTool("ai", {
+          role: "doc",
+          prompt: `다음 마크다운 문서를 핵심 위주로 간결하게 요약하고 개선 포인트가 있다면 제안해 주세요:\n\n${content.slice(0, 6000)}`,
+          toast: "마크다운 문서를 AI 어시스턴트로 전달했습니다.",
+        });
+      };
+
+      root._mdApi = {
+        loadExternal(content, title) {
+          input.value = String(content || "");
+          if (title) {
+            currentFile = title;
+            fileBadge.textContent = title;
+          }
+          render();
+          UI.flashElement(editorPane);
+        },
+      };
 
       root.querySelector("#btn-md-prev").onclick = () => {
         if (!hits.length) return;
@@ -517,6 +682,11 @@
       ensureMarkdownLibs().then((loaded) => {
         if (loaded) render();
       });
+    },
+    onActivate(section, opts) {
+      if (opts && typeof opts.content === "string" && section._mdApi) {
+        section._mdApi.loadExternal(opts.content, opts.title);
+      }
     },
   });
 

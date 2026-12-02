@@ -691,6 +691,635 @@
   flex-wrap: wrap;
 }
 
+/* =========================================================================
+   Studio Tools v4 — Designer-Grade Workbenches, Micro-Graphics & Motion
+   ========================================================================= */
+@keyframes panelReveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bridgeFlash {
+  0% {
+    box-shadow: 0 0 0 0 var(--accent-ring);
+    border-color: var(--accent);
+  }
+  40% {
+    box-shadow: 0 0 0 5px var(--accent-soft);
+    border-color: var(--accent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes pulseDot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.8);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.anim-panel {
+  animation: panelReveal 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bridge-flash {
+  animation: bridgeFlash 0.9s ease-out;
+}
+
+/* Enhanced Pill Tabs & Segmented Bar */
+.pill-tab {
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease,
+    transform 0.14s var(--ease-spring),
+    box-shadow 0.16s ease;
+}
+
+.pill-tab:hover:not(.is-active) {
+  border-color: var(--border-2);
+  color: var(--text-1);
+  transform: translateY(-1px);
+}
+
+.pill-tab.is-active {
+  box-shadow: 0 4px 12px -2px var(--accent-ring);
+}
+
+/* Cross-Tool Pipeline Action Bar */
+.bridge-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.btn-bridge {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.btn-bridge:hover {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  border-color: transparent;
+}
+
+/* Preset Chip Bar */
+.preset-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  color: var(--text-2);
+  font: 700 0.74rem/1.1 var(--font-sans);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.14s var(--ease-spring);
+}
+
+.preset-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+.preset-chip.is-active {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+/* Markdown Format Toolbar & Code Copy Button */
+.md-format-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+}
+
+.md-format-btn {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font: 700 0.75rem/1 var(--font-mono);
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.md-format-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.md-code-wrap {
+  position: relative;
+  margin: 10px 0;
+}
+
+.md-code-wrap pre {
+  margin: 0;
+  padding-top: 32px;
+}
+
+.md-code-copy {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  color: var(--text-2);
+  font: 700 0.7rem/1.2 var(--font-sans);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.md-code-copy:hover,
+.md-code-copy.is-copied {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  border-color: transparent;
+}
+
+/* Interactive JSON Tree Viewer */
+.json-tree-box {
+  flex: 1;
+  min-height: 240px;
+  max-height: 58dvh;
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  font: 500 0.82rem/1.6 var(--font-mono);
+}
+
+.jt-node {
+  padding-left: 14px;
+  border-left: 1px dashed var(--border-1);
+  margin-left: 4px;
+}
+
+.jt-root {
+  padding-left: 0;
+  border-left: 0;
+  margin-left: 0;
+}
+
+.jt-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 1px 4px;
+  border-radius: 5px;
+  flex-wrap: wrap;
+}
+
+.jt-row:hover {
+  background: var(--surface-2);
+}
+
+.jt-toggle {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  font: 700 0.7rem/1 var(--font-mono);
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  transition: transform 0.15s ease;
+}
+
+.jt-toggle:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.jt-key {
+  color: var(--accent);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.jt-key:hover {
+  text-decoration: underline;
+}
+
+.jt-str {
+  color: #10b981;
+}
+
+.jt-num {
+  color: #f59e0b;
+}
+
+.jt-bool {
+  color: #8b5cf6;
+  font-weight: 700;
+}
+
+.jt-null {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.jt-meta {
+  color: var(--text-3);
+  font-size: 0.74rem;
+}
+
+.jt-children.is-collapsed {
+  display: none;
+}
+
+/* Inline Word Diff Highlighting */
+.diff-word-add {
+  background: rgba(16, 185, 129, 0.34);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 700;
+}
+
+.diff-word-del {
+  background: rgba(239, 68, 68, 0.32);
+  border-radius: 3px;
+  padding: 0 2px;
+  text-decoration: line-through;
+}
+
+/* Live Regex Match Preview */
+.regex-highlight-box {
+  min-height: 140px;
+  max-height: 36dvh;
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  font: 500 0.84rem/1.68 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.regex-mark {
+  background: linear-gradient(
+    180deg,
+    rgba(245, 158, 11, 0.28),
+    rgba(245, 158, 11, 0.44)
+  );
+  border-bottom: 2px solid var(--warn);
+  border-radius: 3px;
+  padding: 0 2px;
+  color: var(--text-1);
+}
+
+.regex-mark.alt {
+  background: linear-gradient(
+    180deg,
+    rgba(56, 189, 248, 0.24),
+    rgba(56, 189, 248, 0.42)
+  );
+  border-bottom-color: var(--accent);
+}
+
+/* JWT Color-Coded Segments */
+.jwt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.jwt-card {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jwt-card.jwt-header {
+  border-top: 3px solid #ef4444;
+}
+
+.jwt-card.jwt-payload {
+  border-top: 3px solid #a855f7;
+}
+
+/* Cron Next-Run Schedule List */
+.cron-summary-card {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-ring);
+  background: linear-gradient(135deg, var(--accent-soft), var(--surface-solid));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cron-summary-card strong {
+  font-size: 0.96rem;
+  color: var(--text-1);
+}
+
+.cron-runs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.cron-run-chip {
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  font: 600 0.78rem/1.4 var(--font-mono);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+/* Log Level Filter Chips & Top Error Cards */
+.level-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.level-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  color: var(--text-2);
+  font: 800 0.75rem/1 var(--font-sans);
+  cursor: pointer;
+  transition:
+    transform 0.14s var(--ease-spring),
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.level-chip:hover {
+  transform: translateY(-1px);
+}
+
+.level-chip .lv-cnt {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  font-size: 0.7rem;
+}
+
+.level-chip.is-active[data-lv="ALL"] {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  border-color: transparent;
+}
+.level-chip.is-active[data-lv="ALL"] .lv-cnt {
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--text-on-accent);
+}
+.level-chip.is-active[data-lv="ERROR"] {
+  background: rgba(239, 68, 68, 0.18);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.level-chip.is-active[data-lv="WARN"] {
+  background: rgba(245, 158, 11, 0.2);
+  color: var(--warn);
+  border-color: var(--warn);
+}
+.level-chip.is-active[data-lv="INFO"] {
+  background: rgba(16, 185, 129, 0.18);
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.level-chip.is-active[data-lv="DEBUG"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.log-line {
+  display: block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border-left: 3px solid transparent;
+}
+
+.log-line.lv-error {
+  background: rgba(239, 68, 68, 0.1);
+  border-left-color: var(--danger);
+}
+
+.log-line.lv-warn {
+  background: rgba(245, 158, 11, 0.1);
+  border-left-color: var(--warn);
+}
+
+.log-line.lv-info {
+  border-left-color: var(--ok);
+}
+
+.top-err-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  background: var(--surface-solid);
+}
+
+.top-err-card code {
+  font-size: 0.78rem;
+  word-break: break-word;
+  flex: 1;
+}
+
+/* WPF Visual DPI Ruler & Scale Preview */
+.dpi-ruler-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.dpi-scale-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dpi-scale-card.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dpi-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.dpi-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #38bdf8);
+  transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* AI Assistant Streaming & Role Chips */
+.ai-bubble-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  opacity: 0.82;
+}
+
+.ai-bubble-actions:hover {
+  opacity: 1;
+}
+
+.chat-msg.is-streaming .chat-bubble {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.ai-typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+}
+
+.ai-typing-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulseDot 1.2s infinite ease-in-out;
+}
+
+.ai-typing-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.ai-typing-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+.ai-provider-bar {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  background: var(--text-3);
+}
+
+.status-dot.is-ok {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+}
+
+.status-dot.is-warn {
+  background: var(--warn);
+}
+
+.status-dot.is-err {
+  background: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-panel,
+  .bridge-flash,
+  .ai-typing-dots span {
+    animation: none !important;
+  }
+  .pill-tab,
+  .preset-chip,
+  .level-chip,
+  .dpi-bar-fill {
+    transition: none !important;
+  }
+}
+
+@media (max-width: 960px) {
+  .jwt-grid,
+  .ai-provider-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 960px) {
   .split-pane,
   .split-pane.ratio-4-6,

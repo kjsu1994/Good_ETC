@@ -15,6 +15,7 @@
 
   const tools = new Map();
   const toolOrder = [];
+  const toolAliases = new Map();
   const mountedTools = new Map();
   const openTabs = [];
   let activeView = "home";
@@ -126,12 +127,37 @@
     tools.set(def.id, def);
   }
 
+  function registerToolAlias(aliasId, targetToolId, defaultOpts = {}) {
+    if (!aliasId || !targetToolId) return;
+    toolAliases.set(aliasId, { targetToolId, defaultOpts });
+  }
+
+  function resolveToolTarget(id, opts = {}) {
+    const alias = toolAliases.get(id);
+    if (alias) {
+      return {
+        id: alias.targetToolId,
+        opts: Object.assign({}, alias.defaultOpts, opts),
+      };
+    }
+    return { id, opts };
+  }
+
   function getTool(id) {
-    return tools.get(id) || null;
+    const resolved = resolveToolTarget(id);
+    return tools.get(resolved.id) || null;
   }
 
   function getAllTools() {
     return toolOrder.map((id) => tools.get(id)).filter(Boolean);
+  }
+
+  function flashElement(el) {
+    if (!el) return;
+    el.classList.remove("bridge-flash");
+    void el.offsetWidth;
+    el.classList.add("bridge-flash");
+    setTimeout(() => el.classList.remove("bridge-flash"), 950);
   }
 
   function buildToolHeader(def, options = {}) {
@@ -296,7 +322,10 @@
     }
   }
 
-  function openTool(id, opts = {}) {
+  function openTool(rawId, rawOpts = {}) {
+    const resolved = resolveToolTarget(rawId, rawOpts);
+    const id = resolved.id;
+    const opts = resolved.opts || {};
     const def = tools.get(id);
     if (!def) {
       showToast("해당 도구를 찾을 수 없습니다.", "warn");
@@ -354,6 +383,14 @@
     }
     if (!opts.keepScroll) {
       window.scrollTo({ top: 0, behavior: "instant" });
+    }
+  }
+
+  function sendToTool(targetId, payload = {}) {
+    const opts = Object.assign({ fromBridge: true }, payload);
+    openTool(targetId, opts);
+    if (payload.toast) {
+      showToast(payload.toast, payload.toastType || "success");
     }
   }
 
@@ -1150,9 +1187,12 @@
     showConfirm,
     showPrompt,
     registerTool,
+    registerToolAlias,
     getTool,
     getAllTools,
     openTool,
+    sendToTool,
+    flashElement,
     closeToolTab,
     goHome,
     openSettingsDrawer,
