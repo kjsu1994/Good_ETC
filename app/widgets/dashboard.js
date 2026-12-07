@@ -566,6 +566,9 @@
     window.addEventListener("goodetc:quick-add-todo", (e) => {
       if (e.detail?.text) addTodoItem(e.detail.text);
     });
+    window.addEventListener("goodetc:todos-changed", () => {
+      renderTodos();
+    });
 
     renderTodos();
   }

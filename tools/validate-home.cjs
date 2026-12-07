@@ -379,6 +379,72 @@ assert(
   "WPF MVVM ObservableCollection/async generator failed.",
 );
 
+// 7f. AI Assistant Mini-Agent & Tool Routing
+const memStore = new Map();
+const aiWin = {
+  GoodEtcApp: {
+    escapeHtml: mockWindow.GoodEtcApp.escapeHtml,
+    STORAGE_KEYS: {
+      todos: "smart_todo_v5",
+      memoNotes: "smart_memo_notes_v32",
+      memoActive: "smart_memo_active_v32",
+      ollamaMessages: "ollama_chat_messages_v1",
+    },
+    storage: {
+      get: (k, d = "") => (memStore.has(k) ? memStore.get(k) : d),
+      set: (k, v) => memStore.set(k, String(v)),
+      getJson: (k, d = null) =>
+        memStore.has(k) ? JSON.parse(memStore.get(k)) : d,
+      setJson: (k, v) => memStore.set(k, JSON.stringify(v)),
+    },
+  },
+  GoodEtcIcons: { svg: () => "" },
+  GoodEtcUI: {
+    registerTool: () => {},
+    registerToolAlias: () => {},
+    openTool: () => {},
+  },
+};
+new Function(
+  "window",
+  fs.readFileSync(path.join(rootDir, "app/tools/ollama-chat.js"), "utf8"),
+)(aiWin);
+assert(
+  aiWin.GoodEtcAi.shouldPreferAgentTool("내일 회의 할 일에 추가해줘") ===
+    true &&
+    aiWin.GoodEtcAi.shouldPreferAgentTool("오늘 서울 날씨 알려줘") === false,
+  "AI Gemini tool routing failed.",
+);
+const addRes = aiWin.GoodEtcAi.executeAgentTool("add_todo", {
+  text: "배포 점검",
+  priority: "high",
+  due: "2026-12-08",
+});
+assert(addRes.ok === true, "AI add_todo tool failed.");
+const listRes = aiWin.GoodEtcAi.executeAgentTool("list_todos", {
+  filter: "active",
+});
+assert(
+  listRes.ok && listRes.total === 1 && listRes.items[0].text === "배포 점검",
+  "AI list_todos tool failed.",
+);
+const doneRes = aiWin.GoodEtcAi.executeAgentTool("complete_todo", {
+  keyword: "배포",
+});
+assert(doneRes.ok === true, "AI complete_todo tool failed.");
+const memoRes = aiWin.GoodEtcAi.executeAgentTool("create_memo", {
+  title: "릴리즈 노트",
+  content: "Gemini 웹검색 추가",
+});
+assert(memoRes.ok === true, "AI create_memo tool failed.");
+const searchRes = aiWin.GoodEtcAi.executeAgentTool("search_memos", {
+  query: "웹검색",
+});
+assert(
+  searchRes.ok && searchRes.notes.length === 1,
+  "AI search_memos tool failed.",
+);
+
 // 8. Verify key runtime & environment-guide markers exist across app modules
 [
   "detectAppEnvironment",

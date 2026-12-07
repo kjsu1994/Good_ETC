@@ -1,12 +1,14 @@
 /* =========================================================================
-   Good ETC Studio OS — AI Assistant Workbench (v4)
+   Good ETC Studio OS — AI Assistant Workbench (v4.1)
    Preserves ollama_chat_messages_v1 storage key.
-   Upgrades:
+   Capabilities:
    - Multi-Provider: Local Ollama (/api/tags auto-discovery + streaming),
-     OpenAI-compatible API (SSE streaming), Google Gemini API (SSE streaming)
-   - 6 Developer Role Presets (General, Error/Log, Code Review, Regex/SQL, WPF/C#, Doc)
-   - Real-time Streaming + Stop(AbortController) + Animated Typing Indicator
-   - Per-bubble Copy & Send-to-Markdown Studio + Cross-Tool Context Receiver
+     OpenAI-compatible API (SSE streaming + Vision), Google Gemini API
+   - Gemini Pro Extensions:
+     1) Live Google Search Grounding (`google_search`) + clickable citations
+     2) Multimodal Attachments (Ctrl+V screenshot, image/PDF/text drag&drop)
+     3) Good ETC Mini-Agent via Function Calling (Todo, Memo, Workbench control)
+   - 7 Role Presets + Cross-Tool Context Receiver
    ========================================================================= */
 (function () {
   "use strict";
@@ -18,6 +20,8 @@
   const AI_PREFS_KEY = "goodetc_ai_prefs_v1";
   const AI_LOCAL_KEY_STORAGE = "goodetc_ai_apikey_local_v1";
   const AI_SESSION_KEY_STORAGE = "goodetc_ai_apikey_session_v1";
+  const MAX_ATTACH_FILES = 5;
+  const MAX_ATTACH_BYTES = 12 * 1024 * 1024;
 
   const ROLE_PRESETS = [
     {
@@ -86,6 +90,269 @@
     },
   };
 
+  /* ---- Good ETC Mini-Agent Tool Declarations (Gemini Function Calling) ---- */
+  const AGENT_TOOL_DECLARATIONS = [
+    {
+      name: "add_todo",
+      description:
+        "Good ETC 대시보드의 오늘 할 일(Todo) 목록에 새 항목을 추가합니다.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          text: { type: "STRING", description: "할 일 내용" },
+          priority: {
+            type: "STRING",
+            description: "우선순위: low, normal, high, urgent 중 하나",
+          },
+          due: {
+            type: "STRING",
+            description: "마감일 (YYYY-MM-DD 형식, 선택)",
+          },
+        },
+        required: ["text"],
+      },
+    },
+    {
+      name: "list_todos",
+      description: "Good ETC 대시보드의 현재 할 일 목록을 조회합니다.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          filter: {
+            type: "STRING",
+            description: "필터: all, active, completed 중 하나",
+          },
+        },
+      },
+    },
+    {
+      name: "complete_todo",
+      description: "키워드와 일치하는 할 일을 완료 처리합니다.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          keyword: {
+            type: "STRING",
+            description: "완료 처리할 할 일의 키워드",
+          },
+        },
+        required: ["keyword"],
+      },
+    },
+    {
+      name: "create_memo",
+      description: "Good ETC 홈 Memo에 새 메모를 저장합니다.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          title: { type: "STRING", description: "메모 제목" },
+          content: { type: "STRING", description: "메모 본문" },
+        },
+        required: ["title", "content"],
+      },
+    },
+    {
+      name: "search_memos",
+      description: "저장된 모든 홈 메모에서 키워드를 검색합니다.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          query: {
+            type: "STRING",
+            description: "검색 키워드 (비어 있으면 전체 목록 요약)",
+          },
+        },
+      },
+    },
+    {
+      name: "open_workbench",
+      description:
+        "Good ETC의 특정 도구 워크벤치를 엽니다. toolId: markdown, api, dataStudio, devToolkit, log, wpf, lanCenter, game",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          toolId: { type: "STRING", description: "열 도구 ID" },
+        },
+        required: ["toolId"],
+      },
+    },
+  ];
+
+  function shouldPreferAgentTool(text) {
+    return /(할\s*일|투두|todo|메모|memo|저장해|추가해|기록해|완료\s*처리|완료해|체크리스트|워크벤치|열어\s*줘|일정\s*추가)/i.test(
+      String(text || ""),
+    );
+  }
+
+  function executeAgentTool(name, args = {}) {
+    const K = App.STORAGE_KEYS;
+    if (name === "add_todo") {
+      const text = String(args.text || "").trim();
+      if (!text) return { ok: false, error: "할 일 내용이 비어 있습니다." };
+      const priority = ["low", "normal", "high", "urgent"].includes(
+        args.priority,
+      )
+        ? args.priority
+        : "normal";
+      const due = /^\d{4}-\d{2}-\d{2}$/.test(String(args.due || ""))
+        ? String(args.due)
+        : "";
+      const list = App.storage.getJson(K.todos, []);
+      const next = Array.isArray(list) ? list : [];
+      const item = {
+        id: `todo_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+        text,
+        completed: false,
+        due,
+        priority,
+      };
+      next.unshift(item);
+      App.storage.setJson(K.todos, next);
+      if (typeof window.dispatchEvent === "function") {
+        window.dispatchEvent(new CustomEvent("goodetc:todos-changed"));
+      }
+      return {
+        ok: true,
+        summary: `할 일 추가: "${text}"${due ? ` (${due})` : ""}`,
+        item,
+      };
+    }
+
+    if (name === "list_todos") {
+      const filter = String(args.filter || "all");
+      const list = App.storage.getJson(K.todos, []);
+      const arr = Array.isArray(list) ? list : [];
+      const filtered = arr.filter((t) => {
+        if (filter === "active") return !t.completed;
+        if (filter === "completed") return Boolean(t.completed);
+        return true;
+      });
+      return {
+        ok: true,
+        summary: `할 일 조회 (${filtered.length}건)`,
+        total: filtered.length,
+        items: filtered.slice(0, 30).map((t) => ({
+          text: t.text,
+          completed: Boolean(t.completed),
+          priority: t.priority || "normal",
+          due: t.due || "",
+        })),
+      };
+    }
+
+    if (name === "complete_todo") {
+      const kw = String(args.keyword || "")
+        .trim()
+        .toLowerCase();
+      const list = App.storage.getJson(K.todos, []);
+      const arr = Array.isArray(list) ? list : [];
+      const target = arr.find(
+        (t) =>
+          !t.completed &&
+          String(t.text || "")
+            .toLowerCase()
+            .includes(kw),
+      );
+      if (!target) {
+        return {
+          ok: false,
+          summary: `일치하는 미완료 할 일 없음 ("${kw}")`,
+          error: "일치하는 미완료 할 일을 찾지 못했습니다.",
+        };
+      }
+      target.completed = true;
+      App.storage.setJson(K.todos, arr);
+      if (typeof window.dispatchEvent === "function") {
+        window.dispatchEvent(new CustomEvent("goodetc:todos-changed"));
+      }
+      return {
+        ok: true,
+        summary: `할 일 완료: "${target.text}"`,
+        completedText: target.text,
+      };
+    }
+
+    if (name === "create_memo") {
+      const title = String(args.title || "AI 메모").trim();
+      const content = String(args.content || "");
+      const list = App.storage.getJson(K.memoNotes, []);
+      const notes = Array.isArray(list) ? list : [];
+      const next = {
+        id: `memo_${Date.now()}`,
+        title,
+        content,
+      };
+      notes.unshift(next);
+      App.storage.setJson(K.memoNotes, notes);
+      App.storage.set(K.memoActive, next.id);
+      if (typeof window.dispatchEvent === "function") {
+        window.dispatchEvent(new CustomEvent("goodetc:memos-changed"));
+      }
+      return {
+        ok: true,
+        summary: `새 메모 저장: "${title}"`,
+        id: next.id,
+        title,
+      };
+    }
+
+    if (name === "search_memos") {
+      const q = String(args.query || "")
+        .trim()
+        .toLowerCase();
+      const list = App.storage.getJson(K.memoNotes, []);
+      const notes = Array.isArray(list) ? list : [];
+      const hits = q
+        ? notes.filter(
+            (n) =>
+              String(n.title || "")
+                .toLowerCase()
+                .includes(q) ||
+              String(n.content || "")
+                .toLowerCase()
+                .includes(q),
+          )
+        : notes;
+      return {
+        ok: true,
+        summary: `메모 검색 (${hits.length}건)`,
+        notes: hits.slice(0, 10).map((n) => ({
+          title: n.title,
+          content: String(n.content || "").slice(0, 800),
+        })),
+      };
+    }
+
+    if (name === "open_workbench") {
+      const toolId = String(args.toolId || "").trim();
+      const allowed = [
+        "markdown",
+        "api",
+        "dataStudio",
+        "devToolkit",
+        "log",
+        "wpf",
+        "lanCenter",
+        "game",
+      ];
+      if (!allowed.includes(toolId)) {
+        return {
+          ok: false,
+          summary: `알 수 없는 도구: ${toolId}`,
+          error: `허용 도구 ID: ${allowed.join(", ")}`,
+        };
+      }
+      setTimeout(() => UI.openTool(toolId), 450);
+      return {
+        ok: true,
+        summary: `도구 열기: ${toolId}`,
+        opened: toolId,
+      };
+    }
+
+    return { ok: false, error: `지원하지 않는 도구: ${name}` };
+  }
+
   function getApiKey(provider) {
     try {
       const sess = sessionStorage.getItem(
@@ -124,12 +391,40 @@
     }
   }
 
+  function formatFileSize(bytes) {
+    const b = Number(bytes) || 0;
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function isTextLikeFile(file) {
+    const name = String(file.name || "").toLowerCase();
+    const type = String(file.type || "").toLowerCase();
+    return (
+      type.startsWith("text/") ||
+      type === "application/json" ||
+      /\.(txt|md|markdown|json|csv|log|xml|yaml|yml|js|ts|cs|xaml|py|html|css|sql)$/i.test(
+        name,
+      )
+    );
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("파일을 읽을 수 없습니다."));
+      reader.readAsDataURL(file);
+    });
+  }
+
   UI.registerTool({
     id: "ai",
     title: "AI 어시스턴트",
     shortTitle: "AI 어시스턴트",
     subtitle:
-      "로컬 Ollama 모델 자동 탐색·스트리밍 및 OpenAI/Gemini API 지원 · 타 도구 컨텍스트 연동",
+      "Google 실시간 웹 검색 · 스크린샷/PDF 첨부 · 할 일/메모 미니 에이전트 · Ollama/OpenAI/Gemini 스트리밍",
     group: "analysis",
     icon: "bot",
     keywords: [
@@ -138,10 +433,13 @@
       "ollama",
       "openai",
       "gemini",
+      "search",
+      "agent",
       "chat",
       "llm",
       "챗봇",
       "어시스턴트",
+      "검색",
     ],
     mount(root, { buildToolHeader, wireToolHeader }) {
       const savedPrefs = App.storage.getJson(AI_PREFS_KEY, {
@@ -153,14 +451,16 @@
         geminiEndpoint: PROVIDER_DEFAULTS.gemini.endpoint,
         geminiModel: PROVIDER_DEFAULTS.gemini.model,
         role: "general",
+        geminiSearch: true,
+        geminiAgent: true,
       });
 
       root.innerHTML = `
         ${buildToolHeader(this, {
           helpHtml:
-            "<div><strong>멀티 프로바이더 AI</strong>: 로컬 <strong>Ollama</strong>(<code>/api/tags</code> 모델 자동 조회 + 실시간 스트리밍)를 기본 지원하며, GitHub Pages 등 외부 PC에서는 <strong>OpenAI 호환</strong> 또는 <strong>Google Gemini API</strong>를 선택해 바로 쓸 수 있습니다. API 키는 브라우저에만 보관됩니다.</div>",
+            "<div><strong>Gemini 확장 기능</strong>: <strong>🌐 Google 웹 검색</strong>을 켜면 실시간 검색 + 출처 링크가 표시되며, <strong>🤖 대시보드 제어</strong>를 켜면 채팅으로 <em>할 일 추가·완료, 메모 저장·검색, 도구 열기</em>를 바로 실행할 수 있습니다. 채팅창에 <strong>스크린샷 <code>Ctrl+V</code></strong> 또는 <strong>이미지·PDF·텍스트 파일 드래그&amp;드롭</strong>도 지원합니다.</div>",
         })}
-        <div class="pane-box" style="flex:1;gap:10px;">
+        <div class="pane-box" id="ai-drop-panel" style="flex:1;gap:10px;">
           <!-- Provider & Model Control Bar -->
           <div class="ai-provider-bar">
             <select id="ai-provider" class="field" style="font-weight:800;">
@@ -189,6 +489,18 @@
             </label>
           </div>
 
+          <!-- Gemini Smart Capabilities Bar -->
+          <div id="ai-gemini-caps" class="ai-cap-bar hidden">
+            <span class="badge">Gemini 기능</span>
+            <button type="button" class="ai-cap-toggle" id="btn-ai-cap-search" title="Google 실시간 웹 검색(Grounding) 및 출처 링크 표시">
+              ${Icons.svg("globe", "svg-ic-sm")} Google 웹 검색 <strong id="ai-cap-search-state">ON</strong>
+            </button>
+            <button type="button" class="ai-cap-toggle" id="btn-ai-cap-agent" title="채팅으로 오늘 할 일 추가/조회/완료, 홈 Memo 저장/검색, 워크벤치 열기 실행">
+              ${Icons.svg("bolt", "svg-ic-sm")} 대시보드 제어(할 일·메모) <strong id="ai-cap-agent-state">ON</strong>
+            </button>
+            <span class="badge" style="font-size:0.72rem;">스크린샷 Ctrl+V · 이미지/PDF 드래그 지원</span>
+          </div>
+
           <!-- Role Preset Chips -->
           <div class="preset-chips" id="ai-role-chips" aria-label="AI 역할 프리셋">
             <span class="badge">역할</span>
@@ -199,11 +511,18 @@
           </div>
 
           <!-- Chat Feed -->
-          <div id="ai-feed" class="chat-feed" style="min-height:300px;"></div>
+          <div id="ai-feed" class="chat-feed" style="min-height:280px;"></div>
+
+          <!-- Pending Attachments Preview Strip -->
+          <div id="ai-attach-strip" class="ai-attach-strip hidden"></div>
 
           <!-- Composer -->
           <div id="ai-composer-wrap" style="display:flex;gap:8px;align-items:flex-end;">
-            <textarea id="ai-input" class="field" style="min-height:60px;max-height:160px;flex:1;" placeholder="질문이나 코드·로그를 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+            <input type="file" id="ai-file-input" class="hidden" multiple accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.xml,.js,.ts,.cs,.xaml,.py,.html,.css,.sql" />
+            <button type="button" class="btn" id="btn-ai-attach" style="height:60px;" title="이미지 · PDF · 텍스트 파일 첨부 (Ctrl+V 스크린샷 붙여넣기 지원)">
+              ${Icons.svg("paperclip", "svg-ic-sm")}
+            </button>
+            <textarea id="ai-input" class="field" style="min-height:60px;max-height:160px;flex:1;" placeholder="질문, 스크린샷 Ctrl+V, 또는 '내일 10시 회의 할 일에 추가해줘' 입력 (Enter 전송)"></textarea>
             <button type="button" class="btn btn-primary" id="btn-ai-send" style="height:60px;min-width:84px;">${Icons.svg("send", "svg-ic-sm")} 전송</button>
             <button type="button" class="btn btn-danger hidden" id="btn-ai-stop" style="height:60px;min-width:84px;">${Icons.svg("stop", "svg-ic-sm")} 중단</button>
           </div>
@@ -211,6 +530,7 @@
       `;
       wireToolHeader(root);
 
+      const dropPanel = root.querySelector("#ai-drop-panel");
       const providerEl = root.querySelector("#ai-provider");
       const endpointEl = root.querySelector("#ai-endpoint");
       const modelEl = root.querySelector("#ai-model");
@@ -220,7 +540,15 @@
       const keyRow = root.querySelector("#ai-key-row");
       const keyInput = root.querySelector("#ai-apikey");
       const keyPersist = root.querySelector("#ai-key-persist");
+      const geminiCapsBar = root.querySelector("#ai-gemini-caps");
+      const capSearchBtn = root.querySelector("#btn-ai-cap-search");
+      const capSearchState = root.querySelector("#ai-cap-search-state");
+      const capAgentBtn = root.querySelector("#btn-ai-cap-agent");
+      const capAgentState = root.querySelector("#ai-cap-agent-state");
       const feedEl = root.querySelector("#ai-feed");
+      const attachStrip = root.querySelector("#ai-attach-strip");
+      const fileInput = root.querySelector("#ai-file-input");
+      const attachBtn = root.querySelector("#btn-ai-attach");
       const inputEl = root.querySelector("#ai-input");
       const composerWrap = root.querySelector("#ai-composer-wrap");
       const sendBtn = root.querySelector("#btn-ai-send");
@@ -236,10 +564,15 @@
           geminiEndpoint: PROVIDER_DEFAULTS.gemini.endpoint,
           geminiModel: PROVIDER_DEFAULTS.gemini.model,
           role: "general",
+          geminiSearch: true,
+          geminiAgent: true,
         },
         savedPrefs || {},
       );
       let activeAbort = null;
+      let pendingAttachments = [];
+      // Session-only thumbnail previews keyed by message index
+      const sessionThumbMap = new Map();
 
       function savePrefs() {
         const p = providerEl.value;
@@ -248,6 +581,36 @@
         prefs[`${p}Model`] = modelEl.value.trim();
         App.storage.setJson(AI_PREFS_KEY, prefs);
       }
+
+      function syncCapToggles() {
+        capSearchBtn.classList.toggle("is-on", Boolean(prefs.geminiSearch));
+        capSearchState.textContent = prefs.geminiSearch ? "ON" : "OFF";
+        capAgentBtn.classList.toggle("is-on", Boolean(prefs.geminiAgent));
+        capAgentState.textContent = prefs.geminiAgent ? "ON" : "OFF";
+      }
+
+      capSearchBtn.onclick = () => {
+        prefs.geminiSearch = !prefs.geminiSearch;
+        syncCapToggles();
+        savePrefs();
+        UI.showToast(
+          prefs.geminiSearch
+            ? "Google 실시간 웹 검색을 켰습니다."
+            : "Google 웹 검색을 껐습니다.",
+          "info",
+        );
+      };
+      capAgentBtn.onclick = () => {
+        prefs.geminiAgent = !prefs.geminiAgent;
+        syncCapToggles();
+        savePrefs();
+        UI.showToast(
+          prefs.geminiAgent
+            ? "대시보드 제어(할 일·메모 미니 에이전트)를 켰습니다."
+            : "대시보드 제어를 껐습니다.",
+          "info",
+        );
+      };
 
       function setStatus(state, label) {
         const dotCls =
@@ -269,8 +632,11 @@
         modelEl.value = prefs[`${p}Model`] || def.model;
         modelEl.placeholder = def.modelPlaceholder;
         const isOllama = p === "ollama";
+        const isGemini = p === "gemini";
         discoverBtn.classList.toggle("hidden", !isOllama);
         keyRow.classList.toggle("hidden", isOllama);
+        geminiCapsBar.classList.toggle("hidden", !isGemini);
+        syncCapToggles();
         if (!isOllama) {
           keyInput.value = getApiKey(p);
           keyPersist.checked = hasLocalPersistedKey(p);
@@ -278,10 +644,9 @@
             keyInput.value ? "ok" : "warn",
             keyInput.value ? "키 설정됨" : "API 키 필요",
           );
-          modelListEl.innerHTML =
-            p === "gemini"
-              ? `<option value="gemini-2.5-flash"></option><option value="gemini-2.0-flash"></option><option value="gemini-2.5-pro"></option>`
-              : `<option value="gpt-4o-mini"></option><option value="gpt-4o"></option><option value="deepseek-chat"></option>`;
+          modelListEl.innerHTML = isGemini
+            ? `<option value="gemini-2.5-flash"></option><option value="gemini-2.5-flash-lite"></option><option value="gemini-2.5-pro"></option><option value="gemini-2.0-flash"></option>`
+            : `<option value="gpt-4o-mini"></option><option value="gpt-4o"></option><option value="deepseek-chat"></option>`;
         } else {
           setStatus("", "Ollama 대기");
         }
@@ -320,6 +685,144 @@
       });
       keyPersist.addEventListener("change", () => {
         setApiKey(providerEl.value, keyInput.value.trim(), keyPersist.checked);
+      });
+
+      /* ---- Multimodal Attachments (Picker, Ctrl+V Paste, Drag & Drop) ---- */
+      function renderAttachments() {
+        if (!pendingAttachments.length) {
+          attachStrip.classList.add("hidden");
+          attachStrip.innerHTML = "";
+          return;
+        }
+        attachStrip.classList.remove("hidden");
+        attachStrip.innerHTML = pendingAttachments
+          .map((att, idx) => {
+            const thumb = att.isImage
+              ? `<img src="${att.dataUrl}" alt="${App.escapeHtml(att.name)}" class="ai-attach-thumb" />`
+              : `<span class="badge">${att.mimeType === "application/pdf" ? "PDF" : "FILE"}</span>`;
+            return `
+            <div class="ai-attach-chip">
+              ${thumb}
+              <div class="ai-attach-meta">
+                <strong title="${App.escapeHtml(att.name)}">${App.escapeHtml(att.name)}</strong>
+                <small>${formatFileSize(att.size)}</small>
+              </div>
+              <button type="button" class="btn btn-sm btn-icon btn-ghost" data-att-rm="${idx}" title="첨부 제거">${Icons.svg("x", "svg-ic-sm")}</button>
+            </div>
+          `;
+          })
+          .join("");
+        attachStrip.querySelectorAll("[data-att-rm]").forEach((btn) => {
+          btn.onclick = () => {
+            pendingAttachments.splice(Number(btn.dataset.attRm), 1);
+            renderAttachments();
+          };
+        });
+      }
+
+      async function addAttachmentFiles(fileList) {
+        const files = Array.from(fileList || []);
+        for (const file of files) {
+          if (pendingAttachments.length >= MAX_ATTACH_FILES) {
+            UI.showToast(
+              `파일은 한 번에 최대 ${MAX_ATTACH_FILES}개까지 첨부할 수 있습니다.`,
+              "warn",
+            );
+            break;
+          }
+          if (file.size > MAX_ATTACH_BYTES) {
+            UI.showToast(
+              `'${file.name}'은 12MB를 초과해 첨부할 수 없습니다.`,
+              "warn",
+            );
+            continue;
+          }
+          const isImage = String(file.type || "").startsWith("image/");
+          const isPdf =
+            file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+          if (isImage || isPdf) {
+            const dataUrl = await readFileAsDataUrl(file);
+            const commaIdx = dataUrl.indexOf(",");
+            const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : "";
+            pendingAttachments.push({
+              name: file.name || (isImage ? "image.png" : "document.pdf"),
+              mimeType: file.type || (isPdf ? "application/pdf" : "image/png"),
+              size: file.size,
+              isImage,
+              isPdf,
+              dataUrl,
+              base64,
+            });
+          } else if (isTextLikeFile(file)) {
+            const textContent = (await file.text()).slice(0, 40000);
+            pendingAttachments.push({
+              name: file.name || "file.txt",
+              mimeType: "text/plain",
+              size: file.size,
+              isImage: false,
+              isPdf: false,
+              textContent,
+            });
+          } else {
+            UI.showToast(
+              `이미지, PDF, 텍스트/코드 파일만 첨부할 수 있습니다. (${file.name})`,
+              "warn",
+            );
+          }
+        }
+        renderAttachments();
+      }
+
+      attachBtn.onclick = () => fileInput.click();
+      fileInput.onchange = async (e) => {
+        await addAttachmentFiles(e.target.files);
+        fileInput.value = "";
+      };
+
+      inputEl.addEventListener("paste", async (e) => {
+        const items = Array.from(e.clipboardData?.items || []);
+        const imageItems = items.filter(
+          (it) => it.kind === "file" && it.type.startsWith("image/"),
+        );
+        if (!imageItems.length) return;
+        e.preventDefault();
+        const now = new Date();
+        const stamp = `${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
+        const files = imageItems
+          .map((it, idx) => {
+            const blob = it.getAsFile();
+            if (!blob) return null;
+            const ext = (blob.type.split("/")[1] || "png").replace(
+              "jpeg",
+              "jpg",
+            );
+            return new File(
+              [blob],
+              `screenshot-${stamp}${idx ? `-${idx}` : ""}.${ext}`,
+              { type: blob.type },
+            );
+          })
+          .filter(Boolean);
+        await addAttachmentFiles(files);
+        UI.showToast("클립보드 스크린샷을 첨부했습니다.", "success");
+      });
+
+      dropPanel.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropPanel.classList.add("ai-drop-active");
+      });
+      dropPanel.addEventListener("dragleave", (e) => {
+        if (!dropPanel.contains(e.relatedTarget)) {
+          dropPanel.classList.remove("ai-drop-active");
+        }
+      });
+      dropPanel.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        dropPanel.classList.remove("ai-drop-active");
+        if (e.dataTransfer?.files?.length) {
+          await addAttachmentFiles(e.dataTransfer.files);
+          UI.showToast("파일을 첨부했습니다.", "success");
+        }
       });
 
       function normalizeOllamaBase(raw) {
@@ -385,14 +888,46 @@
         return App.escapeHtml(text || "").replace(/\n/g, "<br>");
       }
 
-      function renderFeed(streamingText = null) {
+      function renderSourcesHtml(sources) {
+        if (!Array.isArray(sources) || !sources.length) return "";
+        const valid = sources.filter((s) => /^https?:\/\//i.test(s.uri || ""));
+        if (!valid.length) return "";
+        return `
+          <div class="ai-sources-box">
+            <span class="badge badge-info">${Icons.svg("globe", "svg-ic-sm")} 웹 검색 출처</span>
+            ${valid
+              .slice(0, 8)
+              .map(
+                (s) =>
+                  `<a class="ai-source-link" href="${App.escapeHtml(s.uri)}" target="_blank" rel="noopener noreferrer" title="${App.escapeHtml(s.uri)}">${App.escapeHtml(s.title || s.uri)}</a>`,
+              )
+              .join("")}
+          </div>
+        `;
+      }
+
+      function renderAgentActionsHtml(actions) {
+        if (!Array.isArray(actions) || !actions.length) return "";
+        return `
+          <div class="ai-agent-log">
+            ${actions
+              .map(
+                (a) =>
+                  `<span class="ai-agent-pill">${Icons.svg("bolt", "svg-ic-sm")} ${App.escapeHtml(a)}</span>`,
+              )
+              .join("")}
+          </div>
+        `;
+      }
+
+      function renderFeed(streamState = null) {
         const msgs = loadMsgs();
-        if (!msgs.length && streamingText === null) {
+        if (!msgs.length && streamState === null) {
           feedEl.innerHTML = `
             <div class="todo-empty" style="padding:26px 12px;">
               <strong>AI 어시스턴트 준비 완료</strong><br />
               <span style="font-size:0.8rem;color:var(--text-3);">
-                위 역할 프리셋을 선택해 질문하거나, 로그·API·WPF·데이터 스튜디오의 <code>AI 분석</code> 버튼으로 데이터를 바로 넘겨보세요.
+                Gemini 사용 시 <strong>🌐 Google 웹 검색</strong>, <strong>🖼️ 스크린샷 Ctrl+V·PDF 첨부</strong>, <strong>🤖 할 일/메모 미니 에이전트</strong>를 바로 이용할 수 있습니다.
               </span>
             </div>`;
           return;
@@ -400,9 +935,27 @@
         let html = msgs
           .map((m, idx) => {
             const isUser = m.role === "user";
+            const thumbs = sessionThumbMap.get(m.id) || [];
+            const attachBadges =
+              isUser && Array.isArray(m.attachments) && m.attachments.length
+                ? `<div class="ai-msg-attach-row">
+                    ${thumbs
+                      .map(
+                        (u) =>
+                          `<img src="${u}" alt="첨부 이미지" class="ai-msg-thumb" />`,
+                      )
+                      .join("")}
+                    ${m.attachments
+                      .map(
+                        (a) =>
+                          `<span class="badge" style="background:rgba(255,255,255,0.18);color:inherit;border-color:rgba(255,255,255,0.28);">📎 ${App.escapeHtml(a.name)}</span>`,
+                      )
+                      .join("")}
+                  </div>`
+                : "";
             const body = isUser
-              ? App.escapeHtml(m.content || "").replace(/\n/g, "<br>")
-              : renderMarkdownSafe(m.content || "");
+              ? `${attachBadges}${App.escapeHtml(m.content || "").replace(/\n/g, "<br>")}`
+              : `${renderAgentActionsHtml(m.agentActions)}${renderMarkdownSafe(m.content || "")}${renderSourcesHtml(m.sources)}`;
             const actions = !isUser
               ? `<div class="ai-bubble-actions">
                   <button type="button" class="btn btn-sm btn-ghost" data-ai-copy="${idx}">${Icons.svg("copy", "svg-ic-sm")} 복사</button>
@@ -413,10 +966,11 @@
           })
           .join("");
 
-        if (streamingText !== null) {
-          const inner = streamingText
-            ? renderMarkdownSafe(streamingText)
-            : `<span class="ai-typing-dots"><span></span><span></span><span></span></span>`;
+        if (streamState !== null) {
+          const inner =
+            streamState.text || (streamState.agentActions || []).length
+              ? `${renderAgentActionsHtml(streamState.agentActions)}${renderMarkdownSafe(streamState.text || "")}${renderSourcesHtml(streamState.sources)}`
+              : `<span class="ai-typing-dots"><span></span><span></span><span></span></span>`;
           html += `<div class="chat-msg is-streaming"><div class="chat-bubble md-body" id="ai-stream-bubble" style="max-height:none;padding:10px 14px;">${inner}</div></div>`;
         }
 
@@ -445,18 +999,51 @@
       }
 
       /* ---- Streaming Clients ---- */
-      async function streamOllama(msgs, systemPrompt, signal, onChunk) {
+      function buildTextAttachmentBlock(attachments) {
+        const texts = (attachments || []).filter((a) => a.textContent);
+        if (!texts.length) return "";
+        return (
+          "\n\n" +
+          texts
+            .map(
+              (a) => `[첨부 파일: ${a.name}]\n\`\`\`\n${a.textContent}\n\`\`\``,
+            )
+            .join("\n\n")
+        );
+      }
+
+      async function streamOllama(
+        msgs,
+        attachments,
+        systemPrompt,
+        signal,
+        onChunk,
+      ) {
         const base = normalizeOllamaBase(endpointEl.value);
+        const recent = msgs.slice(-12).map((m, idx, arr) => {
+          const isLastUser = idx === arr.length - 1 && m.role === "user";
+          const entry = {
+            role: m.role,
+            content:
+              (m.content || "") +
+              (isLastUser ? buildTextAttachmentBlock(attachments) : ""),
+          };
+          if (isLastUser) {
+            const imgs = (attachments || [])
+              .filter((a) => a.isImage && a.base64)
+              .map((a) => a.base64);
+            if (imgs.length) entry.images = imgs;
+          }
+          return entry;
+        });
+
         const res = await fetch(`${base}/api/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal,
           body: JSON.stringify({
             model: modelEl.value.trim() || "llama3.2",
-            messages: [
-              { role: "system", content: systemPrompt },
-              ...msgs.slice(-12),
-            ],
+            messages: [{ role: "system", content: systemPrompt }, ...recent],
             stream: true,
           }),
         });
@@ -464,7 +1051,7 @@
         if (!res.body) {
           const data = await res.json();
           onChunk(data.message?.content || data.response || "");
-          return;
+          return {};
         }
         const reader = res.body.getReader();
         const dec = new TextDecoder();
@@ -486,24 +1073,51 @@
             }
           }
         }
+        return {};
       }
 
-      async function streamOpenAi(msgs, systemPrompt, signal, onChunk) {
+      async function streamOpenAi(
+        msgs,
+        attachments,
+        systemPrompt,
+        signal,
+        onChunk,
+      ) {
         const key = keyInput.value.trim();
         const url =
           endpointEl.value.trim() || PROVIDER_DEFAULTS.openai.endpoint;
         const headers = { "Content-Type": "application/json" };
         if (key) headers.Authorization = `Bearer ${key}`;
+
+        const recent = msgs.slice(-12).map((m, idx, arr) => {
+          const isLastUser = idx === arr.length - 1 && m.role === "user";
+          const txt =
+            (m.content || "") +
+            (isLastUser ? buildTextAttachmentBlock(attachments) : "");
+          if (isLastUser && (attachments || []).some((a) => a.isImage)) {
+            const parts = [
+              { type: "text", text: txt || "이미지를 분석해 주세요." },
+            ];
+            attachments
+              .filter((a) => a.isImage && a.dataUrl)
+              .forEach((a) => {
+                parts.push({
+                  type: "image_url",
+                  image_url: { url: a.dataUrl },
+                });
+              });
+            return { role: "user", content: parts };
+          }
+          return { role: m.role, content: txt };
+        });
+
         const res = await fetch(url, {
           method: "POST",
           headers,
           signal,
           body: JSON.stringify({
             model: modelEl.value.trim() || "gpt-4o-mini",
-            messages: [
-              { role: "system", content: systemPrompt },
-              ...msgs.slice(-12),
-            ],
+            messages: [{ role: "system", content: systemPrompt }, ...recent],
             stream: true,
           }),
         });
@@ -524,46 +1138,41 @@
             const line = rawLine.trim();
             if (!line.startsWith("data:")) continue;
             const payload = line.slice(5).trim();
-            if (payload === "[DONE]") return;
+            if (payload === "[DONE]") return {};
             try {
               const obj = JSON.parse(payload);
               const delta = obj.choices?.[0]?.delta?.content || "";
               if (delta) onChunk(delta);
             } catch (_e) {
-              // ignore keep-alive chunk
+              // ignore keep-alive
             }
           }
         }
+        return {};
       }
 
-      async function streamGemini(msgs, systemPrompt, signal, onChunk) {
-        const key = keyInput.value.trim();
-        if (!key) throw new Error("Google Gemini API 키를 입력해 주세요.");
-        const base = (
-          endpointEl.value.trim() || PROVIDER_DEFAULTS.gemini.endpoint
-        ).replace(/\/+$/, "");
-        const model = modelEl.value.trim() || "gemini-2.5-flash";
-        const url = `${base}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
-        const contents = msgs.slice(-12).map((m) => ({
-          role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: m.content || "" }],
-        }));
+      async function geminiStreamOnce(url, body, signal, onText) {
         const res = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal,
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents,
-          }),
+          body: JSON.stringify(body),
         });
         if (!res.ok) {
           const errText = await res.text().catch(() => "");
-          throw new Error(`Gemini HTTP ${res.status} ${errText.slice(0, 140)}`);
+          const err = new Error(
+            `Gemini HTTP ${res.status} ${errText.slice(0, 180)}`,
+          );
+          err.status = res.status;
+          err.rawBody = errText;
+          throw err;
         }
         const reader = res.body.getReader();
         const dec = new TextDecoder();
         let buf = "";
+        const functionCalls = [];
+        const sourcesMap = new Map();
+
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -575,27 +1184,183 @@
             if (!line.startsWith("data:")) continue;
             try {
               const obj = JSON.parse(line.slice(5).trim());
-              const parts = obj.candidates?.[0]?.content?.parts || [];
+              const cand = obj.candidates?.[0];
+              const parts = cand?.content?.parts || [];
               parts.forEach((pt) => {
-                if (pt.text) onChunk(pt.text);
+                if (pt.text) onText(pt.text);
+                if (pt.functionCall) functionCalls.push(pt.functionCall);
+              });
+              const chunks = cand?.groundingMetadata?.groundingChunks || [];
+              chunks.forEach((ch) => {
+                if (ch.web?.uri) {
+                  sourcesMap.set(ch.web.uri, {
+                    uri: ch.web.uri,
+                    title: ch.web.title || ch.web.uri,
+                  });
+                }
               });
             } catch (_e) {
-              // ignore non-json SSE line
+              // ignore non-JSON SSE chunk
             }
           }
         }
+        return {
+          functionCalls,
+          sources: Array.from(sourcesMap.values()),
+        };
+      }
+
+      async function streamGemini(
+        msgs,
+        attachments,
+        systemPrompt,
+        signal,
+        onChunk,
+        onMeta,
+      ) {
+        const key = keyInput.value.trim();
+        if (!key) throw new Error("Google Gemini API 키를 입력해 주세요.");
+        const base = (
+          endpointEl.value.trim() || PROVIDER_DEFAULTS.gemini.endpoint
+        ).replace(/\/+$/, "");
+        const model = modelEl.value.trim() || "gemini-2.5-flash";
+        const url = `${base}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
+
+        const contents = msgs.slice(-12).map((m, idx, arr) => {
+          const isLastUser = idx === arr.length - 1 && m.role === "user";
+          const parts = [];
+          const txt =
+            (m.content || "") +
+            (isLastUser ? buildTextAttachmentBlock(attachments) : "");
+          if (txt) parts.push({ text: txt });
+          if (isLastUser) {
+            (attachments || [])
+              .filter((a) => (a.isImage || a.isPdf) && a.base64)
+              .forEach((a) => {
+                parts.push({
+                  inlineData: { mimeType: a.mimeType, data: a.base64 },
+                });
+              });
+          }
+          if (!parts.length)
+            parts.push({ text: "첨부한 파일을 분석해 주세요." });
+          return {
+            role: m.role === "assistant" ? "model" : "user",
+            parts,
+          };
+        });
+
+        const lastUserText = msgs[msgs.length - 1]?.content || "";
+        const wantAgent = Boolean(prefs.geminiAgent);
+        const wantSearch = Boolean(prefs.geminiSearch);
+
+        // Gemini models generally reject mixing google_search + functionDeclarations simultaneously;
+        // smartly route dashboard commands to Mini-Agent, general/live queries to Google Search.
+        let activeToolMode = "none";
+        if (wantAgent && (!wantSearch || shouldPreferAgentTool(lastUserText))) {
+          activeToolMode = "agent";
+        } else if (wantSearch) {
+          activeToolMode = "search";
+        }
+
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const fullSystem = `${systemPrompt}\n오늘 날짜는 ${todayStr}입니다.${
+          activeToolMode === "agent"
+            ? " 사용자가 할 일(Todo), 메모(Memo), 워크벤치 실행을 요청하면 제공된 함수 도구를 호출해 직접 처리하고 결과를 한국어로 안내하세요."
+            : ""
+        }`;
+
+        const allSources = new Map();
+        const agentActions = [];
+
+        for (let round = 0; round < 3; round += 1) {
+          const body = {
+            systemInstruction: { parts: [{ text: fullSystem }] },
+            contents,
+          };
+          if (activeToolMode === "search") {
+            body.tools = [{ google_search: {} }];
+          } else if (activeToolMode === "agent") {
+            body.tools = [{ functionDeclarations: AGENT_TOOL_DECLARATIONS }];
+          }
+
+          let turn;
+          try {
+            turn = await geminiStreamOnce(url, body, signal, onChunk);
+          } catch (err) {
+            // Graceful fallback if specific model does not support the chosen tool
+            if (err.status === 400 && activeToolMode !== "none") {
+              activeToolMode = "none";
+              delete body.tools;
+              turn = await geminiStreamOnce(url, body, signal, onChunk);
+            } else {
+              throw err;
+            }
+          }
+
+          turn.sources.forEach((s) => allSources.set(s.uri, s));
+          if (turn.sources.length) {
+            onMeta({ sources: Array.from(allSources.values()), agentActions });
+          }
+
+          if (!turn.functionCalls.length) break;
+
+          // Execute local Good ETC Mini-Agent tools
+          contents.push({
+            role: "model",
+            parts: turn.functionCalls.map((fc) => ({ functionCall: fc })),
+          });
+          const responseParts = turn.functionCalls.map((fc) => {
+            const result = executeAgentTool(fc.name, fc.args || {});
+            if (result.summary) agentActions.push(result.summary);
+            return {
+              functionResponse: {
+                name: fc.name,
+                response: result,
+              },
+            };
+          });
+          onMeta({ sources: Array.from(allSources.values()), agentActions });
+          contents.push({ role: "user", parts: responseParts });
+        }
+
+        return {
+          sources: Array.from(allSources.values()),
+          agentActions,
+        };
       }
 
       async function send() {
         const text = inputEl.value.trim();
-        if (!text || activeAbort) return;
+        if ((!text && !pendingAttachments.length) || activeAbort) return;
         savePrefs();
 
+        const attachmentsToSend = [...pendingAttachments];
+        pendingAttachments = [];
+        renderAttachments();
+
+        const msgId = `m_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+        const thumbs = attachmentsToSend
+          .filter((a) => a.isImage && a.dataUrl)
+          .map((a) => a.dataUrl);
+        if (thumbs.length) sessionThumbMap.set(msgId, thumbs);
+
         const msgs = loadMsgs();
-        msgs.push({ role: "user", content: text });
+        msgs.push({
+          id: msgId,
+          role: "user",
+          content: text || "(첨부 파일 분석 요청)",
+          attachments: attachmentsToSend.map((a) => ({
+            name: a.name,
+            mimeType: a.mimeType,
+            size: a.size,
+          })),
+        });
         saveMsgs(msgs);
         inputEl.value = "";
-        renderFeed("");
+
+        const streamState = { text: "", sources: [], agentActions: [] };
+        renderFeed(streamState);
 
         const roleObj =
           ROLE_PRESETS.find((r) => r.id === prefs.role) || ROLE_PRESETS[0];
@@ -604,58 +1369,75 @@
         stopBtn.classList.remove("hidden");
         setStatus("warn", "응답 생성 중...");
 
-        let acc = "";
         let lastRenderAt = 0;
-        const onChunk = (piece) => {
-          acc += piece;
+        const refreshStreamBubble = (force = false) => {
           const now = performance.now();
-          if (now - lastRenderAt > 45) {
-            lastRenderAt = now;
-            const bubble = root.querySelector("#ai-stream-bubble");
-            if (bubble) {
-              bubble.innerHTML = renderMarkdownSafe(acc);
-              feedEl.scrollTop = feedEl.scrollHeight;
-            }
+          if (!force && now - lastRenderAt < 45) return;
+          lastRenderAt = now;
+          const bubble = root.querySelector("#ai-stream-bubble");
+          if (bubble) {
+            bubble.innerHTML = `${renderAgentActionsHtml(streamState.agentActions)}${renderMarkdownSafe(streamState.text)}${renderSourcesHtml(streamState.sources)}`;
+            feedEl.scrollTop = feedEl.scrollHeight;
           }
+        };
+        const onChunk = (piece) => {
+          streamState.text += piece;
+          refreshStreamBubble(false);
+        };
+        const onMeta = (meta) => {
+          if (meta.sources) streamState.sources = meta.sources;
+          if (meta.agentActions) streamState.agentActions = meta.agentActions;
+          refreshStreamBubble(true);
         };
 
         try {
           const p = providerEl.value;
+          let meta = {};
           if (p === "openai") {
-            await streamOpenAi(
+            meta = await streamOpenAi(
               msgs,
+              attachmentsToSend,
               roleObj.system,
               activeAbort.signal,
               onChunk,
             );
           } else if (p === "gemini") {
-            await streamGemini(
+            meta = await streamGemini(
               msgs,
+              attachmentsToSend,
               roleObj.system,
               activeAbort.signal,
               onChunk,
+              onMeta,
             );
           } else {
-            await streamOllama(
+            meta = await streamOllama(
               msgs,
+              attachmentsToSend,
               roleObj.system,
               activeAbort.signal,
               onChunk,
             );
           }
           msgs.push({
+            id: `a_${Date.now()}`,
             role: "assistant",
-            content: acc || "(응답 내용이 비어 있습니다)",
+            content: streamState.text || "(응답 내용이 비어 있습니다)",
+            sources: meta.sources || streamState.sources || [],
+            agentActions: meta.agentActions || streamState.agentActions || [],
           });
           saveMsgs(msgs);
           setStatus("ok", "완료");
         } catch (err) {
           if (err.name === "AbortError") {
             msgs.push({
+              id: `a_${Date.now()}`,
               role: "assistant",
-              content: acc
-                ? `${acc}\n\n*(사용자가 응답 생성을 중단했습니다)*`
+              content: streamState.text
+                ? `${streamState.text}\n\n*(사용자가 응답 생성을 중단했습니다)*`
                 : "*(응답 생성을 중단했습니다)*",
+              sources: streamState.sources || [],
+              agentActions: streamState.agentActions || [],
             });
             saveMsgs(msgs);
             setStatus("warn", "중단됨");
@@ -665,6 +1447,7 @@
                 ? "로컬 Ollama가 실행 중인지(http://localhost:11434)와 CORS 설정(OLLAMA_ORIGINS=*)을 확인하거나, 상단에서 OpenAI/Gemini API로 전환해 보세요."
                 : "엔드포인트 URL, 모델명 및 API 키가 유효한지 확인해 주세요.";
             msgs.push({
+              id: `a_${Date.now()}`,
               role: "assistant",
               content: `**연결 오류**: ${err.message}\n\n${hint}`,
             });
@@ -698,6 +1481,7 @@
           { danger: true, okText: "비우기" },
         );
         if (!ok) return;
+        sessionThumbMap.clear();
         saveMsgs([]);
         renderFeed(null);
       };
@@ -727,4 +1511,10 @@
 
   // Silent programmatic alias (not duplicated in Ctrl+K search)
   UI.registerToolAlias("ollama", "ai");
+
+  window.GoodEtcAi = {
+    AGENT_TOOL_DECLARATIONS,
+    shouldPreferAgentTool,
+    executeAgentTool,
+  };
 })();
