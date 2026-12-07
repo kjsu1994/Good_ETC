@@ -827,21 +827,50 @@
     ruleRaw = "GoodETC_LAN",
     remoteIpRaw = "",
     udpPortRaw = "47000",
+    webPortRaw = "8085",
   ) {
     const port = String(portRaw || "7000").trim() || "7000";
     const udpPort = String(udpPortRaw || "47000").trim() || "47000";
+    const webPort = String(webPortRaw || "8085").trim() || "8085";
     const baseRule = String(ruleRaw || `GoodETC_LAN_${port}`).trim();
     const rip = String(remoteIpRaw || "").trim();
     const ipClause = rip ? ` remoteip=${rip}` : "";
     return [
       "@echo off",
       "chcp 65001 >nul",
+      "setlocal EnableDelayedExpansion",
+      "net session >nul 2>&1",
+      "if %errorlevel% neq 0 (",
+      "  echo [Good ETC] 이 파일은 마우스 우클릭 ^> '관리자 권한으로 실행'으로 실행해 주세요.",
+      "  pause",
+      "  exit /b 1",
+      ")",
+      "",
+      "for /f \"usebackq delims=\" %%I in (`powershell -NoProfile -Command \"$bad='vEthernet','WSL','Hyper-V','Docker','VMware','VirtualBox','Loopback','Bluetooth','Tailscale','ZeroTier'; $ips=@(Get-NetIPAddress -AddressFamily IPv4).Where({$a=$_.InterfaceAlias; $ip=$_.IPAddress; $ip -notlike '127.*' -and $ip -notlike '0.*' -and -not ($bad.Where({$a -like ('*'+$_+'*')}).Count)}); $p=$ips.Where({$_.IPAddress -like '192.168.*' -or $_.IPAddress -like '10.*' -or $_.IPAddress -like '172.1[6-9].*' -or $_.IPAddress -like '172.2[0-9].*' -or $_.IPAddress -like '172.3[0-1].*'})[0]; if(-not $p){$p=$ips[0]}; if($p){$p.IPAddress}\"` ) do set \"LAN_IP=%%I\"",
+      "",
       `netsh advfirewall firewall delete rule name="${baseRule}" >nul 2>&1`,
       `netsh advfirewall firewall delete rule name="${baseRule}_TCP" >nul 2>&1`,
+      `netsh advfirewall firewall delete rule name="${baseRule}_WEB" >nul 2>&1`,
       `netsh advfirewall firewall delete rule name="${baseRule}_UDP" >nul 2>&1`,
       `netsh advfirewall firewall add rule name="${baseRule}_TCP" dir=in action=allow protocol=TCP localport=${port}${ipClause}`,
+      `netsh advfirewall firewall add rule name="${baseRule}_WEB" dir=in action=allow protocol=TCP localport=${webPort}${ipClause}`,
       `netsh advfirewall firewall add rule name="${baseRule}_UDP" dir=in action=allow protocol=UDP localport=${udpPort}${ipClause}`,
-      `echo [Good ETC] 방화벽 허용 완료! (TCP ${port} 허브/게임/공유 + UDP ${udpPort} 이더넷 자동탐지)`,
+      "",
+      "if defined LAN_IP (",
+      `  netsh interface portproxy delete v4tov4 listenaddress=%LAN_IP% listenport=${webPort} >nul 2>&1`,
+      `  netsh interface portproxy add v4tov4 listenaddress=%LAN_IP% listenport=${webPort} connectaddress=127.0.0.1 connectport=${webPort}`,
+      "  echo.",
+      "  echo ============================================================",
+      `  echo [Good ETC] 완료! 감지된 이 PC 이더넷 IP: %LAN_IP%`,
+      `  echo  - 방화벽 허용: TCP ${port}, TCP ${webPort}, UDP ${udpPort}`,
+      `  echo  - 포트포워딩 : %LAN_IP%:${webPort} -^> 127.0.0.1:${webPort}`,
+      `  echo  - 내 PC 접속 : http://localhost:${webPort}/index.html`,
+      `  echo  - 같은망 접속: http://%LAN_IP%:${webPort}/index.html`,
+      "  echo ============================================================",
+      ") else (",
+      `  echo [Good ETC] 방화벽 허용 완료 (TCP ${port}, TCP ${webPort}, UDP ${udpPort}).`,
+      "  echo [주의] 활성 이더넷 IP를 찾지 못해 8085 포트포워딩은 건너뛰었습니다.",
+      ")",
       "pause",
     ].join("\r\n");
   }

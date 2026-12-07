@@ -603,11 +603,14 @@ const fwBat = stateWin.GoodEtcApp.buildFirewallBatScript(
   "GoodETC_LAN",
   "",
   "47000",
+  "8085",
 );
 assert(
   fwBat.includes("protocol=TCP localport=7000") &&
-    fwBat.includes("protocol=UDP localport=47000"),
-  "buildFirewallBatScript must include both TCP 7000 and UDP 47000.",
+    fwBat.includes("protocol=TCP localport=8085") &&
+    fwBat.includes("protocol=UDP localport=47000") &&
+    fwBat.includes("portproxy add v4tov4"),
+  "buildFirewallBatScript must include TCP 7000, TCP 8085, UDP 47000, and auto-IP 8085 portproxy.",
 );
 
 // 8. Verify key runtime & environment-guide markers exist across app modules
