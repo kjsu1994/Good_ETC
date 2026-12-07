@@ -176,12 +176,183 @@
         required: ["toolId"],
       },
     },
+    {
+      name: "get_weather",
+      description:
+        "실시간 날씨와 3일 예보를 무료 기상 API(Open-Meteo)로 즉시 조회합니다. 한국 도시(세종, 서울, 부산 등) 및 해외 도시 지원.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          city: {
+            type: "STRING",
+            description: "조회할 도시 이름 (예: 세종, 서울, 부산, 도쿄)",
+          },
+        },
+        required: ["city"],
+      },
+    },
+    {
+      name: "search_wiki",
+      description:
+        "한국어 위키백과에서 인물·장소·기술·개념 등의 최신 백과사전 정보를 무료로 검색합니다.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          query: {
+            type: "STRING",
+            description: "검색할 키워드",
+          },
+        },
+        required: ["query"],
+      },
+    },
   ];
 
-  function shouldPreferAgentTool(text) {
-    return /(할\s*일|투두|todo|메모|memo|저장해|추가해|기록해|완료\s*처리|완료해|체크리스트|워크벤치|열어\s*줘|일정\s*추가)/i.test(
+  const LIVE_INFO_TOOL_NAMES = new Set(["get_weather", "search_wiki"]);
+  const LIVE_INFO_TOOL_DECLARATIONS = AGENT_TOOL_DECLARATIONS.filter((t) =>
+    LIVE_INFO_TOOL_NAMES.has(t.name),
+  );
+
+  function isWeatherQuery(text) {
+    return /(날씨|기온|온도|비\s*와|비\s*오|눈\s*와|우산|추워|더워|강수|weather)/i.test(
       String(text || ""),
     );
+  }
+
+  async function fetchWikiSearch(queryRaw) {
+    const q = String(queryRaw || "").trim();
+    if (!q) return { ok: false, error: "검색어가 비어 있습니다." };
+    const res = await fetch(
+      `https://ko.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=4&utf8=1&format=json&origin=*`,
+    );
+    if (!res.ok) throw new Error(`위키 검색 실패 (HTTP ${res.status})`);
+    const data = await res.json();
+    const items = (data.query?.search || []).map((it) => ({
+      title: it.title,
+      snippet: String(it.snippet || "").replace(/<[^>]+>/g, ""),
+      url: `https://ko.wikipedia.org/wiki/${encodeURIComponent(it.title)}`,
+    }));
+    return {
+      ok: true,
+      summary: `위키백과 검색: "${q}" (${items.length}건)`,
+      results: items,
+    };
+  }
+
+  const WMO_WEATHER_KO = {
+    0: "맑음",
+    1: "대체로 맑음",
+    2: "구름 조금",
+    3: "흐림",
+    45: "안개",
+    48: "서리 안개",
+    51: "가벼운 이슬비",
+    53: "이슬비",
+    55: "짙은 이슬비",
+    61: "약한 비",
+    63: "비",
+    65: "강한 비",
+    71: "약한 눈",
+    73: "눈",
+    75: "강한 눈",
+    80: "약한 소나기",
+    81: "소나기",
+    82: "강한 소나기",
+    95: "뇌우",
+  };
+
+  function shouldPreferAgentTool(text) {
+    return /(할\s*일|투두|todo|메모|memo|저장해|추가해|기록해|완료\s*처리|완료해|체크리스트|워크벤치|열어\s*줘|일정\s*추가|날씨|기온|온도|비\s*와|비\s*오|눈\s*와|우산|추워|더워|weather)/i.test(
+      String(text || ""),
+    );
+  }
+
+  async function fetchLiveWeather(cityRaw) {
+    const city =
+      String(cityRaw || "서울")
+        .trim()
+        .replace(/(특별시|광역시|특별자치시|특별자치도|시|군|구)$/g, "")
+        .trim() || "서울";
+    const geoRes = await fetch(
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=3&language=ko&format=json`,
+    );
+    if (!geoRes.ok) throw new Error(`위치 검색 실패 (HTTP ${geoRes.status})`);
+    const geoData = await geoRes.json();
+    const loc = geoData.results?.[0];
+    if (!loc) {
+      return {
+        ok: false,
+        summary: `위치 미발견: ${cityRaw}`,
+        error: `'${cityRaw}' 지역을 찾지 못했습니다.`,
+      };
+    }
+    const wRes = await fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&timezone=auto&forecast_days=3`,
+    );
+    if (!wRes.ok) throw new Error(`날씨 조회 실패 (HTTP ${wRes.status})`);
+    const w = await wRes.json();
+    const cur = w.current || {};
+    const cond = WMO_WEATHER_KO[cur.weather_code] || `코드 ${cur.weather_code}`;
+    const placeName = loc.admin1 ? `${loc.admin1} (${loc.name})` : loc.name;
+    const daily = (w.daily?.time || []).map((date, idx) => ({
+      date,
+      condition:
+        WMO_WEATHER_KO[w.daily?.weather_code?.[idx]] ||
+        `코드 ${w.daily?.weather_code?.[idx]}`,
+      minC: w.daily?.temperature_2m_min?.[idx],
+      maxC: w.daily?.temperature_2m_max?.[idx],
+      rainProbPct: w.daily?.precipitation_probability_max?.[idx],
+    }));
+    return {
+      ok: true,
+      summary: `실시간 날씨 조회: ${placeName} ${cur.temperature_2m}℃ (${cond})`,
+      location: placeName,
+      country: loc.country || "",
+      observedAt: cur.time || "",
+      current: {
+        tempC: cur.temperature_2m,
+        feelsLikeC: cur.apparent_temperature,
+        humidityPct: cur.relative_humidity_2m,
+        windKmh: cur.wind_speed_10m,
+        condition: cond,
+      },
+      forecast3Days: daily,
+    };
+  }
+
+  function parseGeminiError(status, rawText) {
+    let message = String(rawText || "").trim();
+    let retryDelay = "";
+    let isZeroQuota = false;
+    try {
+      const obj = JSON.parse(rawText);
+      const errObj = obj?.error || obj;
+      if (errObj?.message) message = String(errObj.message);
+      const details = Array.isArray(errObj?.details) ? errObj.details : [];
+      for (const d of details) {
+        if (d?.retryDelay) retryDelay = String(d.retryDelay);
+        if (Array.isArray(d?.violations)) {
+          for (const v of d.violations) {
+            if (v?.quotaValue === "0" || v?.quotaValue === 0) {
+              isZeroQuota = true;
+            }
+          }
+        }
+      }
+      if (!retryDelay) {
+        const m = message.match(/retry in\s+([\d.]+s)/i);
+        if (m) retryDelay = m[1];
+      }
+      if (/limit:\s*0/i.test(message)) isZeroQuota = true;
+    } catch (_e) {
+      // keep raw text
+    }
+    return {
+      status,
+      message: message.slice(0, 320),
+      retryDelay,
+      isZeroQuota,
+    };
   }
 
   function executeAgentTool(name, args = {}) {
@@ -351,6 +522,32 @@
     }
 
     return { ok: false, error: `지원하지 않는 도구: ${name}` };
+  }
+
+  async function executeAgentToolAsync(name, args = {}) {
+    if (name === "get_weather") {
+      try {
+        return await fetchLiveWeather(args.city);
+      } catch (err) {
+        return {
+          ok: false,
+          summary: `날씨 조회 오류: ${err.message}`,
+          error: err.message,
+        };
+      }
+    }
+    if (name === "search_wiki") {
+      try {
+        return await fetchWikiSearch(args.query);
+      } catch (err) {
+        return {
+          ok: false,
+          summary: `위키 검색 오류: ${err.message}`,
+          error: err.message,
+        };
+      }
+    }
+    return executeAgentTool(name, args);
   }
 
   function getApiKey(provider) {
@@ -633,7 +830,10 @@
         modelEl.placeholder = def.modelPlaceholder;
         const isOllama = p === "ollama";
         const isGemini = p === "gemini";
-        discoverBtn.classList.toggle("hidden", !isOllama);
+        discoverBtn.classList.toggle("hidden", !isOllama && !isGemini);
+        discoverBtn.title = isGemini
+          ? "Gemini API에서 사용 가능한 모델 목록 조회"
+          : "Ollama 설치 모델 자동 탐색";
         keyRow.classList.toggle("hidden", isOllama);
         geminiCapsBar.classList.toggle("hidden", !isGemini);
         syncCapToggles();
@@ -870,7 +1070,55 @@
           }
         }
       }
-      discoverBtn.onclick = () => discoverOllamaModels(false);
+      async function discoverGeminiModels(silent = false) {
+        if (providerEl.value !== "gemini") return;
+        const key = keyInput.value.trim();
+        if (!key) {
+          if (!silent)
+            UI.showToast("먼저 Gemini API 키를 입력해 주세요.", "warn");
+          return;
+        }
+        const base = normalizeGeminiBase(endpointEl.value);
+        setStatus("warn", "모델 조회 중...");
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 5000);
+          const res = await fetch(`${base}?key=${encodeURIComponent(key)}`, {
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          const names = (data.models || [])
+            .filter((m) =>
+              (m.supportedGenerationMethods || []).includes("generateContent"),
+            )
+            .map((m) => String(m.name || "").replace(/^models\//, ""))
+            .filter(Boolean);
+          if (names.length) {
+            modelListEl.innerHTML = names
+              .map((n) => `<option value="${App.escapeHtml(n)}"></option>`)
+              .join("");
+          }
+          setStatus("ok", `조회됨 (${names.length}모델)`);
+          if (!silent) {
+            UI.showToast(
+              `Gemini 사용 가능 모델 ${names.length}개를 불러왔습니다. 모델 입력창에서 선택하세요.`,
+              "success",
+            );
+          }
+        } catch (err) {
+          setStatus("err", "조회 실패");
+          if (!silent) {
+            UI.showToast(`Gemini 모델 조회 실패: ${err.message}`, "warn");
+          }
+        }
+      }
+
+      discoverBtn.onclick = () => {
+        if (providerEl.value === "gemini") discoverGeminiModels(false);
+        else discoverOllamaModels(false);
+      };
 
       /* ---- Messages Persistence & Rich Rendering ---- */
       function loadMsgs() {
@@ -1111,16 +1359,42 @@
           return { role: m.role, content: txt };
         });
 
-        const res = await fetch(url, {
+        const openAiPayload = {
+          model: modelEl.value.trim() || "gpt-4o-mini",
+          messages: [{ role: "system", content: systemPrompt }, ...recent],
+          stream: true,
+        };
+        let res = await fetch(url, {
           method: "POST",
           headers,
           signal,
-          body: JSON.stringify({
-            model: modelEl.value.trim() || "gpt-4o-mini",
-            messages: [{ role: "system", content: systemPrompt }, ...recent],
-            stream: true,
-          }),
+          body: JSON.stringify(openAiPayload),
         });
+        if (!res.ok && res.status === 400) {
+          const errText = await res.text().catch(() => "");
+          if (/system/i.test(errText) && recent.length) {
+            const folded = recent.map((m, i) =>
+              i === 0 && typeof m.content === "string"
+                ? {
+                    role: m.role,
+                    content: `[지침]\n${systemPrompt}\n\n${m.content}`,
+                  }
+                : m,
+            );
+            res = await fetch(url, {
+              method: "POST",
+              headers,
+              signal,
+              body: JSON.stringify({
+                model: openAiPayload.model,
+                messages: folded,
+                stream: true,
+              }),
+            });
+          } else {
+            throw new Error(`API HTTP ${res.status} ${errText.slice(0, 140)}`);
+          }
+        }
         if (!res.ok) {
           const errText = await res.text().catch(() => "");
           throw new Error(`API HTTP ${res.status} ${errText.slice(0, 140)}`);
@@ -1151,63 +1425,211 @@
         return {};
       }
 
-      async function geminiStreamOnce(url, body, signal, onText) {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal,
-          body: JSON.stringify(body),
+      function normalizeGeminiBase(raw) {
+        const clean = String(raw || PROVIDER_DEFAULTS.gemini.endpoint)
+          .trim()
+          .split("?")[0]
+          .replace(/:(?:streamGenerateContent|generateContent)$/i, "")
+          .replace(/\/+$/, "");
+        const modelsIdx = clean.indexOf("/models/");
+        if (modelsIdx >= 0) {
+          return clean.slice(0, modelsIdx + "/models".length);
+        }
+        return clean || PROVIDER_DEFAULTS.gemini.endpoint;
+      }
+
+      function consumeGeminiPayload(
+        obj,
+        onText,
+        functionCalls,
+        modelParts,
+        sourcesMap,
+      ) {
+        const cand = obj?.candidates?.[0];
+        const parts = cand?.content?.parts || [];
+        parts.forEach((pt) => {
+          const hasSig = Boolean(pt.thoughtSignature || pt.thought_signature);
+          if (pt.thought) {
+            if (hasSig) modelParts.push(pt);
+            return;
+          }
+          if (pt.text) onText(pt.text);
+          if (pt.functionCall) {
+            functionCalls.push(pt.functionCall);
+            modelParts.push(pt);
+          } else if (hasSig) {
+            modelParts.push(pt);
+          }
         });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => "");
+        const chunks = cand?.groundingMetadata?.groundingChunks || [];
+        chunks.forEach((ch) => {
+          if (ch.web?.uri) {
+            sourcesMap.set(ch.web.uri, {
+              uri: ch.web.uri,
+              title: ch.web.title || ch.web.uri,
+            });
+          }
+        });
+      }
+
+      async function geminiGenerateFallback(
+        nonStreamUrl,
+        body,
+        signal,
+        onText,
+      ) {
+        const env = App.detectAppEnvironment?.();
+        const canProxy =
+          env && (env.mode === "lan-http" || env.mode === "launcher-exe");
+        let status = 0;
+        let rawText = "";
+        try {
+          const res = await fetch(nonStreamUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal,
+            body: JSON.stringify(body),
+          });
+          status = res.status;
+          rawText = await res.text();
+        } catch (directErr) {
+          if (directErr.name === "AbortError" || !canProxy) throw directErr;
+          const pRes = await fetch("/api/http-request", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal,
+            body: JSON.stringify({
+              method: "POST",
+              url: nonStreamUrl,
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            }),
+          });
+          const pData = await pRes.json();
+          if (!pRes.ok && pData.error) throw new Error(pData.error);
+          status = pData.status ?? pRes.status;
+          rawText = String(pData.body ?? "");
+        }
+
+        if (status < 200 || status >= 300) {
           const err = new Error(
-            `Gemini HTTP ${res.status} ${errText.slice(0, 180)}`,
+            `Gemini HTTP ${status} ${rawText.slice(0, 180)}`,
           );
-          err.status = res.status;
-          err.rawBody = errText;
+          err.status = status;
+          err.rawBody = rawText;
           throw err;
         }
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = "";
-        const functionCalls = [];
-        const sourcesMap = new Map();
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true });
-          const lines = buf.split("\n");
-          buf = lines.pop() || "";
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line.startsWith("data:")) continue;
-            try {
-              const obj = JSON.parse(line.slice(5).trim());
-              const cand = obj.candidates?.[0];
-              const parts = cand?.content?.parts || [];
-              parts.forEach((pt) => {
-                if (pt.text) onText(pt.text);
-                if (pt.functionCall) functionCalls.push(pt.functionCall);
-              });
-              const chunks = cand?.groundingMetadata?.groundingChunks || [];
-              chunks.forEach((ch) => {
-                if (ch.web?.uri) {
-                  sourcesMap.set(ch.web.uri, {
-                    uri: ch.web.uri,
-                    title: ch.web.title || ch.web.uri,
-                  });
-                }
-              });
-            } catch (_e) {
-              // ignore non-JSON SSE chunk
-            }
-          }
-        }
+        const functionCalls = [];
+        const modelParts = [];
+        const sourcesMap = new Map();
+        const parsed = JSON.parse(rawText || "{}");
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+        list.forEach((item) =>
+          consumeGeminiPayload(
+            item,
+            onText,
+            functionCalls,
+            modelParts,
+            sourcesMap,
+          ),
+        );
         return {
           functionCalls,
+          modelParts,
           sources: Array.from(sourcesMap.values()),
         };
+      }
+
+      async function geminiStreamOnce(
+        streamUrl,
+        nonStreamUrl,
+        body,
+        signal,
+        onText,
+      ) {
+        let emittedAny = false;
+        const wrappedOnText = (t) => {
+          if (t) emittedAny = true;
+          onText(t);
+        };
+        try {
+          const res = await fetch(streamUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal,
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) {
+            const errText = await res.text().catch(() => "");
+            const err = new Error(
+              `Gemini HTTP ${res.status} ${errText.slice(0, 180)}`,
+            );
+            err.status = res.status;
+            err.rawBody = errText;
+            throw err;
+          }
+          if (!res.body) {
+            return await geminiGenerateFallback(
+              nonStreamUrl,
+              body,
+              signal,
+              wrappedOnText,
+            );
+          }
+          const reader = res.body.getReader();
+          const dec = new TextDecoder();
+          let buf = "";
+          const functionCalls = [];
+          const modelParts = [];
+          const sourcesMap = new Map();
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            const lines = buf.split("\n");
+            buf = lines.pop() || "";
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith("data:")) continue;
+              try {
+                const obj = JSON.parse(line.slice(5).trim());
+                consumeGeminiPayload(
+                  obj,
+                  wrappedOnText,
+                  functionCalls,
+                  modelParts,
+                  sourcesMap,
+                );
+              } catch (_e) {
+                // ignore non-JSON SSE chunk
+              }
+            }
+          }
+          return {
+            functionCalls,
+            modelParts,
+            sources: Array.from(sourcesMap.values()),
+          };
+        } catch (err) {
+          // If SSE stream fails (e.g. HTTP/2 reset, corporate proxy, Google Search stream timeout -> "Failed to fetch"),
+          // seamlessly fall back to standard single-response generateContent (+ local proxy if available).
+          if (
+            err.name !== "AbortError" &&
+            !err.status &&
+            !emittedAny &&
+            nonStreamUrl
+          ) {
+            return await geminiGenerateFallback(
+              nonStreamUrl,
+              body,
+              signal,
+              onText,
+            );
+          }
+          throw err;
+        }
       }
 
       async function streamGemini(
@@ -1220,13 +1642,18 @@
       ) {
         const key = keyInput.value.trim();
         if (!key) throw new Error("Google Gemini API 키를 입력해 주세요.");
-        const base = (
-          endpointEl.value.trim() || PROVIDER_DEFAULTS.gemini.endpoint
-        ).replace(/\/+$/, "");
+        const base = normalizeGeminiBase(endpointEl.value);
         const model = modelEl.value.trim() || "gemini-2.5-flash";
-        const url = `${base}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
+        const streamUrl = `${base}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
+        const nonStreamUrl = `${base}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
 
-        const contents = msgs.slice(-12).map((m, idx, arr) => {
+        const cleanHistory = msgs.filter((m) => !m.isError).slice(-12);
+        // Ensure Gemini contents always starts with a "user" turn
+        while (cleanHistory.length > 1 && cleanHistory[0].role !== "user") {
+          cleanHistory.shift();
+        }
+
+        const contents = cleanHistory.map((m, idx, arr) => {
           const isLastUser = idx === arr.length - 1 && m.role === "user";
           const parts = [];
           const txt =
@@ -1254,11 +1681,15 @@
         const wantAgent = Boolean(prefs.geminiAgent);
         const wantSearch = Boolean(prefs.geminiSearch);
 
-        // Gemini models generally reject mixing google_search + functionDeclarations simultaneously;
-        // smartly route dashboard commands to Mini-Agent, general/live queries to Google Search.
+        // Smart routing:
+        // - Dashboard commands -> "agent" (full Todo/Memo/Workbench + Live Info)
+        // - Weather queries (when Search OR Agent is ON) -> "liveInfo" (free Open-Meteo, zero Google Search quota!)
+        // - Other web queries (when Search is ON) -> "search" (Google Search Grounding, with 429 fallback to "liveInfo")
         let activeToolMode = "none";
         if (wantAgent && (!wantSearch || shouldPreferAgentTool(lastUserText))) {
           activeToolMode = "agent";
+        } else if ((wantSearch || wantAgent) && isWeatherQuery(lastUserText)) {
+          activeToolMode = "liveInfo";
         } else if (wantSearch) {
           activeToolMode = "search";
         }
@@ -1266,33 +1697,159 @@
         const todayStr = new Date().toISOString().slice(0, 10);
         const fullSystem = `${systemPrompt}\n오늘 날짜는 ${todayStr}입니다.${
           activeToolMode === "agent"
-            ? " 사용자가 할 일(Todo), 메모(Memo), 워크벤치 실행을 요청하면 제공된 함수 도구를 호출해 직접 처리하고 결과를 한국어로 안내하세요."
-            : ""
+            ? " 사용자가 할 일(Todo), 메모(Memo), 날씨 조회, 백과사전 검색, 워크벤치 실행을 요청하면 제공된 함수 도구를 호출해 직접 처리하고 결과를 한국어로 안내하세요."
+            : activeToolMode === "liveInfo"
+              ? " 실시간 날씨나 백과사전 정보가 필요하면 제공된 get_weather 또는 search_wiki 도구를 호출해 정확한 수치로 한국어로 답변하세요."
+              : ""
         }`;
 
         const allSources = new Map();
         const agentActions = [];
+        const fallbackModels = [
+          "gemini-2.5-flash-lite",
+          "gemini-2.5-flash",
+          "gemini-2.0-flash-lite",
+        ].filter((m) => m !== model);
+        let activeModel = model;
+        let curStreamUrl = streamUrl;
+        let curNonStreamUrl = nonStreamUrl;
 
+        const switchActiveModel = (nextModel) => {
+          activeModel = nextModel;
+          curStreamUrl = `${base}/${encodeURIComponent(activeModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
+          curNonStreamUrl = `${base}/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(key)}`;
+        };
+
+        let useSystemInstruction = true;
         for (let round = 0; round < 3; round += 1) {
-          const body = {
-            systemInstruction: { parts: [{ text: fullSystem }] },
-            contents,
+          const buildBody = () => {
+            const b = { contents };
+            if (useSystemInstruction) {
+              b.systemInstruction = { parts: [{ text: fullSystem }] };
+            }
+            if (activeToolMode === "search") {
+              b.tools = [{ google_search: {} }];
+            } else if (activeToolMode === "agent") {
+              b.tools = [{ functionDeclarations: AGENT_TOOL_DECLARATIONS }];
+            } else if (activeToolMode === "liveInfo") {
+              b.tools = [{ functionDeclarations: LIVE_INFO_TOOL_DECLARATIONS }];
+            }
+            return b;
           };
-          if (activeToolMode === "search") {
-            body.tools = [{ google_search: {} }];
-          } else if (activeToolMode === "agent") {
-            body.tools = [{ functionDeclarations: AGENT_TOOL_DECLARATIONS }];
-          }
 
+          let body = buildBody();
           let turn;
           try {
-            turn = await geminiStreamOnce(url, body, signal, onChunk);
+            turn = await geminiStreamOnce(
+              curStreamUrl,
+              curNonStreamUrl,
+              body,
+              signal,
+              onChunk,
+            );
           } catch (err) {
-            // Graceful fallback if specific model does not support the chosen tool
-            if (err.status === 400 && activeToolMode !== "none") {
-              activeToolMode = "none";
-              delete body.tools;
-              turn = await geminiStreamOnce(url, body, signal, onChunk);
+            if (round === 0 && err.status === 400) {
+              // Graceful fallback for models without tool or systemInstruction support (e.g. Gemma, legacy Gemini)
+              const rawErr = String(err.rawBody || err.message || "");
+              const sysUnsupported =
+                /developer instruction|system.?instruction/i.test(rawErr);
+              let retried = false;
+              if (sysUnsupported && useSystemInstruction) {
+                useSystemInstruction = false;
+                if (contents[0]?.parts?.[0]?.text !== undefined) {
+                  contents[0].parts[0].text = `[지침]\n${fullSystem}\n\n${contents[0].parts[0].text}`;
+                }
+                retried = true;
+              }
+              if (activeToolMode !== "none") {
+                activeToolMode = "none";
+                retried = true;
+              }
+              if (retried) {
+                body = buildBody();
+                turn = await geminiStreamOnce(
+                  curStreamUrl,
+                  curNonStreamUrl,
+                  body,
+                  signal,
+                  onChunk,
+                );
+              } else {
+                throw err;
+              }
+            } else if (round === 0 && err.status === 429) {
+              // Smart 429 recovery:
+              // 1) If Google Search Grounding caused 429, retry same model without grounding.
+              // 2) If model itself hit free-tier quota (limit: 0 or RPM), try up to 2 fallback Flash models.
+              let recovered = null;
+              let lastErr = err;
+              if (activeToolMode === "search") {
+                activeToolMode = "liveInfo";
+                try {
+                  body = buildBody();
+                  recovered = await geminiStreamOnce(
+                    curStreamUrl,
+                    curNonStreamUrl,
+                    body,
+                    signal,
+                    onChunk,
+                  );
+                  agentActions.push(
+                    "Google 검색 무료 한도 초과 → 무료 내장 조회(날씨·위키) 모드로 전환",
+                  );
+                } catch (e2) {
+                  lastErr = e2;
+                  if (e2.status === 400 || e2.status === 429) {
+                    activeToolMode = "none";
+                    try {
+                      body = buildBody();
+                      recovered = await geminiStreamOnce(
+                        curStreamUrl,
+                        curNonStreamUrl,
+                        body,
+                        signal,
+                        onChunk,
+                      );
+                      agentActions.push(
+                        "Google 검색 무료 한도 초과 → 일반 응답으로 자동 전환",
+                      );
+                    } catch (e2b) {
+                      lastErr = e2b;
+                    }
+                  }
+                }
+              }
+              if (!recovered && lastErr.status === 429) {
+                for (const altModel of fallbackModels.slice(0, 2)) {
+                  switchActiveModel(altModel);
+                  try {
+                    body = buildBody();
+                    recovered = await geminiStreamOnce(
+                      curStreamUrl,
+                      curNonStreamUrl,
+                      body,
+                      signal,
+                      onChunk,
+                    );
+                    agentActions.push(
+                      `${model} 할당량 초과 → ${altModel}로 자동 전환`,
+                    );
+                    break;
+                  } catch (e3) {
+                    lastErr = e3;
+                    if (e3.status !== 429 && e3.status !== 404) break;
+                  }
+                }
+              }
+              if (recovered) {
+                turn = recovered;
+                onMeta({
+                  sources: Array.from(allSources.values()),
+                  agentActions,
+                });
+              } else {
+                throw lastErr;
+              }
             } else {
               throw err;
             }
@@ -1305,21 +1862,24 @@
 
           if (!turn.functionCalls.length) break;
 
-          // Execute local Good ETC Mini-Agent tools
+          // Preserve full model parts (including thoughtSignature for Gemini 2.5/3.x thinking models)
           contents.push({
             role: "model",
-            parts: turn.functionCalls.map((fc) => ({ functionCall: fc })),
+            parts: turn.modelParts.length
+              ? turn.modelParts
+              : turn.functionCalls.map((fc) => ({ functionCall: fc })),
           });
-          const responseParts = turn.functionCalls.map((fc) => {
-            const result = executeAgentTool(fc.name, fc.args || {});
+          const responseParts = [];
+          for (const fc of turn.functionCalls) {
+            const result = await executeAgentToolAsync(fc.name, fc.args || {});
             if (result.summary) agentActions.push(result.summary);
-            return {
-              functionResponse: {
-                name: fc.name,
-                response: result,
-              },
+            const fnResp = {
+              name: fc.name,
+              response: result,
             };
-          });
+            if (fc.id) fnResp.id = fc.id;
+            responseParts.push({ functionResponse: fnResp });
+          }
           onMeta({ sources: Array.from(allSources.values()), agentActions });
           contents.push({ role: "user", parts: responseParts });
         }
@@ -1442,14 +2002,34 @@
             saveMsgs(msgs);
             setStatus("warn", "중단됨");
           } else {
-            const hint =
-              providerEl.value === "ollama"
-                ? "로컬 Ollama가 실행 중인지(http://localhost:11434)와 CORS 설정(OLLAMA_ORIGINS=*)을 확인하거나, 상단에서 OpenAI/Gemini API로 전환해 보세요."
-                : "엔드포인트 URL, 모델명 및 API 키가 유효한지 확인해 주세요.";
+            const isVisionErr = /image|vision|multimodal|inlineData/i.test(
+              String(err.message || ""),
+            );
+            const isQuotaErr =
+              err.status === 429 || /HTTP 429|quota/i.test(String(err.message));
+            let errDisplay = err.message;
+            let hint = "";
+            if (isQuotaErr && providerEl.value === "gemini") {
+              const parsed = parseGeminiError(429, err.rawBody || err.message);
+              errDisplay = `Gemini API 할당량 초과 (HTTP 429)${parsed.retryDelay ? ` · ${parsed.retryDelay} 후 재시도 가능` : ""}`;
+              hint = parsed.isZeroQuota
+                ? "API 키는 정상이나, 현재 선택된 모델/프로젝트의 무료 등급 할당량이 `0`으로 설정되어 있습니다. Google AI Studio(aistudio.google.com)에서 무료 할당량이 있는 모델(`탐색` 버튼 확인)을 선택하거나, 로컬 Ollama로 전환해 보세요."
+                : "API 키는 정상이나, Google AI Studio 무료 분당/일일 호출 한도(또는 Google 웹 검색 한도)에 도달했습니다. 잠시 후 다시 시도하거나 상단의 `Google 웹 검색`을 끄고 이용해 보세요.";
+            } else if (isVisionErr) {
+              hint =
+                "선택한 모델이 이미지/PDF 입력을 지원하지 않을 수 있습니다. 비전 지원 모델(예: gemini-2.5-flash, gpt-4o-mini, gemma3, qwen2.5vl)을 선택해 주세요.";
+            } else if (providerEl.value === "ollama") {
+              hint =
+                "로컬 Ollama가 실행 중인지(http://localhost:11434)와 CORS 설정(OLLAMA_ORIGINS=*)을 확인하거나, 상단에서 OpenAI/Gemini API로 전환해 보세요.";
+            } else {
+              hint =
+                "엔드포인트 URL, 모델명(상단 '탐색' 버튼으로 확인 가능) 및 API 키가 유효한지 확인해 주세요.";
+            }
             msgs.push({
               id: `a_${Date.now()}`,
               role: "assistant",
-              content: `**연결 오류**: ${err.message}\n\n${hint}`,
+              isError: true,
+              content: `**연결 오류**: ${errDisplay}\n\n${hint}`,
             });
             saveMsgs(msgs);
             setStatus("err", "오류");
@@ -1516,5 +2096,8 @@
     AGENT_TOOL_DECLARATIONS,
     shouldPreferAgentTool,
     executeAgentTool,
+    executeAgentToolAsync,
+    fetchLiveWeather,
+    parseGeminiError,
   };
 })();

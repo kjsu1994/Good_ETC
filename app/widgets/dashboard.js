@@ -23,9 +23,9 @@
     ],
     ["kcits", "정보원", "https://www.kcits.or.kr/", "fa-building"],
     [
-      "admin",
-      "관리자",
-      "https://kcits.or.kr/admin/admin/adminList.php",
+      "erp",
+      "SystemEver(erp)",
+      "https://pms.systemevererp.com/",
       "fa-user-shield",
     ],
     [

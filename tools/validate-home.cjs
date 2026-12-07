@@ -412,8 +412,23 @@ new Function(
 assert(
   aiWin.GoodEtcAi.shouldPreferAgentTool("내일 회의 할 일에 추가해줘") ===
     true &&
-    aiWin.GoodEtcAi.shouldPreferAgentTool("오늘 서울 날씨 알려줘") === false,
+    aiWin.GoodEtcAi.shouldPreferAgentTool("오늘 세종 날씨 어때?") === true &&
+    aiWin.GoodEtcAi.shouldPreferAgentTool("오늘 코스피 지수 알려줘") === false,
   "AI Gemini tool routing failed.",
+);
+const errParsed = aiWin.GoodEtcAi.parseGeminiError(
+  429,
+  JSON.stringify({
+    error: {
+      code: 429,
+      message: "You exceeded your current quota, limit: 0, please retry in 28s",
+      details: [{ retryDelay: "28s" }],
+    },
+  }),
+);
+assert(
+  errParsed.isZeroQuota === true && errParsed.retryDelay === "28s",
+  "Gemini 429 error parser failed.",
 );
 const addRes = aiWin.GoodEtcAi.executeAgentTool("add_todo", {
   text: "배포 점검",

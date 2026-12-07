@@ -1,8 +1,35 @@
-oracle-data/
+# Secrets & Environment
 .env
-*.log
+.env.*
+!.env.example
+
+# Node.js
+node_modules/
+npm-debug.log*
+.npm/
+.cache/
+
+# Python & PyInstaller
 __pycache__/
-*.pyc
-firewall_inbound.bat
+*.py[cod]
+*.pyo
+.venv/
+venv/
 pyluncher/build/
 pyluncher/*.spec
+
+# Local Runtime Data, Logs & Generated Scripts
+oracle-data/
+storage/
+*.log
+*.tmp
+firewall_inbound.bat
+
+# IDE, Editor & OS Artifacts
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
