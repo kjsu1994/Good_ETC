@@ -88,6 +88,7 @@ const appJsFiles = [
   "app/widgets/dashboard.js",
   "app/tools/lan-center.js",
   "app/tools/game-launcher.js",
+  "app/tools/screensaver.js",
   "app/tools/markdown.js",
   "app/tools/api-tester.js",
   "app/tools/data-studio.js",
@@ -611,6 +612,26 @@ assert(
     fwBat.includes("protocol=UDP localport=47000") &&
     fwBat.includes("portproxy add v4tov4"),
   "buildFirewallBatScript must include TCP 7000, TCP 8085, UDP 47000, and auto-IP 8085 portproxy.",
+);
+
+// 7i. Papertrails 3D Screensaver bundle & prefs
+assert(
+  fs.existsSync(
+    path.join(rootDir, "screensaver", "papertrails", "index.html"),
+  ) &&
+    fs.existsSync(path.join(rootDir, "screensaver", "papertrails", "LICENSE")),
+  "Papertrails screensaver static build or MIT LICENSE missing.",
+);
+const ssPrefs = stateWin.GoodEtcApp.getScreensaverPrefs();
+assert(
+  ssPrefs.autoWalk === true && ssPrefs.showClock === true,
+  "Default screensaverPrefs mismatch.",
+);
+stateWin.GoodEtcApp.setScreensaverPrefs({ night: true, idleMinutes: 5 });
+assert(
+  stateWin.GoodEtcApp.getScreensaverPrefs().night === true &&
+    stateWin.GoodEtcApp.getScreensaverPrefs().idleMinutes === 5,
+  "setScreensaverPrefs failed.",
 );
 
 // 8. Verify key runtime & environment-guide markers exist across app modules

@@ -20,6 +20,11 @@ if (Test-Path $OutputExe) {
 $HomeData = "--add-data=$((Join-Path $RootDir 'index.html')):."
 $AppData = "--add-data=$((Join-Path $RootDir 'app')):app"
 $GameData = "--add-data=$((Join-Path $RootDir 'game')):game"
+$ScreensaverDir = Join-Path $RootDir 'screensaver'
+$ExtraDataArgs = @()
+if (Test-Path $ScreensaverDir) {
+  $ExtraDataArgs += "--add-data=$($ScreensaverDir):screensaver"
+}
 
 $PythonExe = "py"
 $PythonArgs = @("-3")
@@ -44,6 +49,7 @@ if ($LASTEXITCODE -ne 0) {
   $HomeData `
   $AppData `
   $GameData `
+  @ExtraDataArgs `
   --distpath "$DistDir" `
   --workpath "$BuildDir" `
   --specpath "$SpecDir" `

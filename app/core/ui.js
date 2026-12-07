@@ -322,6 +322,19 @@
     }
   }
 
+  function deactivateTool(id, opts = {}) {
+    if (!id || id === "home") return;
+    const prevDef = tools.get(id);
+    const prevSection = mountedTools.get(id);
+    if (prevDef && prevSection && typeof prevDef.onDeactivate === "function") {
+      try {
+        prevDef.onDeactivate(prevSection, opts);
+      } catch (err) {
+        console.error(`[GoodETC] onDeactivate error (${id}):`, err);
+      }
+    }
+  }
+
   function openTool(rawId, rawOpts = {}) {
     const resolved = resolveToolTarget(rawId, rawOpts);
     const id = resolved.id;
@@ -330,6 +343,10 @@
     if (!def) {
       showToast("해당 도구를 찾을 수 없습니다.", "warn");
       return;
+    }
+    const prevActive = activeView;
+    if (prevActive && prevActive !== id) {
+      deactivateTool(prevActive);
     }
     closeOverlays();
 
@@ -395,6 +412,7 @@
   }
 
   function closeToolTab(id) {
+    deactivateTool(id, { closed: true });
     const idx = openTabs.indexOf(id);
     if (idx >= 0) openTabs.splice(idx, 1);
     if (activeView === id) {
@@ -434,6 +452,9 @@
   }
 
   function goHome() {
+    if (activeView && activeView !== "home") {
+      deactivateTool(activeView);
+    }
     closeOverlays();
     activeView = "home";
     const homeStage = document.getElementById("home-stage");

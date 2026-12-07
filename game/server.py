@@ -26,6 +26,21 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 
+STATIC_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".glb": "model/gltf-binary",
+    ".wasm": "application/wasm",
+}
+
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LAN_DISCOVERY_MAGIC = "GOOD_ETC_LAN_V1"
 LAN_DISCOVERY_PORT = int(os.environ.get("LAN_DISCOVERY_PORT") or "47000")
@@ -4481,9 +4496,24 @@ class ArenaServer:
             return
 
         body = b"" if method.upper() == "HEAD" else file_path.read_bytes()
-        content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        content_type = (
+            STATIC_MIME_TYPES.get(file_path.suffix.lower())
+            or mimetypes.guess_type(file_path.name)[0]
+            or "application/octet-stream"
+        )
+        is_ss_asset = path.startswith("/screensaver/papertrails/") and file_path.suffix.lower() in {
+            ".glb",
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".webp",
+            ".js",
+            ".json",
+        }
         cache_control = (
-            "public, max-age=3600"
+            "public, max-age=86400"
+            if is_ss_asset
+            else "public, max-age=3600"
             if "v=" in parsed.query and file_path.suffix.lower() in {".js", ".css"}
             else "no-store"
         )
@@ -4785,6 +4815,25 @@ class ArenaServer:
                 return home_path.resolve()
 
         blocked = {".py", ".pyc", ".pyo"}
+        if path.startswith("/screensaver"):
+            ss_root = (self.game_root.parent / "screensaver").resolve()
+            if path in ("/screensaver", "/screensaver/"):
+                relative_ss = "papertrails/index.html"
+            else:
+                relative_ss = path.removeprefix("/screensaver/").lstrip("/")
+                if not relative_ss or relative_ss.endswith("/"):
+                    relative_ss = f"{relative_ss}index.html"
+            ss_file = (ss_root / relative_ss).resolve()
+            if ss_file.is_dir():
+                ss_file = (ss_file / "index.html").resolve()
+            if (
+                ss_root not in ss_file.parents
+                or ss_file.suffix.lower() in blocked
+                or "__pycache__" in ss_file.parts
+            ):
+                return None
+            return ss_file
+
         if path.startswith("/app/"):
             app_root = (self.game_root.parent / "app").resolve()
             relative_app = path.removeprefix("/app/")

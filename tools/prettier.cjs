@@ -30,6 +30,7 @@ const files = [
   "app/tools/log-workbench.js",
   "app/tools/lan-center.js",
   "app/tools/game-launcher.js",
+  "app/tools/screensaver.js",
   "app/tools/ollama-chat.js",
   "game/README.md",
   "game/index.html",

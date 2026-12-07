@@ -50,6 +50,7 @@
     lanAutoConnect: "goodetc_lan_auto_connect_v1",
     lanLastHub: "goodetc_lan_last_hub_v1",
     lanActiveHub: "goodetc_lan_active_hub_v1",
+    screensaverPrefs: "goodetc_screensaver_prefs_v1",
   };
 
   // Built-in default Render cloud hub domain for GitHub Pages users (editable in UI)
@@ -875,10 +876,34 @@
     ].join("\r\n");
   }
 
+  const DEFAULT_SCREENSAVER_PREFS = {
+    autoWalk: true,
+    showClock: true,
+    quality: "low",
+    mute: true,
+    night: false,
+    idleMinutes: 0,
+  };
+
+  function getScreensaverPrefs() {
+    const saved = storage.getJson(STORAGE_KEYS.screensaverPrefs, null);
+    return Object.assign({}, DEFAULT_SCREENSAVER_PREFS, saved || {});
+  }
+
+  function setScreensaverPrefs(partial) {
+    const next = Object.assign(getScreensaverPrefs(), partial || {});
+    storage.setJson(STORAGE_KEYS.screensaverPrefs, next);
+    window.dispatchEvent(
+      new CustomEvent("goodetc:screensaver-prefs-changed", { detail: next }),
+    );
+    return next;
+  }
+
   window.GoodEtcApp = {
     STORAGE_KEYS,
     DEFAULT_CLOUD_HUB_HOST,
     DEFAULT_UI_PREFS,
+    DEFAULT_SCREENSAVER_PREFS,
     UI_PRESETS,
     ACCENT_SWATCHES,
     WEATHER_API_KEY,
@@ -907,6 +932,8 @@
     setLastLanHub,
     getActiveLanHub,
     setActiveLanHub,
+    getScreensaverPrefs,
+    setScreensaverPrefs,
     buildFirewallBatScript,
     wakeCloudServer,
     getTheme,
