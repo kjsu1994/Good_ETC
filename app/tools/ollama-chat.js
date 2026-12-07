@@ -1210,7 +1210,7 @@
                   <button type="button" class="btn btn-sm btn-ghost" data-ai-md="${idx}">${Icons.svg("fileText", "svg-ic-sm")} 마크다운으로</button>
                 </div>`
               : "";
-            return `<div class="chat-msg ${isUser ? "is-user" : ""}"><div class="chat-bubble md-body" style="${isUser ? "background:var(--accent);color:var(--text-on-accent);border-color:transparent;" : "max-height:none;padding:10px 14px;"}">${body}</div>${actions}</div>`;
+            return `<div class="chat-msg ${isUser ? "is-user" : ""}" data-msg-idx="${idx}"><div class="chat-bubble md-body" style="${isUser ? "background:var(--accent);color:var(--text-on-accent);border-color:transparent;" : "max-height:none;padding:10px 14px;"}">${body}</div>${actions}</div>`;
           })
           .join("");
 
@@ -2082,6 +2082,53 @@
       renderFeed(null);
       if ((prefs.provider || "ollama") === "ollama") {
         discoverOllamaModels(true);
+      }
+
+      if (window.GoodEtcContextMenu && !root._aiCtxWired) {
+        root._aiCtxWired = true;
+        window.GoodEtcContextMenu.register({
+          id: "ai-chat-bubble",
+          priority: 75,
+          selector: "#ai-feed .chat-msg[data-msg-idx]",
+          build({ matchedEl }) {
+            const idx = Number(matchedEl.dataset.msgIdx);
+            const item = loadMsgs()[idx];
+            if (!item) return null;
+            const content = String(item.content || "");
+            return {
+              anchor: matchedEl.querySelector(".chat-bubble") || matchedEl,
+              items: [
+                {
+                  icon: "copy",
+                  label: "원문 복사",
+                  run: async () => {
+                    await App.copyText(content);
+                    UI.showToast("메시지 원문을 복사했습니다.", "success");
+                  },
+                },
+                {
+                  icon: "fileText",
+                  label: "마크다운 스튜디오로 보내기",
+                  run: () =>
+                    UI.sendToTool("markdown", {
+                      content,
+                      title: "ai-answer.md",
+                      toast: "메시지를 마크다운 스튜디오로 보냈습니다.",
+                    }),
+                },
+                {
+                  icon: "stickyNote",
+                  label: "홈 Memo에 새 메모로 저장",
+                  run: () =>
+                    window.GoodEtcContextMenu.appendToHomeMemo(
+                      content,
+                      `AI 메모 (${new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })})`,
+                    ),
+                },
+              ],
+            };
+          },
+        });
       }
     },
     onActivate(section, opts) {

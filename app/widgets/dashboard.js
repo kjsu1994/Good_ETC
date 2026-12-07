@@ -864,6 +864,235 @@
     });
   }
 
+  function registerDashboardContextMenus() {
+    const Ctx = window.GoodEtcContextMenu;
+    if (!Ctx) return;
+
+    // 1. Favorite Card Right-Click
+    Ctx.register({
+      id: "dash-fav-card",
+      priority: 85,
+      selector: ".fav-card[data-fav-id]",
+      build({ matchedEl }) {
+        const id = matchedEl.dataset.favId;
+        const list = loadFavorites();
+        const target = list.find((x) => x.id === id);
+        if (!target) return null;
+        return {
+          anchor: matchedEl,
+          items: [
+            {
+              icon: "externalLink",
+              label: "새 탭에서 열기",
+              run: () =>
+                window.open(
+                  App.normalizeUrl(target.url),
+                  "_blank",
+                  "noopener,noreferrer",
+                ),
+            },
+            {
+              icon: "copy",
+              label: "URL 복사",
+              run: async () => {
+                await App.copyText(App.normalizeUrl(target.url));
+                UI.showToast("URL을 복사했습니다.", "success");
+              },
+            },
+            { type: "separator" },
+            {
+              icon: "edit",
+              label: "즐겨찾기 수정",
+              run: () => {
+                favMode = "";
+                openFavEditor(target);
+              },
+            },
+            {
+              icon: "trash",
+              label: "삭제",
+              danger: true,
+              run: async () => {
+                const ok = await UI.showConfirm(
+                  "즐겨찾기 삭제",
+                  `'${target.title}' 즐겨찾기를 삭제할까요?`,
+                  { danger: true, okText: "삭제" },
+                );
+                if (!ok) return;
+                saveFavorites(loadFavorites().filter((x) => x.id !== id));
+                renderQuickLaunch();
+                UI.showToast(`'${target.title}' 삭제 완료`, "info");
+              },
+            },
+          ],
+        };
+      },
+    });
+
+    // 2. Todo Item Right-Click (with Inline 4-Level Priority Quick-Pick Chips!)
+    Ctx.register({
+      id: "dash-todo-item",
+      priority: 85,
+      selector: ".todo-item[data-todo-id]",
+      build({ matchedEl }) {
+        const id = matchedEl.dataset.todoId;
+        const list = loadTodos();
+        const item = list.find((t) => t.id === id);
+        if (!item) return null;
+        const setPriority = (prio) => {
+          const cur = loadTodos();
+          const hit = cur.find((t) => t.id === id);
+          if (!hit) return;
+          hit.priority = prio;
+          saveTodos(cur);
+          renderTodos();
+          UI.showToast("우선순위를 변경했습니다.", "success");
+        };
+        return {
+          anchor: matchedEl,
+          items: [
+            {
+              icon: "check",
+              label: item.completed ? "미완료로 되돌리기" : "완료 처리",
+              run: () => {
+                const cur = loadTodos();
+                const hit = cur.find((t) => t.id === id);
+                if (!hit) return;
+                hit.completed = !hit.completed;
+                saveTodos(cur);
+                renderTodos();
+              },
+            },
+            {
+              type: "chips",
+              label: "우선순위 즉시 변경",
+              chips: [
+                {
+                  label: "긴급",
+                  tone: "danger",
+                  active: item.priority === "urgent",
+                  run: () => setPriority("urgent"),
+                },
+                {
+                  label: "높음",
+                  tone: "warn",
+                  active: item.priority === "high",
+                  run: () => setPriority("high"),
+                },
+                {
+                  label: "보통",
+                  active: item.priority === "normal",
+                  run: () => setPriority("normal"),
+                },
+                {
+                  label: "낮음",
+                  active: item.priority === "low",
+                  run: () => setPriority("low"),
+                },
+              ],
+            },
+            { type: "separator" },
+            {
+              icon: "copy",
+              label: "할 일 내용 복사",
+              run: async () => {
+                await App.copyText(item.text);
+                UI.showToast("할 일을 복사했습니다.", "success");
+              },
+            },
+            {
+              icon: "bot",
+              label: "AI에게 실행 계획 묻기",
+              run: () =>
+                UI.sendToTool("ai", {
+                  role: "general",
+                  prompt: `다음 할 일을 효율적으로 끝내기 위한 단계별 체크리스트를 간결하게 짜 주세요:\n- ${item.text}${item.due ? ` (마감: ${item.due})` : ""}`,
+                  toast: "할 일을 AI 어시스턴트로 전달했습니다.",
+                }),
+            },
+            { type: "separator" },
+            {
+              icon: "trash",
+              label: "삭제",
+              danger: true,
+              run: () => {
+                saveTodos(loadTodos().filter((t) => t.id !== id));
+                renderTodos();
+                UI.showToast("할 일을 삭제했습니다.", "info");
+              },
+            },
+          ],
+        };
+      },
+    });
+
+    // 3. Home Memo Textarea Right-Click
+    Ctx.register({
+      id: "dash-memo-textarea",
+      priority: 80,
+      selector: "#memo-textarea",
+      build({ matchedEl, selection }) {
+        const ta = matchedEl;
+        const hasSel = Boolean(selection);
+        const text = ta.value || "";
+        const items = [];
+        if (hasSel) {
+          const sniffed = Ctx.sniffSelection(selection);
+          if (sniffed) {
+            items.push(...Ctx.buildSelectionItems(selection).slice(0, 1));
+            items.push({ type: "separator" });
+          }
+        }
+        items.push(
+          {
+            icon: "copy",
+            label: hasSel ? "선택 복사" : "메모 전체 복사",
+            shortcut: "Ctrl+C",
+            disabled: !text,
+            run: async () => {
+              await App.copyText(hasSel ? selection : text);
+              UI.showToast("메모를 복사했습니다.", "success");
+            },
+          },
+          {
+            icon: "fileText",
+            label: "마크다운 미리보기",
+            run: () => document.getElementById("btn-memo-md")?.click(),
+          },
+          {
+            icon: "bot",
+            label: hasSel ? "선택 영역 AI 요약·교정" : "메모 AI 요약·교정",
+            disabled: !text.trim(),
+            run: () =>
+              UI.sendToTool("ai", {
+                role: "doc",
+                prompt: `다음 메모 내용을 핵심 위주로 깔끔하게 요약·정리해 주세요:\n\n${(hasSel ? selection : text).slice(0, 5000)}`,
+                toast: "메모를 AI 어시스턴트로 전달했습니다.",
+              }),
+          },
+          { type: "separator" },
+          {
+            icon: "clock",
+            label: "현재 시간 삽입",
+            run: () => document.getElementById("btn-memo-stamp")?.click(),
+          },
+          {
+            icon: "checkSquare",
+            label: "체크박스 삽입",
+            run: () => document.getElementById("btn-memo-check")?.click(),
+          },
+          {
+            icon: "download",
+            label: "TXT 파일로 저장",
+            disabled: !text,
+            run: () => document.getElementById("btn-memo-export")?.click(),
+          },
+        );
+        return { anchor: null, items };
+      },
+    });
+  }
+
   function initDashboard() {
     startClock();
     refreshWeather(false);
@@ -872,6 +1101,7 @@
     initQuickLaunch();
     initTodos();
     initMemos();
+    registerDashboardContextMenus();
 
     window.addEventListener("goodetc:sections-changed", applySectionLayout);
     window.addEventListener("goodetc:weather-refresh", () =>

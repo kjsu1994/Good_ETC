@@ -794,6 +794,7 @@
     <script src="app/core/icons.js"></script>
     <script src="app/core/state.js"></script>
     <script src="app/core/ui.js"></script>
+    <script src="app/core/context-menu.js"></script>
     <script src="app/widgets/dashboard.js"></script>
     <script src="app/tools/lan-center.js"></script>
     <script src="app/tools/game-launcher.js"></script>
@@ -812,6 +813,7 @@
 
         function boot() {
           window.GoodEtcUI.initShell();
+          window.GoodEtcContextMenu?.initContextMenu();
           window.GoodEtcDashboard.initDashboard();
 
           // Auto-open invited tool if query parameter (?tool=lanCenter|lanDrop|game|...) is present

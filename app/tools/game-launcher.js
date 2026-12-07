@@ -307,6 +307,50 @@
       );
       renderDeck();
       updateFirewallCmd();
+
+      if (window.GoodEtcContextMenu && !root._gameCtxWired) {
+        root._gameCtxWired = true;
+        window.GoodEtcContextMenu.register({
+          id: "game-deck-card",
+          priority: 75,
+          selector: ".game-deck-card[data-game-id]",
+          build({ matchedEl }) {
+            const gId = matchedEl.dataset.gameId;
+            const info = catalog.find((g) => g.id === gId);
+            if (!info) return null;
+            const selectFirst = () => {
+              selectedGame = gId;
+              renderDeck();
+            };
+            return {
+              anchor: matchedEl,
+              items: [
+                {
+                  icon: "play",
+                  label: `${info.title} · 혼자하기 바로 시작`,
+                  magic: true,
+                  run: () => {
+                    selectFirst();
+                    root.querySelector("#btn-game-solo")?.click();
+                  },
+                },
+                ...(info.multi !== false
+                  ? [
+                      {
+                        icon: "users",
+                        label: "함께하기 (멀티 방 열기)",
+                        run: () => {
+                          selectFirst();
+                          root.querySelector("#btn-game-multi")?.click();
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            };
+          },
+        });
+      }
     },
   });
 })();

@@ -857,6 +857,70 @@
       };
 
       if (savedInput) runStructured("pretty");
+
+      if (window.GoodEtcContextMenu && !root._dsCtxWired) {
+        root._dsCtxWired = true;
+        window.GoodEtcContextMenu.register({
+          id: "data-studio-output",
+          priority: 75,
+          selector: "#json-output, #json-tree .jt-key",
+          build({ matchedEl }) {
+            if (matchedEl.classList.contains("jt-key")) {
+              const p = matchedEl.dataset.jtPath || "$";
+              return {
+                anchor: matchedEl,
+                items: [
+                  {
+                    icon: "copy",
+                    label: `경로 복사 (${p})`,
+                    magic: true,
+                    run: async () => {
+                      await App.copyText(p);
+                      UI.showToast(`JSON 경로 복사: ${p}`, "success");
+                    },
+                  },
+                  {
+                    icon: "search",
+                    label: "이 키로 검색 필터",
+                    run: () => {
+                      search.value = matchedEl.textContent.replace(
+                        /^\[|\]$/g,
+                        "",
+                      );
+                      runStructured("pretty");
+                    },
+                  },
+                ],
+              };
+            }
+            const text = String(matchedEl.textContent || "").trim();
+            if (!text) return null;
+            return {
+              anchor: matchedEl,
+              items: [
+                {
+                  icon: "copy",
+                  label: "결과 전체 복사",
+                  run: async () => {
+                    await App.copyText(text);
+                    UI.showToast("결과를 복사했습니다.", "success");
+                  },
+                },
+                {
+                  icon: "diff",
+                  label: "Diff 원본(A)로 보내기",
+                  run: () => root.querySelector("#btn-ds-to-diff-a")?.click(),
+                },
+                {
+                  icon: "bot",
+                  label: "AI 스키마 분석 요청",
+                  run: () => root.querySelector("#btn-ds-to-ai")?.click(),
+                },
+              ],
+            };
+          },
+        });
+      }
     },
     onActivate(section, opts) {
       if (section._dsApi && opts) section._dsApi.handleOpts(opts);

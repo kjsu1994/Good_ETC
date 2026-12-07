@@ -84,6 +84,7 @@ const appJsFiles = [
   "app/core/icons.js",
   "app/core/state.js",
   "app/core/ui.js",
+  "app/core/context-menu.js",
   "app/widgets/dashboard.js",
   "app/tools/lan-center.js",
   "app/tools/game-launcher.js",
@@ -429,6 +430,42 @@ const errParsed = aiWin.GoodEtcAi.parseGeminiError(
 assert(
   errParsed.isZeroQuota === true && errParsed.retryDelay === "28s",
   "Gemini 429 error parser failed.",
+);
+
+// 7g. Global Context Menu Engine (Smart Content Sniffing & Viewport Clamping)
+const ctxWin = {
+  GoodEtcApp: mockWindow.GoodEtcApp,
+  GoodEtcIcons: { svg: () => "" },
+  GoodEtcUI: {},
+};
+new Function(
+  "window",
+  fs.readFileSync(path.join(rootDir, "app/core/context-menu.js"), "utf8"),
+)(ctxWin);
+const Ctx = ctxWin.GoodEtcContextMenu;
+assert(
+  Ctx.sniffSelection("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig")?.kind ===
+    "jwt",
+  "ContextMenu JWT sniffer failed.",
+);
+assert(
+  Ctx.sniffSelection('{"ok":true}')?.kind === "json",
+  "ContextMenu JSON sniffer failed.",
+);
+assert(
+  Ctx.sniffSelection("1735689600")?.kind === "timestamp",
+  "ContextMenu Timestamp sniffer failed.",
+);
+assert(
+  Ctx.sniffSelection("https://github.com/kjsu1994/Good_ETC")?.kind === "url",
+  "ContextMenu URL sniffer failed.",
+);
+const clamped = Ctx.clampPosition(1420, 880, 240, 220, 1440, 900);
+assert(
+  clamped.left + 240 <= 1440 &&
+    clamped.top + 220 <= 900 &&
+    clamped.origin === "right bottom",
+  "ContextMenu viewport clamping failed.",
 );
 const addRes = aiWin.GoodEtcAi.executeAgentTool("add_todo", {
   text: "배포 점검",

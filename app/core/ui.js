@@ -408,6 +408,31 @@
     }
   }
 
+  function getOpenTabs() {
+    return [...openTabs];
+  }
+
+  function closeOtherTabs(keepId) {
+    if (!openTabs.includes(keepId)) return;
+    openTabs.splice(0, openTabs.length, keepId);
+    if (activeView !== keepId) {
+      openTool(keepId);
+    } else {
+      renderNavAndTabs();
+    }
+  }
+
+  function closeTabsToRight(id) {
+    const idx = openTabs.indexOf(id);
+    if (idx < 0 || idx >= openTabs.length - 1) return;
+    openTabs.splice(idx + 1);
+    if (activeView !== "home" && !openTabs.includes(activeView)) {
+      openTool(id);
+    } else {
+      renderNavAndTabs();
+    }
+  }
+
   function goHome() {
     closeOverlays();
     activeView = "home";
@@ -446,6 +471,7 @@
     document.getElementById("settings-drawer")?.classList.remove("is-open");
     document.getElementById("mobile-hub-sheet")?.classList.remove("is-open");
     closeCommandPalette();
+    window.GoodEtcContextMenu?.close();
   }
 
   /* ---- UI Settings Drawer Wiring ---- */
@@ -1194,6 +1220,9 @@
     sendToTool,
     flashElement,
     closeToolTab,
+    closeOtherTabs,
+    closeTabsToRight,
+    getOpenTabs,
     goHome,
     openSettingsDrawer,
     openMobileToolSheet,

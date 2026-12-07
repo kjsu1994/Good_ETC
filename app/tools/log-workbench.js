@@ -526,6 +526,87 @@
       };
 
       analyze();
+
+      if (window.GoodEtcContextMenu && !root._logCtxWired) {
+        root._logCtxWired = true;
+        window.GoodEtcContextMenu.register({
+          id: "log-line-menu",
+          priority: 75,
+          selector: "#log-out-filter .log-line, #log-out-top .top-err-card",
+          build({ matchedEl }) {
+            const rawLine = String(matchedEl.textContent || "")
+              .replace(/^\[L\d+\]\s*/, "")
+              .trim();
+            if (!rawLine) return null;
+            const snippet = rawLine.slice(0, 60);
+            return {
+              anchor: matchedEl,
+              items: [
+                {
+                  icon: "copy",
+                  label: "이 로그 줄 복사",
+                  run: async () => {
+                    await App.copyText(rawLine);
+                    UI.showToast("로그 줄을 복사했습니다.", "success");
+                  },
+                },
+                {
+                  icon: "bot",
+                  label: "AI 원인 분석 요청",
+                  magic: true,
+                  run: () =>
+                    UI.sendToTool("ai", {
+                      role: "error",
+                      prompt: `다음 로그 라인의 원인과 조치 방법을 알려주세요:\n\n${rawLine}`,
+                      toast: "로그 라인을 AI 어시스턴트로 전달했습니다.",
+                    }),
+                },
+                {
+                  icon: "regex",
+                  label: "정규식 랩에서 테스트",
+                  run: () =>
+                    UI.sendToTool("devToolkit", {
+                      tab: "regex",
+                      content: rawLine,
+                      toast: "로그 라인을 정규식 랩으로 전달했습니다.",
+                    }),
+                },
+                { type: "separator" },
+                {
+                  icon: "x",
+                  label: "제외 필터에 키워드 추가",
+                  run: () => {
+                    const token =
+                      rawLine.match(/\b[A-Za-z_][A-Za-z0-9_.-]{3,}\b/)?.[0] ||
+                      snippet.slice(0, 20);
+                    const cur = exIn.value.trim();
+                    exIn.value = cur ? `${cur}, ${token}` : token;
+                    analyze();
+                    UI.showToast(`제외 필터에 '${token}' 추가`, "info");
+                  },
+                },
+                {
+                  icon: "bookmark",
+                  label: "에러 KB 패턴에 채우기",
+                  run: () => {
+                    root.querySelector('[data-ltab="kb"]')?.click();
+                    const kbPat = root.querySelector("#kb-pattern");
+                    if (kbPat) {
+                      kbPat.value = snippet.replace(
+                        /[.*+?^${}()|[\]\\]/g,
+                        "\\$&",
+                      );
+                      kbPat.focus();
+                      UI.flashElement(kbPat);
+                    }
+                    UI.showToast("에러 KB 패턴란에 채웠습니다.", "info");
+                  },
+                },
+              ],
+            };
+          },
+        });
+      }
     },
   });
 

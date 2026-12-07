@@ -762,6 +762,48 @@
 
       renderCollections();
       renderHistory();
+
+      if (window.GoodEtcContextMenu && !root._apiCtxWired) {
+        root._apiCtxWired = true;
+        window.GoodEtcContextMenu.register({
+          id: "api-response-body",
+          priority: 75,
+          selector: "#api-res-body",
+          build({ matchedEl }) {
+            const text = String(matchedEl.textContent || "").trim();
+            if (!text) return null;
+            return {
+              anchor: matchedEl,
+              items: [
+                {
+                  icon: "copy",
+                  label: "응답 전체 복사",
+                  run: async () => {
+                    await App.copyText(text);
+                    UI.showToast("응답 본문을 복사했습니다.", "success");
+                  },
+                },
+                {
+                  icon: "braces",
+                  label: "데이터 트리 · 코드 변환에서 보기",
+                  magic: true,
+                  run: () => root.querySelector("#btn-api-to-json")?.click(),
+                },
+                {
+                  icon: "diff",
+                  label: "스마트 Diff 비교로 보내기",
+                  run: () => root.querySelector("#btn-api-to-diff")?.click(),
+                },
+                {
+                  icon: "bot",
+                  label: "AI 응답 분석 요청",
+                  run: () => root.querySelector("#btn-api-to-ai")?.click(),
+                },
+              ],
+            };
+          },
+        });
+      }
     },
   });
 

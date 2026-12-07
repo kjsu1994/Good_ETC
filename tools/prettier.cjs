@@ -20,6 +20,7 @@ const files = [
   "app/core/icons.js",
   "app/core/state.js",
   "app/core/ui.js",
+  "app/core/context-menu.js",
   "app/widgets/dashboard.js",
   "app/tools/dev-tools.js",
   "app/tools/markdown.js",
