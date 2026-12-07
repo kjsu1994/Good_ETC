@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="app/styles/shell.css" />
     <link rel="stylesheet" href="app/styles/widgets.css" />
     <link rel="stylesheet" href="app/styles/tools.css" />
+    <link rel="stylesheet" href="app/styles/uiverse-kit.css" />
     <script>
       (function () {
         try {
@@ -134,14 +135,17 @@
               type="button"
               class="btn btn-icon"
               id="btn-theme-toggle"
-              title="테마 전환 (Alt+T)"
+              data-tip="테마 전환 (Alt+T)"
+              data-tip-pos="bottom"
               aria-label="테마 전환"
             ></button>
             <button
               type="button"
               class="btn btn-icon"
               id="btn-open-settings"
-              title="UI 설정 및 백업"
+              data-tip="UI 설정 · 백업"
+              data-tip-pos="bottom"
+              data-tip-align="right"
               aria-label="UI 설정 및 백업"
             >
               <svg

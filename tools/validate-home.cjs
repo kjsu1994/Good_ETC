@@ -70,6 +70,7 @@ const appCssFiles = [
   "app/styles/shell.css",
   "app/styles/widgets.css",
   "app/styles/tools.css",
+  "app/styles/uiverse-kit.css",
 ];
 appCssFiles.forEach((rel) => {
   const full = path.join(rootDir, rel);

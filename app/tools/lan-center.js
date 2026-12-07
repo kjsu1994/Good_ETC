@@ -1495,8 +1495,8 @@
               </div>
             </div>
             <div class="lan-hero-actions">
-              <label class="lan-auto-toggle" title="같은 이더넷의 열린 방/대표 허브 또는 인터넷 기본 클라우드 서버로 자동 연결합니다">
-                <input type="checkbox" id="chk-lan-autoconnect" ${mesh.autoConnect ? "checked" : ""} />
+              <label class="lan-auto-toggle" data-tip="이더넷·클라우드 자동 연결" data-tip-pos="bottom">
+                <span class="u-switch"><input type="checkbox" id="chk-lan-autoconnect" ${mesh.autoConnect ? "checked" : ""} /><span class="u-switch-track"></span></span>
                 <span>자동 연결</span>
               </label>
               ${
@@ -1822,6 +1822,7 @@
                     "PIN 입력",
                     "이 방의 PIN을 입력하세요.",
                     "",
+                    { pin: true, placeholder: "방 PIN 코드" },
                   );
                   if (ans === null) return;
                   pin = ans.trim();
@@ -1864,7 +1865,7 @@
           peerListEl.innerHTML = hub.participants
             .map(
               (p) => `
-            <div class="lan-peer-card">
+            <div class="lan-peer-card u-card-glow">
               <strong>${App.escapeHtml(p.name || p.id)}</strong>
               <span class="badge">${App.escapeHtml(p.runtime || "web")}</span>
             </div>
@@ -2196,7 +2197,7 @@
             <div class="form-grid-2">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <input id="drop-room-name" class="field" style="flex:1;min-width:120px;" placeholder="새 방 이름 (예: 팀 공유방)" value="공유방" />
-                <input id="drop-room-pin" class="field" style="width:110px;" placeholder="PIN (선택)" />
+                <input id="drop-room-pin" class="field u-pin-field" style="width:118px;" maxlength="8" placeholder="PIN (선택)" />
                 <button type="button" class="btn btn-primary" id="btn-drop-create">방 만들기</button>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -2210,7 +2211,7 @@
           <div class="split-pane">
             <div class="pane-box">
               <div class="pane-head"><strong>파일 드롭존 (<span id="drop-zone-limit-label">로컬 LAN · 최대 1GB</span>)</strong></div>
-              <div id="drop-zone" class="drop-zone-box is-disabled">
+              <div id="drop-zone" class="drop-zone-box u-dropzone is-disabled">
                 <div style="margin-bottom:6px;">${Icons.svg("upload", "svg-ic-lg")}</div>
                 <strong>여기에 파일을 끌어다 놓거나 클릭해 선택하세요</strong>
                 <div style="font-size:0.78rem;color:var(--text-3);margin-top:4px;">같은 Share&Drop 방에 있는 모든 참여자에게 실시간 전송</div>
@@ -2482,6 +2483,7 @@
                       "PIN 입력",
                       "이 공유방의 PIN을 입력하세요.",
                       "",
+                      { pin: true, placeholder: "공유방 PIN 코드" },
                     );
                     if (ans === null) return;
                     pin = ans.trim();

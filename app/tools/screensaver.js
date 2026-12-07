@@ -141,7 +141,7 @@
             ></iframe>
 
             <div class="ss-loading" id="ss-loading">
-              <span class="lan-pulse-dot is-busy"></span>
+              <span class="u-loader-dots" aria-hidden="true"><span></span><span></span><span></span></span>
               <span>종이 세계를 펼치는 중...</span>
             </div>
 

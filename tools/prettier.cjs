@@ -17,6 +17,7 @@ const files = [
   "app/styles/shell.css",
   "app/styles/widgets.css",
   "app/styles/tools.css",
+  "app/styles/uiverse-kit.css",
   "app/core/icons.js",
   "app/core/state.js",
   "app/core/ui.js",

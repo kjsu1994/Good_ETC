@@ -266,9 +266,15 @@
 
     wrap.classList.remove("hidden");
     wrap.innerHTML = `
-      <div class="fav-editor">
-        <input type="text" class="field" id="fav-ed-title" placeholder="이름 (예: GitHub)" value="${App.escapeHtml(existing?.title || "")}" />
-        <input type="text" class="field" id="fav-ed-url" placeholder="URL (예: https://github.com)" value="${App.escapeHtml(existing?.url || "")}" />
+      <div class="fav-editor u-form-card">
+        <div class="u-float-field">
+          <input type="text" class="field" id="fav-ed-title" placeholder=" " value="${App.escapeHtml(existing?.title || "")}" />
+          <label for="fav-ed-title">이름 (예: GitHub)</label>
+        </div>
+        <div class="u-float-field">
+          <input type="text" class="field" id="fav-ed-url" placeholder=" " value="${App.escapeHtml(existing?.url || "")}" />
+          <label for="fav-ed-url">URL (예: https://github.com)</label>
+        </div>
         <div class="icon-picker-grid" id="fav-ed-icons">${renderPicker()}</div>
         <div class="fav-editor-actions">
           <span class="badge">${existing ? "즐겨찾기 수정" : "새 즐겨찾기 추가"}</span>
@@ -469,7 +475,10 @@
         const overdue = t.due && !t.completed && t.due < today;
         return `
         <li class="todo-item priority-${t.priority} ${t.completed ? "completed" : ""}" data-todo-id="${App.escapeHtml(t.id)}">
-          <input type="checkbox" ${t.completed ? "checked" : ""} data-todo-toggle style="width:18px;height:18px;accent-color:var(--accent);cursor:pointer;" />
+          <label class="u-check" aria-label="완료 표시">
+            <input type="checkbox" ${t.completed ? "checked" : ""} data-todo-toggle />
+            <span class="u-check-box"><svg viewBox="0 0 16 16"><path d="M3.2 8.4 6.5 11.7 12.8 4.8"/></svg></span>
+          </label>
           <div class="todo-item-main">
             <span class="todo-item-text">${App.escapeHtml(t.text)}</span>
             <div class="todo-item-meta">

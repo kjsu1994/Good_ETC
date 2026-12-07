@@ -37,9 +37,21 @@
 
   function showToast(message, type = "info", duration = 2600) {
     const host = ensureToastHost();
+    const iconSvg =
+      type === "success"
+        ? '<svg class="svg-ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
+        : type === "warn"
+          ? '<svg class="svg-ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18.4A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.6L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>'
+          : type === "error"
+            ? '<svg class="svg-ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6m0-6 6 6"/></svg>'
+            : '<svg class="svg-ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4m0-4h.01"/></svg>';
     const item = document.createElement("div");
     item.className = `toast-item toast-${type}`;
-    item.textContent = String(message || "");
+    item.style.setProperty(
+      "--toast-ms",
+      `${Math.max(600, Number(duration) || 2600)}ms`,
+    );
+    item.innerHTML = `<span class="toast-ic" aria-hidden="true">${iconSvg}</span><span class="toast-msg">${App.escapeHtml(String(message || ""))}</span><span class="toast-bar" aria-hidden="true"></span>`;
     host.appendChild(item);
     requestAnimationFrame(() => item.classList.add("show"));
     setTimeout(() => {
@@ -87,10 +99,13 @@
       const backdrop = document.createElement("div");
       backdrop.className = "dialog-backdrop";
       backdrop.innerHTML = `
-        <div class="dialog-box" role="dialog" aria-modal="true">
+        <div class="dialog-box u-form-card" role="dialog" aria-modal="true">
           <h3>${App.escapeHtml(title || "입력")}</h3>
           ${message ? `<p>${App.escapeHtml(message)}</p>` : ""}
-          <input type="text" class="field" id="dialog-prompt-input" value="${App.escapeHtml(defaultValue)}" placeholder="${App.escapeHtml(options.placeholder || "")}" />
+          <div class="u-float-field">
+            <input type="text" class="field ${options.pin ? "u-pin-field" : ""}" id="dialog-prompt-input" value="${App.escapeHtml(defaultValue)}" placeholder=" " />
+            <label for="dialog-prompt-input">${App.escapeHtml(options.placeholder || "값을 입력하세요")}</label>
+          </div>
           <div class="dialog-actions">
             <button type="button" class="btn" data-act="cancel">취소</button>
             <button type="button" class="btn btn-primary" data-act="ok">${App.escapeHtml(options.okText || "확인")}</button>
@@ -203,7 +218,7 @@
       let html = `
         <div>
           <div class="rail-list">
-            <button type="button" class="rail-item ${activeView === "home" ? "is-active" : ""}" data-nav-view="home" title="홈 대시보드">
+            <button type="button" class="rail-item ${activeView === "home" ? "is-active" : ""}" data-nav-view="home" data-tip="홈 대시보드" data-tip-pos="right">
               ${Icons.svg("home")}
               <span class="rail-item-label">홈 대시보드</span>
             </button>
@@ -218,7 +233,7 @@
           const isActive = activeView === t.id;
           const isOpen = openTabs.includes(t.id);
           html += `
-            <button type="button" class="rail-item ${isActive ? "is-active" : ""}" data-nav-tool="${t.id}" title="${App.escapeHtml(t.title)}">
+            <button type="button" class="rail-item ${isActive ? "is-active" : ""}" data-nav-tool="${t.id}" data-tip="${App.escapeHtml(t.shortTitle || t.title)}" data-tip-pos="right">
               ${Icons.svg(t.icon)}
               <span class="rail-item-label">${App.escapeHtml(t.shortTitle || t.title)}</span>
               ${isOpen && !isActive ? '<span class="rail-item-dot" title="열린 탭"></span>' : ""}
@@ -527,21 +542,41 @@
     const colorInput = document.getElementById("setting-accent-custom");
     if (colorInput) colorInput.value = prefs.accent;
 
+    const setRangeFill = (el) => {
+      if (!el) return;
+      const min = Number(el.min || 0);
+      const max = Number(el.max || 100);
+      const val = Number(el.value || 0);
+      const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+      el.style.setProperty(
+        "--range-pct",
+        `${Math.max(0, Math.min(100, pct))}%`,
+      );
+    };
+
     const fontInput = document.getElementById("setting-font-scale");
     const fontVal = document.getElementById("setting-font-scale-val");
-    if (fontInput)
+    if (fontInput) {
       fontInput.value = String(Math.round((prefs.fontScale || 1) * 100));
+      setRangeFill(fontInput);
+    }
     if (fontVal)
       fontVal.textContent = `${Math.round((prefs.fontScale || 1) * 100)}%`;
 
     const ambInput = document.getElementById("setting-ambient");
     const ambVal = document.getElementById("setting-ambient-val");
-    if (ambInput) ambInput.value = String(prefs.ambient ?? 75);
+    if (ambInput) {
+      ambInput.value = String(prefs.ambient ?? 75);
+      setRangeFill(ambInput);
+    }
     if (ambVal) ambVal.textContent = `${prefs.ambient ?? 75}%`;
 
     const widthInput = document.getElementById("setting-content-width");
     const widthVal = document.getElementById("setting-content-width-val");
-    if (widthInput) widthInput.value = String(prefs.contentWidth || 1240);
+    if (widthInput) {
+      widthInput.value = String(prefs.contentWidth || 1240);
+      setRangeFill(widthInput);
+    }
     if (widthVal) widthVal.textContent = `${prefs.contentWidth || 1240}px`;
 
     const weatherSelect = document.getElementById("setting-weather-city");
@@ -637,14 +672,26 @@
 
       <div class="setting-group">
         <div class="setting-label"><span>홈 섹션 표시</span></div>
-        <label class="check-row"><input type="checkbox" data-toggle-section="section-search" checked /> 빠른 실행</label>
-        <label class="check-row"><input type="checkbox" data-toggle-section="section-todo" checked /> 오늘 할 일</label>
-        <label class="check-row"><input type="checkbox" data-toggle-section="section-memo" checked /> Memo</label>
+        <label class="u-switch-row">
+          <span>빠른 실행</span>
+          <span class="u-switch"><input type="checkbox" data-toggle-section="section-search" checked /><span class="u-switch-track"></span></span>
+        </label>
+        <label class="u-switch-row">
+          <span>오늘 할 일</span>
+          <span class="u-switch"><input type="checkbox" data-toggle-section="section-todo" checked /><span class="u-switch-track"></span></span>
+        </label>
+        <label class="u-switch-row">
+          <span>Memo</span>
+          <span class="u-switch"><input type="checkbox" data-toggle-section="section-memo" checked /><span class="u-switch-track"></span></span>
+        </label>
       </div>
 
       <div class="setting-group">
         <div class="setting-label"><span>조작 편의성</span></div>
-        <label class="check-row"><input type="checkbox" id="setting-custom-ctx" checked /> 커스텀 우클릭 메뉴 사용</label>
+        <label class="u-switch-row">
+          <span>커스텀 우클릭 메뉴 사용</span>
+          <span class="u-switch"><input type="checkbox" id="setting-custom-ctx" checked /><span class="u-switch-track"></span></span>
+        </label>
       </div>
 
       <div class="setting-group">
@@ -1140,16 +1187,24 @@
 
     // Topbar theme toggle button
     const themeBtn = document.getElementById("btn-theme-toggle");
-    const syncThemeIcon = () => {
+    const syncThemeIcon = (animate = false) => {
       if (!themeBtn) return;
       const isDark = App.getTheme() === "dark";
       themeBtn.innerHTML = Icons.svg(isDark ? "sun" : "moon");
-      themeBtn.title = isDark
+      const label = isDark
         ? "라이트 모드로 전환 (Alt+T)"
         : "다크 모드로 전환 (Alt+T)";
+      themeBtn.setAttribute("data-tip", label);
+      themeBtn.setAttribute("aria-label", label);
+      if (animate) {
+        themeBtn.classList.remove("is-morphing");
+        void themeBtn.offsetWidth;
+        themeBtn.classList.add("is-morphing");
+        setTimeout(() => themeBtn.classList.remove("is-morphing"), 380);
+      }
     };
-    syncThemeIcon();
-    window.addEventListener("goodetc:theme-changed", syncThemeIcon);
+    syncThemeIcon(false);
+    window.addEventListener("goodetc:theme-changed", () => syncThemeIcon(true));
     if (themeBtn) {
       themeBtn.onclick = () => App.toggleTheme();
     }
