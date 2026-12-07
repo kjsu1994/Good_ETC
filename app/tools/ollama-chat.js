@@ -21,6 +21,12 @@
 
   const ROLE_PRESETS = [
     {
+      id: "chat",
+      label: "일상 대화",
+      system:
+        "당신은 친근하고 센스 있는 AI 대화 상대입니다. 개발이나 기술 용어에 얽매이지 말고 일상 이야기, 아이디어, 생활 정보 등을 자연스럽고 편안한 한국어로 대화해 주세요.",
+    },
+    {
       id: "general",
       label: "일반 개발",
       system:
@@ -188,7 +194,7 @@
             <span class="badge">역할</span>
             ${ROLE_PRESETS.map(
               (r) =>
-                `<button type="button" class="preset-chip ${r.id === (savedPrefs.role || "general") ? "is-active" : ""}" data-ai-role="${r.id}">${App.escapeHtml(r.label)}</button>`,
+                `<button type="button" class="preset-chip ${r.id === (savedPrefs.role || "general") ? "is-active" : ""}" data-ai-role="${r.id}" title="${App.escapeHtml(r.system)}">${App.escapeHtml(r.label)}</button>`,
             ).join("")}
           </div>
 
