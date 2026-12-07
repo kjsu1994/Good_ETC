@@ -279,16 +279,16 @@ EXE 또는 로컬 HTTP 서버로 실행하면 RPG 저장 데이터는 사용자 
 
 ### Windows 단일 EXE 런처
 
-`pyluncher/`에는 `index.html`과 `game/`을 단일 Windows EXE로 묶는 Python 런처가 있습니다. 사용자는 `GoodETC_Launcher.exe` 하나만 실행하면 게임 서버를 만들고 pywebview 창에서 바로 입장할 수 있습니다.
+`pylauncher/`에는 `index.html`, `app/`, `game/`, `screensaver/`를 단일 Windows EXE로 묶는 Python 런처가 있습니다. 사용자는 `GoodETC_Launcher.exe` 하나만 실행하면 게임 서버를 만들고 pywebview 창에서 바로 입장할 수 있습니다. (EXE 바이너리는 Git 저장소 대신 GitHub Releases 산출물로 배포합니다.)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\pyluncher\build.ps1
+powershell -ExecutionPolicy Bypass -File .\pylauncher\build.ps1
 ```
 
 빌드 결과:
 
 ```text
-pyluncher/dist/GoodETC_Launcher.exe
+pylauncher/dist/GoodETC_Launcher.exe
 ```
 
 EXE는 기본적으로 `0.0.0.0:7000`에 LAN 아레나, 포트리스 멀티, 웨이브 디펜스 멀티, 파티 게임 멀티용 게임 서버를 열고 콘솔창 없이 앱 창 하나만 표시합니다. 대시보드는 런처의 로컬 HTTP 주소 `http://127.0.0.1:<port>/index.html`에서 열리고, 게임 패널의 `호스트`/`입장하기` 버튼은 현재 선택된 게임의 내장 화면으로 접속합니다. 같은 LAN 사용자도 방화벽 허용 후 게임 주소로 접속할 수 있습니다.
@@ -387,12 +387,13 @@ Windows EXE의 기본 사용자 데이터 폴더는 `%APPDATA%\Good_ETC`입니�
 │   ├── rpg.js
 │   ├── server.py
 │   └── README.md
-├── pyluncher/                 # index.html과 game/을 단일 Windows EXE로 묶는 런처
+├── pylauncher/                # index.html·app/·game/·screensaver/를 단일 Windows EXE로 묶는 런처
 │   ├── launcher.py
 │   ├── build.ps1
-│   ├── README.md
-│   └── dist/
-│       └── GoodETC_Launcher.exe
+│   └── README.md
+├── tests/                     # Node 내장 테스트 러너 기반 단위·통합 테스트 스위트
+│   ├── unit/
+│   └── integration/
 ├── nginx/
 │   └── default.conf           # 정적 서빙, /home.html 리다이렉트, /api 및 WebSocket 프록시
 ├── docker-compose.yml         # Nginx, 게임 서버, 선택형 cloudflared 실행 구성

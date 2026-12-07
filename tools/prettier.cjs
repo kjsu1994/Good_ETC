@@ -46,7 +46,11 @@ const files = [
   "game/defense.js",
   "game/party.js",
   "game/rpg.js",
-  "pyluncher/README.md",
+  "pylauncher/README.md",
+  "tests/unit/core-state-and-utils.test.cjs",
+  "tests/unit/ai-assistant.test.cjs",
+  "tests/unit/game-common.test.cjs",
+  "tests/integration/server-http.test.cjs",
 ].map((file) => path.join(rootDir, file));
 
 const result = spawnSync("npx", ["--yes", "prettier@3.6.2", mode, ...files], {

@@ -19,7 +19,7 @@ Python 게임 서버가 실행 중이어야 합니다. EXE에서는 계속 런�
 ## 개발 실행
 
 ```powershell
-py -3 .\pyluncher\launcher.py
+py -3 .\pylauncher\launcher.py
 ```
 
 기본값은 `0.0.0.0:7000`입니다. EXE를 실행하면 게임 서버가 자동으로 만들어지고
@@ -27,19 +27,19 @@ pywebview 창에서 런처의 로컬 HTTP 대시보드를 엽니다. 게임 패�
 버튼은 같은 서버의 게임 클라이언트 주소로 연결됩니다.
 
 ```powershell
-py -3 .\pyluncher\launcher.py --port 7010
+py -3 .\pylauncher\launcher.py --port 7010
 ```
 
 ## EXE 빌드
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\pyluncher\build.ps1
+powershell -ExecutionPolicy Bypass -File .\pylauncher\build.ps1
 ```
 
-빌드 결과:
+빌드 결과(Git 추적 제외 · GitHub Releases로 배포):
 
 ```text
-pyluncher/dist/GoodETC_Launcher.exe
+pylauncher/dist/GoodETC_Launcher.exe
 ```
 
 EXE는 실행 시 내부 파일을 임시 폴더에 풀고, 대시보드와 게임을 같은 로컬
@@ -50,5 +50,5 @@ HTTP/WebSocket 서버에서 제공합니다. 빌드는 `--windowed`
 사용자 배포 시에는 아래 파일 하나만 전달하면 됩니다.
 
 ```text
-pyluncher/dist/GoodETC_Launcher.exe
+pylauncher/dist/GoodETC_Launcher.exe
 ```

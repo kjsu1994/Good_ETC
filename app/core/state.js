@@ -283,6 +283,7 @@
   function normalizeUrl(raw) {
     const trimmed = String(raw || "").trim();
     if (!trimmed) return "";
+    if (/^(javascript|data|vbscript):/i.test(trimmed)) return "";
     if (/^(https?:|mailto:|tel:|file:)/i.test(trimmed)) return trimmed;
     return `https://${trimmed}`;
   }

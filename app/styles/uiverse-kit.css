@@ -801,8 +801,53 @@ body.rail-collapsed .app-rail [data-tip]::before {
   .toast-bar,
   .u-loader-dots span,
   .u-loader-ring,
-  [data-tip]::before {
+  [data-tip]::before,
+  .ai-stream-active ::after {
     animation: none !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* -------------------------------------------------------------------------
+   11. AI Assistant Smooth Streaming Cursor & Live Stage Indicator
+   ------------------------------------------------------------------------- */
+.ai-stream-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--text-2);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.ai-stream-active > p:last-child::after,
+.ai-stream-active > ul:last-child > li:last-child::after,
+.ai-stream-active > ol:last-child > li:last-child::after,
+.ai-stream-active > blockquote:last-child > :last-child::after,
+.ai-stream-active > pre:last-child code::after,
+.ai-stream-active > h1:last-child::after,
+.ai-stream-active > h2:last-child::after,
+.ai-stream-active > h3:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.15em;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent-ring);
+  animation: uStreamCaret 0.78s ease-in-out infinite;
+}
+
+@keyframes uStreamCaret {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    opacity: 0.15;
   }
 }

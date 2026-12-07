@@ -15,8 +15,10 @@ __pycache__/
 *.pyo
 .venv/
 venv/
-pyluncher/build/
-pyluncher/*.spec
+pylauncher/build/
+pylauncher/dist/
+pylauncher/*.spec
+*.exe
 
 # Local Runtime Data, Logs & Generated Scripts
 oracle-data/

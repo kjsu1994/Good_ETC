@@ -595,6 +595,128 @@
     return `${(b / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function createSmoothStreamer(options = {}) {
+    const onUpdate =
+      typeof options.onUpdate === "function" ? options.onUpdate : () => {};
+    const schedule =
+      typeof options.scheduleFrame === "function"
+        ? options.scheduleFrame
+        : (fn) =>
+            typeof requestAnimationFrame === "function"
+              ? requestAnimationFrame(fn)
+              : setTimeout(fn, 16);
+    const cancel =
+      typeof options.cancelFrame === "function"
+        ? options.cancelFrame
+        : (id) =>
+            typeof cancelAnimationFrame === "function"
+              ? cancelAnimationFrame(id)
+              : clearTimeout(id);
+    const reducedMotion =
+      typeof options.reducedMotion === "boolean"
+        ? options.reducedMotion
+        : Boolean(
+            typeof window !== "undefined" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+          );
+
+    let fullText = "";
+    let displayed = "";
+    let pending = "";
+    let frameId = null;
+    let ended = false;
+    let aborted = false;
+    let finishResolve = null;
+
+    const resolveFinishIfReady = () => {
+      if (finishResolve && (aborted || (ended && !pending.length))) {
+        const res = finishResolve;
+        finishResolve = null;
+        res(displayed);
+      }
+    };
+
+    const step = () => {
+      frameId = null;
+      if (aborted) {
+        resolveFinishIfReady();
+        return;
+      }
+      if (!pending.length) {
+        resolveFinishIfReady();
+        return;
+      }
+      let take;
+      if (reducedMotion) {
+        take = pending.length;
+      } else if (ended) {
+        // After network completes (including non-stream fallback), finish briskly yet smoothly
+        take = Math.max(4, Math.ceil(pending.length * 0.16));
+      } else if (pending.length > 140) {
+        take = Math.max(10, Math.ceil(pending.length * 0.16));
+      } else if (pending.length > 32) {
+        take = Math.max(3, Math.ceil(pending.length * 0.13));
+      } else {
+        take = 2;
+      }
+      displayed += pending.slice(0, take);
+      pending = pending.slice(take);
+      onUpdate(displayed, !pending.length && ended);
+      if (pending.length) {
+        frameId = schedule(step);
+      } else {
+        resolveFinishIfReady();
+      }
+    };
+
+    return {
+      push(chunk) {
+        if (aborted || !chunk) return;
+        const piece = String(chunk);
+        fullText += piece;
+        if (reducedMotion) {
+          displayed += piece;
+          onUpdate(displayed, false);
+          return;
+        }
+        pending += piece;
+        if (frameId === null) {
+          frameId = schedule(step);
+        }
+      },
+      finish() {
+        ended = true;
+        if (aborted || !pending.length) {
+          onUpdate(displayed, true);
+          return Promise.resolve(displayed);
+        }
+        if (frameId === null) {
+          frameId = schedule(step);
+        }
+        return new Promise((resolve) => {
+          finishResolve = resolve;
+        });
+      },
+      abort() {
+        aborted = true;
+        if (frameId !== null) {
+          cancel(frameId);
+          frameId = null;
+        }
+        pending = "";
+        resolveFinishIfReady();
+        return displayed;
+      },
+      getDisplayed() {
+        return displayed;
+      },
+      getFullText() {
+        return fullText;
+      },
+    };
+  }
+
   function isTextLikeFile(file) {
     const name = String(file.name || "").toLowerCase();
     const type = String(file.type || "").toLowerCase();
@@ -1215,10 +1337,11 @@
           .join("");
 
         if (streamState !== null) {
-          const inner =
-            streamState.text || (streamState.agentActions || []).length
-              ? `${renderAgentActionsHtml(streamState.agentActions)}${renderMarkdownSafe(streamState.text || "")}${renderSourcesHtml(streamState.sources)}`
-              : `<span class="ai-typing-dots"><span></span><span></span><span></span></span>`;
+          const hasText = Boolean(streamState.text);
+          const stageHtml = !hasText
+            ? `<div class="ai-stream-stage"><span class="u-loader-dots" aria-hidden="true"><span></span><span></span><span></span></span><span>${App.escapeHtml(streamState.stage || "응답 생각하는 중...")}</span></div>`
+            : "";
+          const inner = `${renderAgentActionsHtml(streamState.agentActions)}${hasText ? `<div class="ai-stream-active">${renderMarkdownSafe(streamState.text)}</div>` : stageHtml}${renderSourcesHtml(streamState.sources)}`;
           html += `<div class="chat-msg is-streaming"><div class="chat-bubble md-body" id="ai-stream-bubble" style="max-height:none;padding:10px 14px;">${inner}</div></div>`;
         }
 
@@ -1547,6 +1670,7 @@
         body,
         signal,
         onText,
+        onStage = () => {},
       ) {
         let emittedAny = false;
         const wrappedOnText = (t) => {
@@ -1621,6 +1745,7 @@
             !emittedAny &&
             nonStreamUrl
           ) {
+            onStage("네트워크 폴백으로 응답 수신 중...");
             return await geminiGenerateFallback(
               nonStreamUrl,
               body,
@@ -1746,6 +1871,7 @@
               body,
               signal,
               onChunk,
+              (stage) => onMeta({ stage }),
             );
           } catch (err) {
             if (round === 0 && err.status === 400) {
@@ -1870,6 +1996,7 @@
               : turn.functionCalls.map((fc) => ({ functionCall: fc })),
           });
           const responseParts = [];
+          onMeta({ stage: "도구 실행 및 결과 정리 중..." });
           for (const fc of turn.functionCalls) {
             const result = await executeAgentToolAsync(fc.name, fc.args || {});
             if (result.summary) agentActions.push(result.summary);
@@ -1919,8 +2046,24 @@
         saveMsgs(msgs);
         inputEl.value = "";
 
-        const streamState = { text: "", sources: [], agentActions: [] };
+        const streamState = {
+          text: "",
+          sources: [],
+          agentActions: [],
+          stage:
+            providerEl.value === "gemini" && prefs.geminiSearch
+              ? "응답 및 웹 검색 준비 중..."
+              : "응답 생각하는 중...",
+        };
         renderFeed(streamState);
+
+        let userScrolledUp = false;
+        const onFeedScroll = () => {
+          const gap =
+            feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight;
+          userScrolledUp = gap > 48;
+        };
+        feedEl.addEventListener("scroll", onFeedScroll, { passive: true });
 
         const roleObj =
           ROLE_PRESETS.find((r) => r.id === prefs.role) || ROLE_PRESETS[0];
@@ -1929,25 +2072,46 @@
         stopBtn.classList.remove("hidden");
         setStatus("warn", "응답 생성 중...");
 
-        let lastRenderAt = 0;
-        const refreshStreamBubble = (force = false) => {
-          const now = performance.now();
-          if (!force && now - lastRenderAt < 45) return;
-          lastRenderAt = now;
+        const paintStreamBubble = (done = false) => {
           const bubble = root.querySelector("#ai-stream-bubble");
-          if (bubble) {
-            bubble.innerHTML = `${renderAgentActionsHtml(streamState.agentActions)}${renderMarkdownSafe(streamState.text)}${renderSourcesHtml(streamState.sources)}`;
+          if (!bubble) return;
+          const hasText = Boolean(streamState.text);
+          const stageHtml = !hasText
+            ? `<div class="ai-stream-stage"><span class="u-loader-dots" aria-hidden="true"><span></span><span></span><span></span></span><span>${App.escapeHtml(streamState.stage || "응답 생각하는 중...")}</span></div>`
+            : "";
+          const bodyHtml = hasText
+            ? `<div class="${done ? "" : "ai-stream-active"}">${renderMarkdownSafe(streamState.text)}</div>`
+            : stageHtml;
+          bubble.innerHTML = `${renderAgentActionsHtml(streamState.agentActions)}${bodyHtml}${renderSourcesHtml(streamState.sources)}`;
+          if (!userScrolledUp) {
             feedEl.scrollTop = feedEl.scrollHeight;
           }
         };
+
+        let firstTokenSeen = false;
+        const streamer = createSmoothStreamer({
+          onUpdate(displayed, done) {
+            streamState.text = displayed;
+            if (!firstTokenSeen && displayed) {
+              firstTokenSeen = true;
+              setStatus("warn", "답변 스트리밍 중...");
+            }
+            paintStreamBubble(done);
+          },
+        });
         const onChunk = (piece) => {
-          streamState.text += piece;
-          refreshStreamBubble(false);
+          streamer.push(piece);
         };
         const onMeta = (meta) => {
           if (meta.sources) streamState.sources = meta.sources;
           if (meta.agentActions) streamState.agentActions = meta.agentActions;
-          refreshStreamBubble(true);
+          if (meta.stage) streamState.stage = meta.stage;
+          paintStreamBubble(false);
+        };
+        const prevStopHandler = stopBtn.onclick;
+        stopBtn.onclick = () => {
+          streamer.abort();
+          if (activeAbort) activeAbort.abort();
         };
 
         try {
@@ -1979,22 +2143,25 @@
               onChunk,
             );
           }
+          await streamer.finish();
+          const finalText = streamer.getFullText() || streamState.text;
           msgs.push({
             id: `a_${Date.now()}`,
             role: "assistant",
-            content: streamState.text || "(응답 내용이 비어 있습니다)",
+            content: finalText || "(응답 내용이 비어 있습니다)",
             sources: meta.sources || streamState.sources || [],
             agentActions: meta.agentActions || streamState.agentActions || [],
           });
           saveMsgs(msgs);
           setStatus("ok", "완료");
         } catch (err) {
+          const partialDisplayed = streamer.abort();
           if (err.name === "AbortError") {
             msgs.push({
               id: `a_${Date.now()}`,
               role: "assistant",
-              content: streamState.text
-                ? `${streamState.text}\n\n*(사용자가 응답 생성을 중단했습니다)*`
+              content: partialDisplayed
+                ? `${partialDisplayed}\n\n*(사용자가 응답 생성을 중단했습니다)*`
                 : "*(응답 생성을 중단했습니다)*",
               sources: streamState.sources || [],
               agentActions: streamState.agentActions || [],
@@ -2035,6 +2202,8 @@
             setStatus("err", "오류");
           }
         } finally {
+          feedEl.removeEventListener("scroll", onFeedScroll);
+          stopBtn.onclick = prevStopHandler;
           activeAbort = null;
           sendBtn.classList.remove("hidden");
           stopBtn.classList.add("hidden");
@@ -2146,5 +2315,6 @@
     executeAgentToolAsync,
     fetchLiveWeather,
     parseGeminiError,
+    createSmoothStreamer,
   };
 })();
