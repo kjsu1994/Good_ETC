@@ -682,6 +682,149 @@
       ensureMarkdownLibs().then((loaded) => {
         if (loaded) render();
       });
+
+      if (window.GoodEtcContextMenu && !root._mdCtxWired) {
+        root._mdCtxWired = true;
+        const Ctx = window.GoodEtcContextMenu;
+
+        // 1. Markdown Editor (#md-input) with 5-chip quick format bar
+        Ctx.register({
+          id: "md-editor-input",
+          priority: 80,
+          selector: "#md-input",
+          build({ matchedEl, selection }) {
+            const hasSel = Boolean(selection);
+            const items = [];
+            if (hasSel) {
+              const magic = Ctx.buildMagicItemForSelection(selection);
+              if (magic) items.push(magic, { type: "separator" });
+            }
+            items.push(
+              {
+                type: "chips",
+                label: "빠른 마크다운 서식",
+                chips: [
+                  { label: "H2", run: () => insertFormat("h2") },
+                  { label: "굵게", run: () => insertFormat("bold") },
+                  { label: "코드", run: () => insertFormat("codeblock") },
+                  { label: "표", run: () => insertFormat("table") },
+                  { label: "체크", run: () => insertFormat("check") },
+                ],
+              },
+              { type: "separator" },
+              {
+                icon: "copy",
+                label: hasSel ? "선택 복사" : "전체 복사",
+                shortcut: "Ctrl+C",
+                run: async () => {
+                  await App.copyText(hasSel ? selection : matchedEl.value);
+                  UI.showToast("마크다운을 복사했습니다.", "success");
+                },
+              },
+              {
+                icon: "stickyNote",
+                label: "홈 Memo에 새 메모로 저장",
+                run: () => root.querySelector("#btn-md-push-memo")?.click(),
+              },
+              {
+                icon: "bot",
+                label: "AI 문서 요약 · 교정",
+                run: () => root.querySelector("#btn-md-to-ai")?.click(),
+              },
+              {
+                icon: "download",
+                label: "HTML 파일로 저장",
+                run: () => root.querySelector("#btn-md-export")?.click(),
+              },
+            );
+            return { anchor: null, items };
+          },
+        });
+
+        // 2. Markdown Preview Code Block
+        Ctx.register({
+          id: "md-preview-code",
+          priority: 78,
+          selector: "#md-preview pre",
+          build({ matchedEl }) {
+            const codeText =
+              matchedEl.querySelector("code")?.textContent ??
+              matchedEl.textContent ??
+              "";
+            if (!codeText.trim()) return null;
+            return {
+              anchor: matchedEl,
+              items: [
+                {
+                  icon: "copy",
+                  label: "코드 블록 복사",
+                  magic: true,
+                  run: async () => {
+                    await App.copyText(codeText);
+                    UI.showToast("코드 블록을 복사했습니다.", "success");
+                  },
+                },
+                {
+                  icon: "braces",
+                  label: "데이터 스튜디오에서 열기",
+                  run: () =>
+                    UI.sendToTool("dataStudio", {
+                      tab: "json",
+                      content: codeText,
+                      toast: "코드를 데이터 스튜디오로 보냈습니다.",
+                    }),
+                },
+                {
+                  icon: "bot",
+                  label: "AI 코드 리뷰 요청",
+                  run: () =>
+                    UI.sendToTool("ai", {
+                      role: "code",
+                      prompt: `다음 코드를 리뷰하고 개선점을 알려주세요:\n\n\`\`\`\n${codeText.slice(0, 4000)}\n\`\`\``,
+                      toast: "코드를 AI 어시스턴트로 전달했습니다.",
+                    }),
+                },
+              ],
+            };
+          },
+        });
+
+        // 3. Markdown Preview Link -> Bookmark to Home Quick Launch!
+        Ctx.register({
+          id: "md-preview-link",
+          priority: 82,
+          selector: "#md-preview a[href]",
+          build({ matchedEl }) {
+            const href = matchedEl.getAttribute("href") || "";
+            if (!/^https?:\/\//i.test(href)) return null;
+            const title = (matchedEl.textContent || "").trim();
+            return {
+              anchor: matchedEl,
+              items: [
+                {
+                  icon: "externalLink",
+                  label: "새 탭에서 열기",
+                  run: () => window.open(href, "_blank", "noopener,noreferrer"),
+                },
+                {
+                  icon: "copy",
+                  label: "링크 주소 복사",
+                  run: async () => {
+                    await App.copyText(href);
+                    UI.showToast("링크를 복사했습니다.", "success");
+                  },
+                },
+                {
+                  icon: "star",
+                  label: "홈 빠른 실행 즐겨찾기에 추가",
+                  magic: true,
+                  run: () => Ctx.addFavoriteQuick(title, href),
+                },
+              ],
+            };
+          },
+        });
+      }
     },
     onActivate(section, opts) {
       if (opts && typeof opts.content === "string" && section._mdApi) {

@@ -760,6 +760,27 @@
         UI.showToast("API 요청 히스토리를 비웠습니다.", "info");
       };
 
+      root._apiApplyCurl = (rawCurl) => {
+        try {
+          const parsed = parseCurlCommand(rawCurl);
+          methodEl.value = parsed.method;
+          urlEl.value = parsed.url;
+          queryEl.value = parsed.query || "";
+          headersEl.value = Object.entries(parsed.headers || {})
+            .map(([k, v]) => `${k}: ${v}`)
+            .join("\n");
+          bodyEl.value = parsed.body || "";
+          authTypeEl.value = parsed.authType || "none";
+          bearerEl.value = parsed.bearer || "";
+          basicUserEl.value = parsed.basicUser || "";
+          basicPassEl.value = parsed.basicPass || "";
+          syncAuthVisibility();
+          UI.flashElement(urlEl);
+        } catch (err) {
+          UI.showToast(`cURL 파싱 오류: ${err.message}`, "warn");
+        }
+      };
+
       renderCollections();
       renderHistory();
 
@@ -803,6 +824,75 @@
             };
           },
         });
+
+        window.GoodEtcContextMenu.register({
+          id: "api-saved-or-history-row",
+          priority: 76,
+          selector:
+            "#api-col-list .api-history-row, #api-history-list .api-history-row",
+          build({ matchedEl }) {
+            const loadBtn = matchedEl.querySelector(
+              "[data-col-load], [data-hist-load]",
+            );
+            const delBtn = matchedEl.querySelector("[data-col-del]");
+            const isCol = Boolean(matchedEl.querySelector("[data-col-load]"));
+            const idx = Number(
+              loadBtn?.dataset.colLoad ?? loadBtn?.dataset.histLoad ?? -1,
+            );
+            const item = isCol ? loadCollections()[idx] : loadHistory()[idx];
+            if (!item) return null;
+            return {
+              anchor: matchedEl,
+              items: [
+                {
+                  icon: "play",
+                  label: "이 요청 불러오기",
+                  magic: true,
+                  run: () => loadBtn?.click(),
+                },
+                {
+                  icon: "copy",
+                  label: "URL 복사",
+                  run: async () => {
+                    await App.copyText(item.url || "");
+                    UI.showToast("요청 URL을 복사했습니다.", "success");
+                  },
+                },
+                {
+                  icon: "terminal",
+                  label: "cURL 명령으로 복사",
+                  run: async () => {
+                    await App.copyText(
+                      buildCurlCommand({
+                        method: item.method,
+                        url: item.url,
+                        headers: item.headers,
+                        body: item.body,
+                      }),
+                    );
+                    UI.showToast("cURL 명령을 복사했습니다.", "success");
+                  },
+                },
+                ...(delBtn
+                  ? [
+                      { type: "separator" },
+                      {
+                        icon: "trash",
+                        label: "저장된 요청 삭제",
+                        danger: true,
+                        run: () => delBtn.click(),
+                      },
+                    ]
+                  : []),
+              ],
+            };
+          },
+        });
+      }
+    },
+    onActivate(section, opts) {
+      if (opts && typeof opts.curl === "string" && section._apiApplyCurl) {
+        section._apiApplyCurl(opts.curl);
       }
     },
   });

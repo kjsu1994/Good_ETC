@@ -526,6 +526,9 @@
     const weatherSelect = document.getElementById("setting-weather-city");
     if (weatherSelect) weatherSelect.value = prefs.weatherCity || "seoul";
 
+    const ctxToggle = document.getElementById("setting-custom-ctx");
+    if (ctxToggle) ctxToggle.checked = prefs.customContextMenu !== false;
+
     document.querySelectorAll("[data-toggle-section]").forEach((cb) => {
       cb.checked = !hidden[cb.dataset.toggleSection];
     });
@@ -616,6 +619,11 @@
         <label class="check-row"><input type="checkbox" data-toggle-section="section-search" checked /> 빠른 실행</label>
         <label class="check-row"><input type="checkbox" data-toggle-section="section-todo" checked /> 오늘 할 일</label>
         <label class="check-row"><input type="checkbox" data-toggle-section="section-memo" checked /> Memo</label>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label"><span>조작 편의성</span></div>
+        <label class="check-row"><input type="checkbox" id="setting-custom-ctx" checked /> 커스텀 우클릭 메뉴 사용</label>
       </div>
 
       <div class="setting-group">
@@ -729,6 +737,20 @@
       App.applyUiPrefs({ weatherCity: e.target.value });
       window.dispatchEvent(new CustomEvent("goodetc:weather-refresh"));
     };
+
+    const ctxToggle = document.getElementById("setting-custom-ctx");
+    if (ctxToggle) {
+      ctxToggle.onchange = (e) => {
+        App.applyUiPrefs({ customContextMenu: e.target.checked });
+        if (!e.target.checked) window.GoodEtcContextMenu?.close();
+        showToast(
+          e.target.checked
+            ? "커스텀 우클릭 메뉴를 켰습니다."
+            : "브라우저 기본 우클릭 모드로 전환했습니다.",
+          "info",
+        );
+      };
+    }
 
     document.getElementById("btn-export-backup").onclick = () => {
       const payload = App.exportBackupPayload();

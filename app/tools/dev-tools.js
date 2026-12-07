@@ -1092,6 +1092,18 @@
             runRegex();
             UI.flashElement(root.querySelector("#rx-in-pane"));
           }
+          if (typeof opts.cron === "string") {
+            switchMainTab("date");
+            cronIn.value = opts.cron;
+            runCron();
+            UI.flashElement(cronIn);
+          }
+          if (typeof opts.hex === "string") {
+            switchMainTab("hex");
+            hxData.value = opts.hex;
+            runHex();
+            UI.flashElement(hxData);
+          }
         },
       };
     },

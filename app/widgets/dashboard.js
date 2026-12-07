@@ -868,7 +868,7 @@
     const Ctx = window.GoodEtcContextMenu;
     if (!Ctx) return;
 
-    // 1. Favorite Card Right-Click
+    // 1. Favorite Card Right-Click (with Inline Order Reordering Chips!)
     Ctx.register({
       id: "dash-fav-card",
       priority: 85,
@@ -876,8 +876,25 @@
       build({ matchedEl }) {
         const id = matchedEl.dataset.favId;
         const list = loadFavorites();
-        const target = list.find((x) => x.id === id);
+        const idx = list.findIndex((x) => x.id === id);
+        const target = list[idx];
         if (!target) return null;
+
+        const moveFav = (mode) => {
+          const cur = loadFavorites();
+          const i = cur.findIndex((x) => x.id === id);
+          if (i < 0) return;
+          const [moved] = cur.splice(i, 1);
+          if (mode === "first") cur.unshift(moved);
+          else if (mode === "last") cur.push(moved);
+          else if (mode === "prev") cur.splice(Math.max(0, i - 1), 0, moved);
+          else if (mode === "next")
+            cur.splice(Math.min(cur.length, i + 1), 0, moved);
+          saveFavorites(cur);
+          renderQuickLaunch();
+          UI.showToast(`'${moved.title}' 순서를 이동했습니다.`, "success");
+        };
+
         return {
           anchor: matchedEl,
           items: [
@@ -898,6 +915,34 @@
                 await App.copyText(App.normalizeUrl(target.url));
                 UI.showToast("URL을 복사했습니다.", "success");
               },
+            },
+            {
+              type: "chips",
+              label: "카드 순서 이동",
+              chips: [
+                {
+                  label: "맨 앞",
+                  disabled: idx <= 0,
+                  run: () => moveFav("first"),
+                },
+                {
+                  label: "←",
+                  title: "왼쪽으로 이동",
+                  disabled: idx <= 0,
+                  run: () => moveFav("prev"),
+                },
+                {
+                  label: "→",
+                  title: "오른쪽으로 이동",
+                  disabled: idx >= list.length - 1,
+                  run: () => moveFav("next"),
+                },
+                {
+                  label: "맨 뒤",
+                  disabled: idx >= list.length - 1,
+                  run: () => moveFav("last"),
+                },
+              ],
             },
             { type: "separator" },
             {
@@ -929,7 +974,7 @@
       },
     });
 
-    // 2. Todo Item Right-Click (with Inline 4-Level Priority Quick-Pick Chips!)
+    // 2. Todo Item Right-Click (Inline Priority Chips + Inline Due-Date Chips + Duplicate!)
     Ctx.register({
       id: "dash-todo-item",
       priority: 85,
@@ -948,6 +993,29 @@
           renderTodos();
           UI.showToast("우선순위를 변경했습니다.", "success");
         };
+        const offsetDateStr = (days) => {
+          const d = new Date();
+          d.setDate(d.getDate() + days);
+          const pad = (n) => String(n).padStart(2, "0");
+          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        };
+        const todayStr = offsetDateStr(0);
+        const tomorrowStr = offsetDateStr(1);
+        const weekStr = offsetDateStr(7);
+        const setDue = (dueVal, label) => {
+          const cur = loadTodos();
+          const hit = cur.find((t) => t.id === id);
+          if (!hit) return;
+          hit.due = dueVal;
+          saveTodos(cur);
+          renderTodos();
+          UI.showToast(
+            dueVal
+              ? `마감일을 ${label}(${dueVal})로 설정했습니다.`
+              : "마감일을 해제했습니다.",
+            "success",
+          );
+        };
         return {
           anchor: matchedEl,
           items: [
@@ -965,7 +1033,7 @@
             },
             {
               type: "chips",
-              label: "우선순위 즉시 변경",
+              label: "우선순위",
               chips: [
                 {
                   label: "긴급",
@@ -991,13 +1059,47 @@
                 },
               ],
             },
+            {
+              type: "chips",
+              label: "마감일 빠른 설정",
+              chips: [
+                {
+                  label: "오늘",
+                  active: item.due === todayStr,
+                  run: () => setDue(todayStr, "오늘"),
+                },
+                {
+                  label: "내일",
+                  active: item.due === tomorrowStr,
+                  run: () => setDue(tomorrowStr, "내일"),
+                },
+                {
+                  label: "+7일",
+                  active: item.due === weekStr,
+                  run: () => setDue(weekStr, "+7일"),
+                },
+                {
+                  label: "해제",
+                  active: !item.due,
+                  run: () => setDue("", "해제"),
+                },
+              ],
+            },
             { type: "separator" },
             {
               icon: "copy",
-              label: "할 일 내용 복사",
+              label: "복사 · 복제",
               run: async () => {
                 await App.copyText(item.text);
                 UI.showToast("할 일을 복사했습니다.", "success");
+              },
+            },
+            {
+              icon: "plus",
+              label: "할 일 복제",
+              run: () => {
+                addTodoItem(item.text, item.due, item.priority);
+                UI.showToast("할 일을 복제했습니다.", "success");
               },
             },
             {
@@ -1026,6 +1128,63 @@
       },
     });
 
+    // 3. Home Widget Card Header Right-Click
+    Ctx.register({
+      id: "dash-widget-head",
+      priority: 72,
+      selector: ".widget-card .widget-head",
+      build({ matchedEl }) {
+        const card = matchedEl.closest(".widget-card");
+        if (!card || !card.id) return null;
+        const secId = card.id;
+        const isCollapsed = card.classList.contains("is-collapsed");
+        return {
+          anchor: matchedEl,
+          items: [
+            {
+              icon: "chevronUp",
+              label: "위젯 위로 이동",
+              run: () => moveSection(secId, -1),
+            },
+            {
+              icon: "chevronDown",
+              label: "위젯 아래로 이동",
+              run: () => moveSection(secId, 1),
+            },
+            {
+              icon: isCollapsed ? "maximize" : "minimize",
+              label: isCollapsed ? "위젯 펼치기" : "위젯 접기",
+              run: () => toggleSectionCollapse(secId),
+            },
+            {
+              icon: "help",
+              label: "도움말 보기/숨기기",
+              run: () => card.querySelector("[data-card-help]")?.click(),
+            },
+            { type: "separator" },
+            {
+              icon: "x",
+              label: "이 위젯 숨기기",
+              danger: true,
+              run: () => {
+                const hidden = App.storage.getJson(
+                  App.STORAGE_KEYS.sectionHidden,
+                  {},
+                );
+                hidden[secId] = true;
+                App.storage.setJson(App.STORAGE_KEYS.sectionHidden, hidden);
+                applySectionLayout();
+                UI.showToast(
+                  "위젯을 숨겼습니다. 우상단 'UI 설정'에서 언제든 다시 표시할 수 있습니다.",
+                  "info",
+                );
+              },
+            },
+          ],
+        };
+      },
+    });
+
     // 3. Home Memo Textarea Right-Click
     Ctx.register({
       id: "dash-memo-textarea",
@@ -1037,9 +1196,16 @@
         const text = ta.value || "";
         const items = [];
         if (hasSel) {
-          const sniffed = Ctx.sniffSelection(selection);
-          if (sniffed) {
-            items.push(...Ctx.buildSelectionItems(selection).slice(0, 1));
+          const trimmed = selection.trim();
+          if (trimmed) {
+            const oneLine = trimmed.replace(/\s+/g, " ");
+            items.push({
+              type: "preview",
+              text: oneLine.slice(0, 28) + (oneLine.length > 28 ? "…" : ""),
+              meta: `${trimmed.length.toLocaleString()}자`,
+            });
+            const magic = Ctx.buildMagicItemForSelection?.(trimmed);
+            if (magic) items.push(magic);
             items.push({ type: "separator" });
           }
         }

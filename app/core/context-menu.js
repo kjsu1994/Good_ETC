@@ -1,12 +1,13 @@
 /* =========================================================================
-   Good ETC Studio OS — Global Context Menu Engine (Zero-Build)
+   Good ETC Studio OS — Global Context Menu Engine v2 (Zero-Build)
    Features:
    - Single delegated contextmenu listener + Priority Registry Pattern
-   - Smart Content Sniffing (JWT, JSON, Unix Timestamp, URL) -> Magic Top Action
-   - Inline Quick-Pick Chips Row (zero-hover-slip priority/tag switching)
-   - Viewport Boundary Collision Clamping + Cursor-Origin Pop Animation
-   - Target Anchor Ring (.ctx-target-ring) + ARIA Keyboard Navigation
-   - 100% Native Coexistence (Shift+Right-Click, <canvas>, [data-native-context])
+   - Smart Content Sniffer v2 (9 types): Color Swatch, cURL, JWT, JSON,
+     Cron, Unix Timestamp, URL, IPv4, HEX Byte Stream, Base64
+   - Inline Quick-Pick Chips Row (4-col & 5-col) + Selection Preview Header
+   - Viewport Boundary Collision Clamping + max-height safe scroll
+   - Target Anchor Ring (.ctx-target-ring) + ARIA Keyboard (↑/↓/Home/End/Enter/Esc)
+   - Global UI Settings ON/OFF Toggle + Native Coexistence (Shift+Right-Click)
    ========================================================================= */
 (function () {
   "use strict";
@@ -22,12 +23,58 @@
   let focusedIdx = -1;
   let isOpen = false;
 
+  /* ---- Color Helper ---- */
+  function parseColorToHex(text) {
+    const t = String(text || "").trim();
+    const hexMatch = t.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+    if (hexMatch) {
+      const h = hexMatch[1];
+      if (h.length === 3) {
+        return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`.toLowerCase();
+      }
+      return `#${h.toLowerCase()}`;
+    }
+    const rgbMatch = t.match(
+      /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i,
+    );
+    if (rgbMatch) {
+      const [r, g, b] = [
+        Number(rgbMatch[1]),
+        Number(rgbMatch[2]),
+        Number(rgbMatch[3]),
+      ];
+      if (r <= 255 && g <= 255 && b <= 255) {
+        return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+      }
+    }
+    return null;
+  }
+
   /* ---- Pure Helpers (Exported for Unit Tests) ---- */
   function sniffSelection(rawText) {
     const text = String(rawText || "").trim();
     if (!text || text.length > 100000) return null;
 
-    // 1. JWT token
+    // 1. HEX / RGB Color
+    const hexColor = parseColorToHex(text);
+    if (hexColor) {
+      return {
+        kind: "color",
+        value: hexColor,
+        label: `포인트 컬러로 적용 (${hexColor.toUpperCase()})`,
+      };
+    }
+
+    // 2. cURL Command
+    if (/^curl\s+/i.test(text) && text.length >= 10) {
+      return {
+        kind: "curl",
+        value: text,
+        label: "API 스튜디오에 cURL 자동 파싱 적용",
+      };
+    }
+
+    // 3. JWT Token
     const cleanJwt = text.replace(/^Bearer\s+/i, "");
     if (
       /^eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?$/.test(
@@ -37,7 +84,7 @@
       return { kind: "jwt", value: cleanJwt, label: "JWT 토큰 디코딩" };
     }
 
-    // 2. Valid JSON object / array
+    // 4. Valid JSON Object / Array
     if (
       (text.startsWith("{") && text.endsWith("}")) ||
       (text.startsWith("[") && text.endsWith("]"))
@@ -54,7 +101,7 @@
       }
     }
 
-    // 3. Unix Timestamp (10-digit sec or 13-digit ms)
+    // 5. Unix Timestamp (10-digit sec or 13-digit ms)
     if (/^\d{10}$/.test(text) || /^\d{13}$/.test(text)) {
       const num = Number(text);
       const ms = text.length === 10 ? num * 1000 : num;
@@ -74,9 +121,81 @@
       }
     }
 
-    // 4. URL
+    // 6. HTTP / HTTPS URL
     if (/^https?:\/\/[^\s"'<>]+$/i.test(text)) {
       return { kind: "url", value: text, label: "선택 URL 새 탭에서 열기" };
+    }
+
+    // 7. IPv4 Address
+    const ipMatch = text.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipMatch && ipMatch.slice(1).every((n) => Number(n) <= 255)) {
+      return {
+        kind: "ipv4",
+        value: text,
+        label: `통합 입장 센터 호스트 연결 (${text})`,
+      };
+    }
+
+    // 8. 5-Field Cron Expression
+    const cronParts = text.split(/\s+/);
+    if (
+      cronParts.length === 5 &&
+      cronParts.every((p) => /^[\d*/,-]+$/.test(p)) &&
+      cronParts.some(
+        (p) => p.includes("*") || p.includes("/") || p.includes("-"),
+      )
+    ) {
+      try {
+        const expFn = window.GoodEtcDevTools?.explainCronExpression;
+        const desc = typeof expFn === "function" ? expFn(text) : text;
+        return {
+          kind: "cron",
+          value: text,
+          preview: desc,
+          label: `Cron: ${desc}`,
+        };
+      } catch (_e) {
+        // invalid cron range
+      }
+    }
+
+    // 9. HEX Byte Stream (e.g. "AA 55 01 00 04" or "AA:55:01")
+    if (/^(?:[0-9a-fA-F]{2}[\s:]+){2,}[0-9a-fA-F]{2}$/.test(text)) {
+      return {
+        kind: "hexBytes",
+        value: text,
+        label: "HEX 패킷 · 체크섬 분석기에서 열기",
+      };
+    }
+
+    // 10. Printable Base64 string (length >= 8, multiple of 4, contains non-pure-word hint or =)
+    if (
+      text.length >= 8 &&
+      text.length <= 2048 &&
+      text.length % 4 === 0 &&
+      /^[A-Za-z0-9+/]+={0,2}$/.test(text) &&
+      (text.endsWith("=") || /[+/]/.test(text) || text.length >= 16)
+    ) {
+      try {
+        const decoded = App.decodeBase64Text ? App.decodeBase64Text(text) : "";
+        if (
+          decoded &&
+          decoded.length >= 3 &&
+          !/[\x00-\x08\x0E-\x1F\uFFFD]/.test(decoded) &&
+          decoded !== text
+        ) {
+          const shortDec =
+            decoded.length > 26 ? `${decoded.slice(0, 26)}…` : decoded;
+          return {
+            kind: "base64",
+            value: text,
+            preview: decoded,
+            label: `Base64 디코드: "${shortDec}"`,
+          };
+        }
+      } catch (_e) {
+        // ignore invalid base64
+      }
     }
 
     return null;
@@ -163,6 +282,25 @@
     App.storage.set(App.STORAGE_KEYS.memoActive, active.id);
     window.dispatchEvent(new CustomEvent("goodetc:memos-changed"));
     UI.showToast(`홈 Memo('${active.title}')에 추가했습니다.`, "success");
+  }
+
+  function addFavoriteQuick(title, url) {
+    const cleanUrl = App.normalizeUrl(url);
+    const cleanTitle =
+      String(title || "").trim() ||
+      cleanUrl.replace(/^https?:\/\//i, "").split("/")[0];
+    const favs = App.storage.getJson(App.STORAGE_KEYS.favorites, null);
+    const list = Array.isArray(favs) ? favs : [];
+    list.push({
+      id: `fav_${Date.now()}`,
+      key: "",
+      title: cleanTitle.slice(0, 24),
+      url: cleanUrl,
+      icon: "link",
+    });
+    App.storage.setJson(App.STORAGE_KEYS.favorites, list);
+    window.GoodEtcDashboard?.renderQuickLaunch();
+    UI.showToast(`'${cleanTitle}' 즐겨찾기에 추가했습니다.`, "success");
   }
 
   /* ---- Registry API ---- */
@@ -259,6 +397,16 @@
     activeButtons = [];
 
     items.forEach((it) => {
+      if (it.type === "preview") {
+        const head = document.createElement("div");
+        head.className = "ctx-preview-head";
+        head.innerHTML = `
+          <span class="ctx-preview-text">"${App.escapeHtml(it.text || "")}"</span>
+          <span>${App.escapeHtml(it.meta || "")}</span>
+        `;
+        frag.appendChild(head);
+        return;
+      }
       if (it.type === "separator") {
         const hr = document.createElement("div");
         hr.className = "ctx-sep";
@@ -283,12 +431,14 @@
           wrap.appendChild(title);
         }
         const row = document.createElement("div");
-        row.className = "ctx-chips-row";
+        row.className = `ctx-chips-row ${it.chips.length === 5 ? "cols-5" : ""}`;
         it.chips.forEach((ch) => {
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = `ctx-chip ${ch.active ? "is-active" : ""} ${ch.tone ? `tone-${ch.tone}` : ""}`;
           btn.textContent = ch.label || "";
+          if (ch.title) btn.title = ch.title;
+          if (ch.disabled) btn.disabled = true;
           btn.onclick = (ev) => {
             ev.stopPropagation();
             close();
@@ -306,8 +456,13 @@
       btn.className = `ctx-item ${it.magic ? "is-magic" : ""} ${it.danger ? "is-danger" : ""}`;
       btn.setAttribute("role", "menuitem");
       if (it.disabled) btn.disabled = true;
+      const iconHtml = it.swatchHex
+        ? `<span class="ctx-swatch" style="background:${App.escapeHtml(it.swatchHex)}"></span>`
+        : it.icon
+          ? Icons.svg(it.icon, "svg-ic-sm")
+          : "";
       btn.innerHTML = `
-        <span class="ctx-item-ic">${it.icon ? Icons.svg(it.icon, "svg-ic-sm") : ""}</span>
+        <span class="ctx-item-ic">${iconHtml}</span>
         <span class="ctx-item-label">${App.escapeHtml(it.label || "")}</span>
         ${it.shortcut ? `<kbd class="ctx-shortcut">${App.escapeHtml(it.shortcut)}</kbd>` : ""}
       `;
@@ -346,8 +501,8 @@
     const pos = clampPosition(
       x,
       y,
-      rect.width || 228,
-      rect.height || 200,
+      rect.width || 236,
+      rect.height || 220,
       window.innerWidth,
       window.innerHeight,
     );
@@ -361,15 +516,41 @@
     focusedIdx = -1;
   }
 
-  /* ---- Smart Selection Magic Action Builder ---- */
-  function buildSelectionItems(selText) {
+  /* ---- Smart Selection Magic Action Builder (9 Types) ---- */
+  function buildMagicItemForSelection(selText) {
     const trimmed = String(selText || "").trim();
-    if (!trimmed) return [];
+    if (!trimmed) return null;
     const sniffed = sniffSelection(trimmed);
-    const items = [];
+    if (!sniffed) return null;
 
-    if (sniffed?.kind === "jwt") {
-      items.push({
+    if (sniffed.kind === "color") {
+      return {
+        swatchHex: sniffed.value,
+        label: sniffed.label,
+        magic: true,
+        run: () => {
+          App.applyUiPrefs({ accent: sniffed.value });
+          UI.showToast(
+            `포인트 컬러를 ${sniffed.value.toUpperCase()}로 적용했습니다.`,
+            "success",
+          );
+        },
+      };
+    }
+    if (sniffed.kind === "curl") {
+      return {
+        icon: "plug",
+        label: sniffed.label,
+        magic: true,
+        run: () =>
+          UI.sendToTool("api", {
+            curl: sniffed.value,
+            toast: "cURL 명령을 API 스튜디오에 파싱 적용했습니다.",
+          }),
+      };
+    }
+    if (sniffed.kind === "jwt") {
+      return {
         icon: "lock",
         label: sniffed.label,
         magic: true,
@@ -388,22 +569,36 @@
             }
           }, 40);
         },
-      });
-    } else if (sniffed?.kind === "json") {
-      items.push({
+      };
+    }
+    if (sniffed.kind === "json") {
+      return {
         icon: "braces",
         label: sniffed.label,
         magic: true,
-        run: () => {
+        run: () =>
           UI.sendToTool("dataStudio", {
             tab: "json",
             content: sniffed.value,
             toast: "선택한 JSON을 데이터 · 비교 스튜디오로 열었습니다.",
-          });
-        },
-      });
-    } else if (sniffed?.kind === "timestamp") {
-      items.push({
+          }),
+      };
+    }
+    if (sniffed.kind === "cron") {
+      return {
+        icon: "calendar",
+        label: sniffed.label,
+        magic: true,
+        run: () =>
+          UI.sendToTool("devToolkit", {
+            tab: "date",
+            cron: sniffed.value,
+            toast: "Cron 표현식을 날짜·Cron 해석기에 열었습니다.",
+          }),
+      };
+    }
+    if (sniffed.kind === "timestamp") {
+      return {
         icon: "clock",
         label: sniffed.label,
         magic: true,
@@ -411,15 +606,68 @@
           await App.copyText(sniffed.preview);
           UI.showToast(`변환 시각 복사 완료: ${sniffed.preview}`, "success");
         },
-      });
-    } else if (sniffed?.kind === "url") {
-      items.push({
+      };
+    }
+    if (sniffed.kind === "url") {
+      return {
         icon: "externalLink",
         label: sniffed.label,
         magic: true,
         run: () => window.open(sniffed.value, "_blank", "noopener,noreferrer"),
-      });
+      };
     }
+    if (sniffed.kind === "ipv4") {
+      return {
+        icon: "wifi",
+        label: sniffed.label,
+        magic: true,
+        run: () =>
+          UI.sendToTool("lanCenter", {
+            host: sniffed.value,
+            toast: `호스트 IP(${sniffed.value})를 통합 입장 센터에 입력했습니다.`,
+          }),
+      };
+    }
+    if (sniffed.kind === "hexBytes") {
+      return {
+        icon: "hash",
+        label: sniffed.label,
+        magic: true,
+        run: () =>
+          UI.sendToTool("devToolkit", {
+            tab: "hex",
+            hex: sniffed.value,
+            toast: "HEX 바이트를 패킷 분석기로 전달했습니다.",
+          }),
+      };
+    }
+    if (sniffed.kind === "base64") {
+      return {
+        icon: "code",
+        label: sniffed.label,
+        magic: true,
+        run: async () => {
+          await App.copyText(sniffed.preview);
+          UI.showToast("Base64 디코딩 결과를 복사했습니다.", "success");
+        },
+      };
+    }
+    return null;
+  }
+
+  function buildSelectionItems(selText) {
+    const trimmed = String(selText || "").trim();
+    if (!trimmed) return [];
+    const oneLine = trimmed.replace(/\s+/g, " ");
+    const items = [
+      {
+        type: "preview",
+        text: oneLine.slice(0, 28) + (oneLine.length > 28 ? "…" : ""),
+        meta: `${trimmed.length.toLocaleString()}자`,
+      },
+    ];
+    const magic = buildMagicItemForSelection(trimmed);
+    if (magic) items.push(magic);
 
     items.push(
       {
@@ -434,23 +682,21 @@
       {
         icon: "bot",
         label: "AI 어시스턴트에게 묻기",
-        run: () => {
+        run: () =>
           UI.sendToTool("ai", {
             prompt: `다음 내용을 쉽게 설명하거나 분석해 주세요:\n\n${trimmed.slice(0, 4000)}`,
             toast: "선택한 내용을 AI 어시스턴트로 전달했습니다.",
-          });
-        },
+          }),
       },
       {
         icon: "regex",
         label: "정규식 랩에서 테스트",
-        run: () => {
+        run: () =>
           UI.sendToTool("devToolkit", {
             tab: "regex",
             content: trimmed.slice(0, 4000),
             toast: "선택한 텍스트를 정규식 랩으로 전달했습니다.",
-          });
-        },
+          }),
       },
       {
         icon: "stickyNote",
@@ -473,7 +719,98 @@
 
   /* ---- Built-in Core Rules ---- */
   function registerBuiltInRules() {
-    // 1. Open Workspace Tabs
+    // 1. Topbar Clock Right-Click
+    register({
+      id: "core-topbar-clock",
+      priority: 92,
+      selector: "#topbar-clock",
+      build({ matchedEl }) {
+        const now = new Date();
+        const kst = now.toLocaleString("ko-KR", { hour12: false });
+        const iso = now.toISOString();
+        const epochSec = String(Math.floor(now.getTime() / 1000));
+        return {
+          anchor: matchedEl,
+          items: [
+            {
+              icon: "clock",
+              label: `현재 KST 복사 (${kst})`,
+              magic: true,
+              run: async () => {
+                await App.copyText(kst);
+                UI.showToast("현재 시각(KST)을 복사했습니다.", "success");
+              },
+            },
+            {
+              icon: "copy",
+              label: `ISO 8601 복사`,
+              run: async () => {
+                await App.copyText(iso);
+                UI.showToast(`ISO 복사: ${iso}`, "success");
+              },
+            },
+            {
+              icon: "hash",
+              label: `Unix 타임스탬프 복사 (${epochSec})`,
+              run: async () => {
+                await App.copyText(epochSec);
+                UI.showToast(`타임스탬프 복사: ${epochSec}`, "success");
+              },
+            },
+            { type: "separator" },
+            {
+              icon: "calendar",
+              label: "날짜 · 타임스탬프 · Cron 열기",
+              run: () => UI.openTool("devToolkit", { tab: "date" }),
+            },
+          ],
+        };
+      },
+    });
+
+    // 2. Topbar Weather Right-Click
+    register({
+      id: "core-topbar-weather",
+      priority: 92,
+      selector: "#topbar-weather",
+      build({ matchedEl }) {
+        const prefs = App.loadUiPrefs();
+        const city = App.WEATHER_REGIONS?.[prefs.weatherCity]?.name || "서울";
+        return {
+          anchor: matchedEl,
+          items: [
+            {
+              icon: "refresh",
+              label: `${city} 날씨 즉시 새로고침`,
+              magic: true,
+              run: () => {
+                window.dispatchEvent(
+                  new CustomEvent("goodetc:weather-refresh"),
+                );
+                UI.showToast(`${city} 날씨를 새로고침했습니다.`, "info");
+              },
+            },
+            {
+              icon: "bot",
+              label: `AI에게 ${city} 상세 날씨·옷차림 묻기`,
+              run: () =>
+                UI.sendToTool("ai", {
+                  role: "chat",
+                  prompt: `오늘 ${city} 날씨 어때? 옷차림도 추천해 줘.`,
+                  toast: `${city} 날씨 질문을 AI에 입력했습니다.`,
+                }),
+            },
+            {
+              icon: "sliders",
+              label: "날씨 지역 변경 (UI 설정)",
+              run: () => UI.openSettingsDrawer(),
+            },
+          ],
+        };
+      },
+    });
+
+    // 3. Open Workspace Tabs
     register({
       id: "core-ws-tab",
       priority: 90,
@@ -513,7 +850,7 @@
       },
     });
 
-    // 2. Left Rail Navigation Tool Item
+    // 4. Left Rail Navigation Tool Item
     register({
       id: "core-rail-tool",
       priority: 85,
@@ -545,7 +882,7 @@
       },
     });
 
-    // 3. Generic Editable Input / Textarea (lower priority than specific ones like #memo-textarea)
+    // 5. Generic Editable Input / Textarea
     register({
       id: "core-editable",
       priority: 30,
@@ -555,10 +892,9 @@
         const val = String(target.value ?? "");
         const items = [];
         if (hasSel) {
-          const sniffed = sniffSelection(selection);
-          if (sniffed) {
-            items.push(...buildSelectionItems(selection).slice(0, 1));
-            items.push({ type: "separator" });
+          const magic = buildMagicItemForSelection(selection);
+          if (magic) {
+            items.push(magic, { type: "separator" });
           }
         }
         items.push(
@@ -639,7 +975,7 @@
       },
     });
 
-    // 4. Global Fallback (empty canvas / background)
+    // 6. Global Fallback
     register({
       id: "core-global-fallback",
       priority: 1,
@@ -683,7 +1019,7 @@
     registerBuiltInRules();
 
     document.addEventListener("contextmenu", (e) => {
-      // Respect native browser context menu on Shift+Right-Click, canvas, or explicit opt-out
+      if (App.loadUiPrefs?.().customContextMenu === false) return;
       if (e.shiftKey) return;
       const target = e.target;
       if (
@@ -696,7 +1032,6 @@
       const selection = getSelectedText(target);
       const selTrimmed = selection.trim();
 
-      // If user dragged non-editable text, prioritize Smart Selection Menu
       if (selTrimmed && !isEditableInput(target)) {
         e.preventDefault();
         openAt(e.clientX, e.clientY, buildSelectionItems(selection), null);
@@ -758,6 +1093,12 @@
         setFocusIndex(
           focusedIdx <= 0 ? activeButtons.length - 1 : focusedIdx - 1,
         );
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setFocusIndex(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        setFocusIndex(activeButtons.length - 1);
       } else if (e.key === "Enter" && focusedIdx >= 0) {
         e.preventDefault();
         activeButtons[focusedIdx]?.click();
@@ -772,6 +1113,8 @@
     sniffSelection,
     clampPosition,
     appendToHomeMemo,
+    addFavoriteQuick,
+    buildMagicItemForSelection,
     buildSelectionItems,
     initContextMenu,
   };

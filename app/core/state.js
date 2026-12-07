@@ -61,6 +61,7 @@
     layoutMode: "bento", // bento | single
     weatherCity: "seoul",
     railCollapsed: false,
+    customContextMenu: true,
   };
 
   const UI_PRESETS = {

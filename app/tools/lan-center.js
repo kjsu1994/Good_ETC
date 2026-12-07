@@ -1117,9 +1117,111 @@
       hostEl.addEventListener("input", updateShare);
       portEl.addEventListener("input", updateShare);
 
+      root._lanSetHost = (ip) => {
+        hostEl.value = String(ip || "").trim();
+        updateShare();
+        UI.flashElement(hostEl);
+      };
+
       hub.listeners.add(render);
       updateShare();
       render();
+
+      if (window.GoodEtcContextMenu && !root._lanCtxWired) {
+        root._lanCtxWired = true;
+        window.GoodEtcContextMenu.register({
+          id: "lan-room-card-menu",
+          priority: 75,
+          selector: ".lan-room-card",
+          build({ matchedEl }) {
+            const joinBtn = matchedEl.querySelector("[data-room-join]");
+            const copyBtn = matchedEl.querySelector("[data-room-copy]");
+            if (!joinBtn && !copyBtn) return null;
+            return {
+              anchor: matchedEl,
+              items: [
+                ...(joinBtn
+                  ? [
+                      {
+                        icon: "play",
+                        label: "이 방으로 바로 입장",
+                        magic: true,
+                        run: () => joinBtn.click(),
+                      },
+                    ]
+                  : []),
+                ...(copyBtn
+                  ? [
+                      {
+                        icon: "copy",
+                        label: "초대 링크 복사",
+                        run: () => copyBtn.click(),
+                      },
+                    ]
+                  : []),
+              ],
+            };
+          },
+        });
+
+        window.GoodEtcContextMenu.register({
+          id: "lan-transfer-row-menu",
+          priority: 75,
+          selector: ".transfer-row",
+          build({ matchedEl }) {
+            const dlLink = matchedEl.querySelector("a[download]");
+            const rmBtn = matchedEl.querySelector(
+              "[data-recv-del], [data-p2p-recv-del]",
+            );
+            const nameText =
+              matchedEl.querySelector("strong")?.textContent?.trim() || "";
+            if (!dlLink && !rmBtn && !nameText) return null;
+            return {
+              anchor: matchedEl,
+              items: [
+                ...(dlLink
+                  ? [
+                      {
+                        icon: "download",
+                        label: "파일 다운로드",
+                        magic: true,
+                        run: () => dlLink.click(),
+                      },
+                    ]
+                  : []),
+                ...(nameText
+                  ? [
+                      {
+                        icon: "copy",
+                        label: "파일명 복사",
+                        run: async () => {
+                          await App.copyText(nameText);
+                          UI.showToast("파일명을 복사했습니다.", "success");
+                        },
+                      },
+                    ]
+                  : []),
+                ...(rmBtn
+                  ? [
+                      { type: "separator" },
+                      {
+                        icon: "trash",
+                        label: "임시 메모리에서 제거",
+                        danger: true,
+                        run: () => rmBtn.click(),
+                      },
+                    ]
+                  : []),
+              ],
+            };
+          },
+        });
+      }
+    },
+    onActivate(section, opts) {
+      if (opts && typeof opts.host === "string" && section._lanSetHost) {
+        section._lanSetHost(opts.host);
+      }
     },
   });
 

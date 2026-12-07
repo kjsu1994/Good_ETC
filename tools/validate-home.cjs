@@ -432,17 +432,30 @@ assert(
   "Gemini 429 error parser failed.",
 );
 
-// 7g. Global Context Menu Engine (Smart Content Sniffing & Viewport Clamping)
+// 7g. Global Context Menu Engine v2 (Smart Content Sniffing 10 types & Viewport Clamping)
 const ctxWin = {
-  GoodEtcApp: mockWindow.GoodEtcApp,
+  GoodEtcApp: Object.assign({}, mockWindow.GoodEtcApp, {
+    decodeBase64Text: (s) => Buffer.from(String(s), "base64").toString("utf8"),
+  }),
   GoodEtcIcons: { svg: () => "" },
   GoodEtcUI: {},
+  GoodEtcDevTools: v4Win.GoodEtcDevTools,
 };
 new Function(
   "window",
   fs.readFileSync(path.join(rootDir, "app/core/context-menu.js"), "utf8"),
 )(ctxWin);
 const Ctx = ctxWin.GoodEtcContextMenu;
+assert(
+  Ctx.sniffSelection("#8b5cf6")?.kind === "color" &&
+    Ctx.sniffSelection("rgb(16, 185, 129)")?.value === "#10b981",
+  "ContextMenu Color sniffer failed.",
+);
+assert(
+  Ctx.sniffSelection("curl -X GET https://api.example.com/health")?.kind ===
+    "curl",
+  "ContextMenu cURL sniffer failed.",
+);
 assert(
   Ctx.sniffSelection("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig")?.kind ===
     "jwt",
@@ -453,12 +466,29 @@ assert(
   "ContextMenu JSON sniffer failed.",
 );
 assert(
+  Ctx.sniffSelection("0 9 * * 1-5")?.kind === "cron",
+  "ContextMenu Cron sniffer failed.",
+);
+assert(
   Ctx.sniffSelection("1735689600")?.kind === "timestamp",
   "ContextMenu Timestamp sniffer failed.",
 );
 assert(
   Ctx.sniffSelection("https://github.com/kjsu1994/Good_ETC")?.kind === "url",
   "ContextMenu URL sniffer failed.",
+);
+assert(
+  Ctx.sniffSelection("192.168.0.10")?.kind === "ipv4",
+  "ContextMenu IPv4 sniffer failed.",
+);
+assert(
+  Ctx.sniffSelection("AA 55 01 00 04")?.kind === "hexBytes",
+  "ContextMenu HEX bytes sniffer failed.",
+);
+assert(
+  Ctx.sniffSelection(Buffer.from("Hello GoodETC").toString("base64"))?.kind ===
+    "base64",
+  "ContextMenu Base64 sniffer failed.",
 );
 const clamped = Ctx.clampPosition(1420, 880, 240, 220, 1440, 900);
 assert(

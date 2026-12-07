@@ -705,6 +705,53 @@ System.Windows.Data Warning: 17 : Cannot get 'SelectedOrder' value (type 'OrderD
       runLay();
       runMvvm();
       runPrj();
+
+      if (window.GoodEtcContextMenu && !root._wpfCtxWired) {
+        root._wpfCtxWired = true;
+        window.GoodEtcContextMenu.register({
+          id: "wpf-output-code",
+          priority: 75,
+          selector:
+            "#wpf-bind-out, #wpf-res-out, #wpf-lay-xaml, #wpf-sn-out, #wpf-prj-out",
+          build({ matchedEl }) {
+            const text = String(matchedEl.textContent || "").trim();
+            if (!text) return null;
+            return {
+              anchor: matchedEl,
+              items: [
+                {
+                  icon: "copy",
+                  label: "결과 전체 복사",
+                  magic: true,
+                  run: async () => {
+                    await App.copyText(text);
+                    UI.showToast("WPF 결과를 복사했습니다.", "success");
+                  },
+                },
+                {
+                  icon: "bot",
+                  label: "AI에게 WPF 개선·리팩터링 묻기",
+                  run: () =>
+                    UI.sendToTool("ai", {
+                      role: "wpf",
+                      prompt: `다음 WPF 코드/진단 결과를 검토하고 실무 개선안을 제시해 주세요:\n\n${text.slice(0, 4000)}`,
+                      toast: "WPF 결과를 AI 어시스턴트로 전달했습니다.",
+                    }),
+                },
+                {
+                  icon: "stickyNote",
+                  label: "홈 Memo에 스니펫으로 저장",
+                  run: () =>
+                    window.GoodEtcContextMenu.appendToHomeMemo(
+                      text,
+                      "WPF 스니펫",
+                    ),
+                },
+              ],
+            };
+          },
+        });
+      }
     },
   });
 
