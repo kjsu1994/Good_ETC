@@ -9,7 +9,7 @@
     "validate:rpg": "node tools/validate-rpg.cjs",
     "validate:defense": "node tools/validate-defense.cjs",
     "test:unit": "node --test tests/unit/core-state-and-utils.test.cjs tests/unit/ai-assistant.test.cjs tests/unit/game-common.test.cjs",
-    "test:integration": "node --test tests/integration/server-http.test.cjs",
-    "test": "node --test tests/unit/core-state-and-utils.test.cjs tests/unit/ai-assistant.test.cjs tests/unit/game-common.test.cjs tests/integration/server-http.test.cjs"
+    "test:integration": "node --test tests/integration/server-http.test.cjs tests/integration/hub-file-transfer.test.cjs",
+    "test": "node --test tests/unit/core-state-and-utils.test.cjs tests/unit/ai-assistant.test.cjs tests/unit/game-common.test.cjs tests/integration/server-http.test.cjs tests/integration/hub-file-transfer.test.cjs"
   }
 }

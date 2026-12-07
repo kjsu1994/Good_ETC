@@ -82,6 +82,7 @@ LOCAL_STORAGE_LIMIT = 8_000_000
 HTTP_PROXY_REQUEST_LIMIT = 1_000_000
 HTTP_PROXY_RESPONSE_LIMIT = 2_000_000
 HTTP_PROXY_TIMEOUT = 30
+MAX_WS_FRAME_BYTES = 512 * 1024
 ARENA_WEAPONS: dict[str, dict[str, Any]] = {
     "blaster": {
         "damage": 25,
@@ -5242,7 +5243,7 @@ class ArenaServer:
 
         try:
             while self.running:
-                message = await self.read_ws_message(reader)
+                message = await self.read_ws_message(reader, writer, client.write_lock)
                 if message is None:
                     break
                 await self.handle_hub_message(client, message)
@@ -5372,6 +5373,7 @@ class ArenaServer:
             client.write_lock,
         )
         await self.broadcast_hub_presence(room.id)
+        await self.broadcast_hub_room_list()
 
     async def leave_hub_room(
         self, client: HubClient, notify: bool = True
@@ -5664,28 +5666,75 @@ class ArenaServer:
             return fallback
         return result
 
-    async def read_ws_message(self, reader: asyncio.StreamReader) -> str | None:
-        first = await reader.readexactly(2)
-        opcode = first[0] & 0x0F
-        masked = bool(first[1] & 0x80)
-        length = first[1] & 0x7F
-        if length == 126:
-            length = int.from_bytes(await reader.readexactly(2), "big")
-        elif length == 127:
-            length = int.from_bytes(await reader.readexactly(8), "big")
-        if length > 65536:
-            raise ConnectionError("Frame too large")
-        mask = await reader.readexactly(4) if masked else b""
-        payload = await reader.readexactly(length)
-        if masked:
-            payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-        if opcode == 8:
-            return None
-        if opcode == 9:
-            return ""
-        if opcode != 1:
-            return ""
-        return payload.decode("utf-8")
+    async def read_ws_message(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter | None = None,
+        write_lock: asyncio.Lock | None = None,
+    ) -> str | None:
+        fragments: list[bytes] = []
+        total_len = 0
+        in_text_msg = False
+
+        while True:
+            first = await reader.readexactly(2)
+            fin = bool(first[0] & 0x80)
+            opcode = first[0] & 0x0F
+            masked = bool(first[1] & 0x80)
+            length = first[1] & 0x7F
+            if length == 126:
+                length = int.from_bytes(await reader.readexactly(2), "big")
+            elif length == 127:
+                length = int.from_bytes(await reader.readexactly(8), "big")
+            if length > MAX_WS_FRAME_BYTES:
+                raise ConnectionError("Frame too large")
+            mask = await reader.readexactly(4) if masked else b""
+            payload = await reader.readexactly(length)
+            if masked:
+                payload = bytes(
+                    byte ^ mask[index % 4] for index, byte in enumerate(payload)
+                )
+
+            if opcode == 8:
+                return None
+            if opcode == 9:
+                # RFC 6455: Reply to PING with PONG immediately to keep cloud proxy connections healthy
+                if writer is not None and not writer.is_closing():
+                    pong_payload = payload[:125]
+                    pong_frame = bytes([0x8A, len(pong_payload)]) + pong_payload
+                    try:
+                        if write_lock is not None:
+                            async with write_lock:
+                                writer.write(pong_frame)
+                                await writer.drain()
+                        else:
+                            writer.write(pong_frame)
+                            await writer.drain()
+                    except OSError:
+                        return None
+                continue
+            if opcode == 10:
+                continue
+
+            if opcode == 1:
+                fragments = [payload]
+                total_len = len(payload)
+                in_text_msg = True
+                if fin:
+                    return payload.decode("utf-8")
+                continue
+
+            if opcode == 0 and in_text_msg:
+                total_len += len(payload)
+                if total_len > MAX_WS_FRAME_BYTES:
+                    raise ConnectionError("Message too large")
+                fragments.append(payload)
+                if fin:
+                    return b"".join(fragments).decode("utf-8")
+                continue
+
+            if fin:
+                return ""
 
     async def send_json(
         self,

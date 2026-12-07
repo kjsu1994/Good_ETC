@@ -51,6 +51,7 @@ const files = [
   "tests/unit/ai-assistant.test.cjs",
   "tests/unit/game-common.test.cjs",
   "tests/integration/server-http.test.cjs",
+  "tests/integration/hub-file-transfer.test.cjs",
 ].map((file) => path.join(rootDir, file));
 
 const result = spawnSync("npx", ["--yes", "prettier@3.6.2", mode, ...files], {

@@ -11,8 +11,8 @@
   const Icons = window.GoodEtcIcons;
   const UI = window.GoodEtcUI;
 
-  const HUB_CHUNK_SIZE = 64 * 1024;
-  const P2P_CHUNK_SIZE = 48 * 1024;
+  const HUB_CHUNK_SIZE = 24 * 1024; // 24KB raw -> ~33KB Base64 JSON (safe under 64KB proxy/legacy limits)
+  const P2P_CHUNK_SIZE = 32 * 1024;
   const CLOUD_MAX_FILE_BYTES = 200 * 1024 * 1024; // 200MB (protects Render 100GB/mo free tier)
   const LOCAL_MAX_FILE_BYTES = 1024 * 1024 * 1024; // 1GB on Local LAN / Single-EXE
   const P2P_MAX_FILE_BYTES = 1024 * 1024 * 1024; // 1GB on Serverless WebRTC P2P (0MB server traffic)
@@ -170,6 +170,127 @@
     chatLog: [],
     listeners: new Set(),
   };
+
+  function getCurrentNickname() {
+    return (
+      String(
+        hub.name || App.storage.get(App.STORAGE_KEYS.lanName, "") || "",
+      ).trim() || "Player"
+    );
+  }
+
+  function updateHubNickname(rawName, opts = {}) {
+    const clean = String(rawName || "")
+      .trim()
+      .slice(0, 24);
+    if (!clean) return getCurrentNickname();
+    hub.name = clean;
+    App.storage.set(App.STORAGE_KEYS.lanName, clean);
+    if (hub.connected && hub.ws && hub.ws.readyState === WebSocket.OPEN) {
+      hubSend({
+        type: "hello",
+        name: clean,
+        runtime: App.gameIsLauncherShell() ? "exe" : "web",
+        pageHost: window.location.hostname || "",
+        pagePort: window.location.port || "",
+        gameHost: hub.endpoint ? getDisplayHubHost(hub.endpoint) : hub.host,
+        gamePort: hub.port,
+      });
+    }
+    emitHub();
+    if (!opts.silent) {
+      UI.showToast(`닉네임을 '${clean}'(으)로 변경했습니다.`, "success");
+    }
+    return clean;
+  }
+
+  async function promptNicknameChange() {
+    const cur = getCurrentNickname();
+    const next = await UI.showPrompt(
+      "닉네임 변경",
+      "공유방 참여자 목록과 채팅·파일 전송에 표시되는 이름입니다.",
+      cur,
+      { placeholder: "새 닉네임 (최대 24자)", okText: "변경" },
+    );
+    if (next === null) return cur;
+    const trimmed = next.trim();
+    if (!trimmed) {
+      UI.showToast("닉네임을 입력해 주세요.", "warn");
+      return cur;
+    }
+    if (trimmed === cur) return cur;
+    return updateHubNickname(trimmed);
+  }
+
+  function leaveHubRoom(silent = false) {
+    if (!hub.currentRoom) return;
+    const leftName = hub.currentRoom.name || hub.currentRoom.id;
+    hub.lastJoinedDropRoomId = "";
+    hub.lastJoinedDropPin = "";
+    hub.pendingJoinRoomId = "";
+    hub.pendingJoinPin = "";
+    hubSend({ type: "leave_room" });
+    hub.currentRoom = null;
+    hub.participants = [];
+    hub.chatLog = [];
+    emitHub();
+    if (!silent) {
+      UI.showToast(`'${leftName}' 방에서 나갔습니다.`, "info");
+    }
+  }
+
+  function markInterruptedTransfers(sendMap, recvMap, reason = "연결 끊김") {
+    for (const tr of sendMap.values()) {
+      if (!tr.done && !tr.failed && !tr.cancelled) {
+        tr.failed = true;
+        tr.error = reason;
+      }
+    }
+    for (const tr of recvMap.values()) {
+      if (!tr.done && !tr.failed && !tr.cancelled) {
+        tr.failed = true;
+        tr.error = reason;
+        tr.chunks = [];
+      }
+    }
+  }
+
+  function finalizeReceivedTransfer(tr, map, isP2p = false) {
+    const expectedChunks = Math.max(1, Number(tr.totalChunks) || 1);
+    const ordered = [];
+    let missing = 0;
+    for (let i = 0; i < expectedChunks; i += 1) {
+      if (tr.chunks[i]) ordered.push(tr.chunks[i]);
+      else missing += 1;
+    }
+    const blob = new Blob(ordered, { type: tr.mime });
+    tr.chunks = [];
+
+    const sizeMismatch =
+      tr.size > 0 && (blob.size === 0 || blob.size !== tr.size);
+    if ((tr.size > 0 && missing > 0) || sizeMismatch) {
+      tr.failed = true;
+      tr.done = false;
+      tr.error =
+        blob.size === 0
+          ? "수신 데이터 없음 (0 B)"
+          : `불완전 수신 (${App.formatBytes(blob.size)} / ${App.formatBytes(tr.size)})`;
+      UI.showToast(`파일 수신 실패: ${tr.name} — ${tr.error}`, "error", 4200);
+      return false;
+    }
+
+    tr.done = true;
+    tr.failed = false;
+    tr.error = "";
+    tr.receivedBytes = blob.size;
+    tr.blobUrl = URL.createObjectURL(blob);
+    pruneRecvTransfers(map, tr.id);
+    UI.showToast(
+      `${isP2p ? "P2P " : ""}파일 수신 완료: ${tr.name} (${App.formatBytes(blob.size)})`,
+      "success",
+    );
+    return true;
+  }
 
   function emitHub() {
     hub.listeners.forEach((fn) => {
@@ -858,6 +979,11 @@
         hub.currentRoom = null;
         hub.participants = [];
         hub.ws = null;
+        markInterruptedTransfers(
+          hub.sendTransfers,
+          hub.recvTransfers,
+          "연결 끊김",
+        );
         syncActiveHubStorage(false);
         if (
           hub.statusText.includes("연결") ||
@@ -960,10 +1086,18 @@
         ? msg.participants
         : [];
       if (prevId !== hub.currentRoom.id) {
-        hub.chatLog.push({
-          system: true,
-          text: `'${hub.currentRoom.name}' 방에 입장했습니다.`,
-        });
+        hub.chatLog = [
+          {
+            system: true,
+            text: `'${hub.currentRoom.name}' 방에 입장했습니다.`,
+          },
+        ];
+      }
+    } else if (type === "room_left") {
+      if (!msg.roomId || hub.currentRoom?.id === msg.roomId) {
+        hub.currentRoom = null;
+        hub.participants = [];
+        hub.chatLog = [];
       }
     } else if (type === "presence") {
       hub.participants = Array.isArray(msg.participants)
@@ -986,49 +1120,93 @@
         name: msg.fileName || msg.name || "received-file",
         size: Number(msg.fileSize ?? msg.size) || 0,
         mime: msg.fileType || msg.mime || "application/octet-stream",
-        totalChunks: Number(msg.totalChunks) || 1,
+        totalChunks: Math.max(1, Number(msg.totalChunks) || 1),
         from: msg.senderName || msg.fromName || "상대방",
         chunks: [],
         received: 0,
+        receivedBytes: 0,
         done: false,
+        failed: false,
+        cancelled: false,
+        error: "",
         blobUrl: "",
       });
     } else if (type === "file_chunk") {
       const tr = hub.recvTransfers.get(msg.transferId);
-      if (tr && typeof msg.data === "string") {
+      if (
+        tr &&
+        !tr.done &&
+        !tr.failed &&
+        !tr.cancelled &&
+        typeof msg.data === "string"
+      ) {
         const idx = Number(msg.chunkIndex ?? msg.index ?? tr.received);
-        tr.chunks[idx] = base64ToUint8Array(msg.data);
-        tr.received += 1;
+        if (Number.isInteger(idx) && idx >= 0 && !tr.chunks[idx]) {
+          const bytes = base64ToUint8Array(msg.data);
+          tr.chunks[idx] = bytes;
+          tr.received += 1;
+          tr.receivedBytes = (tr.receivedBytes || 0) + bytes.byteLength;
+        }
+      }
+    } else if (type === "file_cancel") {
+      const tr = hub.recvTransfers.get(msg.transferId);
+      if (tr && !tr.done) {
+        tr.cancelled = true;
+        tr.failed = false;
+        tr.error = "상대가 전송을 취소함";
+        tr.chunks = [];
+        UI.showToast(`상대가 '${tr.name}' 전송을 취소했습니다.`, "info");
       }
     } else if (type === "file_done") {
       const tr = hub.recvTransfers.get(msg.transferId);
-      if (tr) {
-        tr.done = true;
-        const blob = new Blob(tr.chunks.filter(Boolean), { type: tr.mime });
-        tr.chunks = [];
-        tr.blobUrl = URL.createObjectURL(blob);
-        pruneRecvTransfers(hub.recvTransfers, tr.id);
-        UI.showToast(`파일 수신 완료: ${tr.name}`, "success");
+      if (tr && !tr.cancelled) {
+        finalizeReceivedTransfer(tr, hub.recvTransfers, false);
       }
     }
     emitHub();
   }
 
+  function cancelSendTransfer(transferId) {
+    const rec = hub.sendTransfers.get(transferId);
+    if (!rec || rec.done || rec.failed || rec.cancelled) return;
+    rec.cancelled = true;
+    rec.error = "전송 취소됨";
+    hubSend({ type: "file_cancel", transferId });
+    emitHub();
+    UI.showToast(`'${rec.name}' 전송을 취소했습니다.`, "info");
+  }
+
   async function sendDropFiles(fileList) {
     if (!hub.connected || !hub.currentRoom) {
-      UI.showToast("먼저 허브에 연결하고 Share&Drop 방에 입장하세요.", "warn");
+      UI.showToast("먼저 공유방에 입장하세요.", "warn");
+      return;
+    }
+    const othersCount = hub.participants.filter(
+      (p) => p.id !== hub.clientId,
+    ).length;
+    if (hub.participants.length > 0 && othersCount === 0) {
+      UI.showToast(
+        "방에 다른 참여자가 아직 없습니다. 초대 링크를 공유하고 상대가 입장한 뒤 파일을 올려주세요.",
+        "warn",
+        4200,
+      );
       return;
     }
     const limit = getHubFileLimit();
+    const isCloud = Boolean(hub.endpoint?.isSecure);
+    const maxBuffered = isCloud ? 256 * 1024 : 1024 * 1024;
     for (const file of Array.from(fileList || [])) {
       if (file.size > limit.bytes) {
         UI.showToast(
-          `'${file.name}'은(는) 현재 모드 한도(${App.formatBytes(limit.bytes)})를 초과합니다. 대용량은 P2P(최대 1GB) 또는 로컬 LAN을 이용하세요.`,
+          `'${file.name}'은(는) 한도(${App.formatBytes(limit.bytes)})를 초과합니다. 대용량은 P2P 직통 모드를 이용하세요.`,
           "warn",
           4200,
         );
         continue;
       }
+      const sendWs = hub.ws;
+      if (!sendWs || sendWs.readyState !== WebSocket.OPEN) break;
+
       const transferId = `tr_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
       const totalChunks = Math.max(1, Math.ceil(file.size / HUB_CHUNK_SIZE));
       const record = {
@@ -1036,13 +1214,17 @@
         name: file.name,
         size: file.size,
         sent: 0,
+        sentBytes: 0,
         totalChunks,
         done: false,
+        failed: false,
+        cancelled: false,
+        error: "",
       };
       hub.sendTransfers.set(transferId, record);
       emitHub();
 
-      hubSend({
+      const offered = hubSend({
         type: "file_offer",
         transferId,
         fileName: file.name,
@@ -1050,35 +1232,105 @@
         fileType: file.type || "application/octet-stream",
         totalChunks,
       });
+      if (!offered) {
+        record.failed = true;
+        record.error = "연결 끊김";
+        emitHub();
+        break;
+      }
 
-      // Stream 1 chunk at a time via file.slice() to keep RAM usage low on large files
+      // Stream 24KB chunks one at a time via file.slice() to keep frames < 34KB and RAM low
       for (let i = 0; i < totalChunks; i += 1) {
-        if (!hub.connected || !hub.ws || hub.ws.readyState !== WebSocket.OPEN) {
+        if (record.cancelled) break;
+        if (
+          !hub.connected ||
+          hub.ws !== sendWs ||
+          sendWs.readyState !== WebSocket.OPEN
+        ) {
+          record.failed = true;
+          record.error = "연결 끊김";
           break;
         }
-        while (hub.ws.bufferedAmount > 1024 * 1024) {
+        while (sendWs.bufferedAmount > maxBuffered) {
           await new Promise((r) => setTimeout(r, 15));
-          if (!hub.connected || !hub.ws) break;
+          if (
+            record.cancelled ||
+            !hub.connected ||
+            hub.ws !== sendWs ||
+            sendWs.readyState !== WebSocket.OPEN
+          ) {
+            break;
+          }
+        }
+        if (record.cancelled) break;
+        if (
+          !hub.connected ||
+          hub.ws !== sendWs ||
+          sendWs.readyState !== WebSocket.OPEN
+        ) {
+          record.failed = true;
+          record.error = "연결 끊김";
+          break;
         }
         const start = i * HUB_CHUNK_SIZE;
-        const slice = await file
-          .slice(start, Math.min(file.size, start + HUB_CHUNK_SIZE))
-          .arrayBuffer();
-        hubSend({
+        const end = Math.min(file.size, start + HUB_CHUNK_SIZE);
+        const slice = await file.slice(start, end).arrayBuffer();
+        const ok = hubSend({
           type: "file_chunk",
           transferId,
           chunkIndex: i,
           totalChunks,
           data: arrayBufferToBase64(slice),
         });
+        if (!ok) {
+          record.failed = true;
+          record.error = "전송 실패";
+          break;
+        }
         record.sent = i + 1;
-        if (i % 8 === 0 || i === totalChunks - 1) emitHub();
+        record.sentBytes = end;
+        if (i % 6 === 0 || i === totalChunks - 1) emitHub();
+        if (isCloud && i % 4 === 3) {
+          await new Promise((r) => setTimeout(r, 4));
+        }
       }
-      if (hub.connected) {
-        hubSend({ type: "file_done", transferId });
-        record.done = true;
+
+      if (record.cancelled) {
         emitHub();
-        UI.showToast(`파일 전송 완료: ${file.name}`, "success");
+        continue;
+      }
+      if (
+        !record.failed &&
+        hub.connected &&
+        hub.ws === sendWs &&
+        sendWs.readyState === WebSocket.OPEN
+      ) {
+        // Wait briefly for buffered chunks to flush before sending file_done
+        let waitTicks = 0;
+        while (
+          sendWs.bufferedAmount > 0 &&
+          sendWs.readyState === WebSocket.OPEN &&
+          waitTicks < 120
+        ) {
+          await new Promise((r) => setTimeout(r, 20));
+          waitTicks += 1;
+        }
+        if (sendWs.readyState === WebSocket.OPEN && hub.ws === sendWs) {
+          hubSend({ type: "file_done", transferId });
+          record.done = true;
+          emitHub();
+          UI.showToast(`파일 전송 완료: ${file.name}`, "success");
+        } else {
+          record.failed = true;
+          record.error = "전송 중 연결 끊김";
+          emitHub();
+          UI.showToast(`파일 전송 실패: ${file.name} (연결 끊김)`, "error");
+        }
+      } else {
+        record.failed = true;
+        if (!record.error) record.error = "연결 끊김";
+        emitHub();
+        UI.showToast(`파일 전송 실패: ${file.name}`, "error");
       }
     }
   }
@@ -1180,28 +1432,32 @@
           name: msg.name || "p2p-file",
           size: Number(msg.size) || 0,
           mime: msg.mime || "application/octet-stream",
-          totalChunks: Number(msg.totalChunks) || 1,
+          totalChunks: Math.max(1, Number(msg.totalChunks) || 1),
           from: msg.from || "상대방",
           chunks: [],
           received: 0,
+          receivedBytes: 0,
           done: false,
+          failed: false,
+          cancelled: false,
+          error: "",
           blobUrl: "",
         });
       } else if (msg.type === "file_chunk") {
         const tr = p2p.recvTransfers.get(msg.transferId);
-        if (tr && typeof msg.data === "string") {
-          tr.chunks[msg.index] = base64ToUint8Array(msg.data);
-          tr.received += 1;
+        if (tr && !tr.done && !tr.failed && typeof msg.data === "string") {
+          const idx = Number(msg.index ?? tr.received);
+          if (Number.isInteger(idx) && idx >= 0 && !tr.chunks[idx]) {
+            const bytes = base64ToUint8Array(msg.data);
+            tr.chunks[idx] = bytes;
+            tr.received += 1;
+            tr.receivedBytes = (tr.receivedBytes || 0) + bytes.byteLength;
+          }
         }
       } else if (msg.type === "file_done") {
         const tr = p2p.recvTransfers.get(msg.transferId);
         if (tr) {
-          tr.done = true;
-          const blob = new Blob(tr.chunks.filter(Boolean), { type: tr.mime });
-          tr.chunks = [];
-          tr.blobUrl = URL.createObjectURL(blob);
-          pruneRecvTransfers(p2p.recvTransfers, tr.id);
-          UI.showToast(`P2P 파일 수신 완료: ${tr.name}`, "success");
+          finalizeReceivedTransfer(tr, p2p.recvTransfers, true);
         }
       }
       emitP2p();
@@ -1793,6 +2049,7 @@
           roomListEl.innerHTML = hub.rooms
             .map((r) => {
               const isDrop = r.feature === "drop";
+              const isCur = hub.currentRoom?.id === r.id;
               const count = r.participants?.length ?? r.count ?? 0;
               return `
               <div class="lan-room-card">
@@ -1802,19 +2059,33 @@
                     <span class="badge ${isDrop ? "badge-info" : "badge-ok"}">${isDrop ? "Share&Drop" : `게임: ${App.escapeHtml(r.feature)}`}</span>
                     <span class="badge">${count}명</span>
                     ${r.locked ? '<span class="badge badge-warn">PIN</span>' : ""}
+                    ${isCur ? '<span class="badge badge-ok">입장 중</span>' : ""}
                   </div>
                 </div>
-                <button type="button" class="btn btn-sm btn-primary" data-join-room="${App.escapeHtml(r.id)}" data-join-feat="${App.escapeHtml(r.feature)}">입장</button>
+                <div style="display:flex;gap:6px;">
+                  ${isCur ? `<button type="button" class="btn btn-sm btn-danger" data-leave-cur-room>나가기</button>` : ""}
+                  <button type="button" class="btn btn-sm btn-primary" data-join-room="${App.escapeHtml(r.id)}" data-join-feat="${App.escapeHtml(r.feature)}">${isCur ? "열기" : "입장"}</button>
+                </div>
               </div>
             `;
             })
             .join("");
+
+          roomListEl
+            .querySelectorAll("[data-leave-cur-room]")
+            .forEach((btn) => {
+              btn.onclick = () => leaveHubRoom();
+            });
 
           roomListEl.querySelectorAll("[data-join-room]").forEach((btn) => {
             btn.onclick = async () => {
               const rid = btn.dataset.joinRoom;
               const feat = btn.dataset.joinFeat;
               if (feat === "drop") {
+                if (hub.currentRoom?.id === rid) {
+                  UI.openTool("lanDrop", { dropMode: "hub" });
+                  return;
+                }
                 const roomObj = hub.rooms.find((x) => x.id === rid);
                 let pin = "";
                 if (roomObj?.locked) {
@@ -1859,21 +2130,34 @@
           });
         }
 
+        if (nameEl && document.activeElement !== nameEl) {
+          nameEl.value = getCurrentNickname();
+        }
         if (!hub.participants.length) {
           peerListEl.innerHTML = `<div class="todo-empty">현재 입장한 방이 없거나 다른 참여자가 없습니다.</div>`;
         } else {
           peerListEl.innerHTML = hub.participants
-            .map(
-              (p) => `
+            .map((p) => {
+              const isMe = p.id === hub.clientId;
+              return `
             <div class="lan-peer-card u-card-glow">
-              <strong>${App.escapeHtml(p.name || p.id)}</strong>
-              <span class="badge">${App.escapeHtml(p.runtime || "web")}</span>
+              <strong>${App.escapeHtml(p.name || p.id)}${isMe ? " (나)" : ""}</strong>
+              ${p.isHost ? '<span class="badge badge-info">방장</span>' : ""}
             </div>
-          `,
-            )
+          `;
+            })
             .join("");
         }
       };
+
+      if (nameEl) {
+        nameEl.addEventListener("change", () => {
+          const val = nameEl.value.trim();
+          if (val && val !== getCurrentNickname()) {
+            updateHubNickname(val);
+          }
+        });
+      }
 
       if (autoChk) {
         autoChk.onchange = () => {
@@ -2142,10 +2426,9 @@
 
   UI.registerTool({
     id: "lanDrop",
-    title: "Share&Drop 파일공유",
+    title: "Share&Drop",
     shortTitle: "Share&Drop",
-    subtitle:
-      "이더넷 자동 허브(최대 1GB) · 기본 클라우드(200MB) · 서버 없는 P2P 스트리밍 파일 전송·채팅",
+    subtitle: "같은 방 참여자와 실시간 파일 전송 · 채팅",
     group: "network",
     icon: "share2",
     keywords: [
@@ -2173,67 +2456,100 @@
 
       root.innerHTML = `
         ${buildToolHeader(this, {
-          extraActionsHtml: `<button type="button" class="btn btn-sm" id="btn-drop-goto-center">${Icons.svg("wifi", "svg-ic-sm")} 통합 입장 센터</button>`,
+          extraActionsHtml: `<button type="button" class="btn btn-sm" id="btn-drop-goto-center">${Icons.svg("wifi", "svg-ic-sm")} 입장 센터</button>`,
           helpHtml:
-            "<div><strong>자동 연결</strong>: 로컬/이더넷 환경에서는 같은 망 허브로, 인터넷 환경에서는 기본 클라우드(<code>good-etc-hub.onrender.com</code>)로 자동 연결됩니다. 아래 <strong>빠른 공유방 열기</strong> 또는 열린 방 칩을 눌러 바로 파일을 주고받으세요. 서버를 전혀 거치지 않으려면 <strong>서버 없는 P2P</strong> 탭을 이용하세요.</div>",
+            "<div><strong>공유방</strong>: 같은 방에 입장한 참여자에게 파일을 실시간 전달합니다. 닉네임 칩을 눌러 표시 이름을 바로 바꿀 수 있고, <strong>Ctrl+V</strong>로 스크린샷도 즉시 보낼 수 있습니다. 서버를 거치지 않으려면 <strong>P2P 직통</strong>을 사용하세요.</div>",
         })}
 
-        <div class="pill-tabs" id="drop-mode-tabs">
-          <button type="button" class="pill-tab ${defaultMode === "hub" ? "is-active" : ""}" data-drop-mode="hub">${Icons.svg("wifi", "svg-ic-sm")} 허브 방 모드 (이더넷 자동 · 클라우드)</button>
-          <button type="button" class="pill-tab ${defaultMode === "p2p" ? "is-active" : ""}" data-drop-mode="p2p">${Icons.svg("bolt", "svg-ic-sm")} 서버 없는 P2P 직접 연결 (WebRTC)</button>
+        <div class="drop-topbar-row">
+          <div class="pill-tabs" id="drop-mode-tabs">
+            <button type="button" class="pill-tab ${defaultMode === "hub" ? "is-active" : ""}" data-drop-mode="hub">${Icons.svg("wifi", "svg-ic-sm")} 공유방</button>
+            <button type="button" class="pill-tab ${defaultMode === "p2p" ? "is-active" : ""}" data-drop-mode="p2p">${Icons.svg("bolt", "svg-ic-sm")} P2P 직통</button>
+          </div>
+          <div class="drop-topbar-right">
+            <span class="badge" id="drop-hub-badge">연결 중...</span>
+            <button type="button" class="drop-nick-chip" id="btn-drop-nick" data-tip="클릭하여 닉네임 변경" data-tip-pos="bottom" data-tip-align="right">
+              ${Icons.svg("users", "svg-ic-sm")}
+              <span id="drop-nick-label">${App.escapeHtml(getCurrentNickname())}</span>
+              <span class="drop-nick-edit">✎</span>
+            </button>
+          </div>
         </div>
 
         <!-- Mode A: Hub Room Share&Drop -->
-        <div id="drop-pane-hub" class="${defaultMode === "hub" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:14px;flex:1;">
-          <div class="stat-strip">
-            <span class="badge" id="drop-hub-badge">허브 연결 준비 중...</span>
-            <span class="badge" id="drop-room-badge">방 미입장</span>
-            <button type="button" class="btn btn-sm btn-primary" id="btn-drop-quick-start">${Icons.svg("bolt", "svg-ic-sm")} 1클릭 빠른 공유방 열기</button>
+        <div id="drop-pane-hub" class="${defaultMode === "hub" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:12px;flex:1;">
+          <!-- Active Room Card (Visible ONLY while inside a room) -->
+          <div id="drop-active-room" class="drop-active-room hidden">
+            <div class="drop-active-room-head">
+              <div class="drop-active-room-title">
+                <span class="lan-pulse-dot is-ok"></span>
+                <strong id="drop-active-room-name">공유방</strong>
+                <button type="button" class="drop-room-code-btn" id="btn-drop-copy-code" data-tip="방 코드 복사" data-tip-pos="bottom">
+                  <span id="drop-active-room-code">#-----</span>
+                </button>
+                <span class="badge badge-warn hidden" id="drop-active-room-lock">🔒 PIN</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="btn-drop-copy-link">${Icons.svg("copy", "svg-ic-sm")} 초대 링크</button>
+                <button type="button" class="btn btn-sm btn-danger" id="btn-drop-leave">방 나가기</button>
+              </div>
+            </div>
+            <div class="drop-participants-row" id="drop-participants-row"></div>
           </div>
 
-          <div id="drop-quick-rooms" class="drop-quick-rooms hidden"></div>
-
-          <div class="pane-box">
-            <div class="form-grid-2">
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <input id="drop-room-name" class="field" style="flex:1;min-width:120px;" placeholder="새 방 이름 (예: 팀 공유방)" value="공유방" />
-                <input id="drop-room-pin" class="field u-pin-field" style="width:118px;" maxlength="8" placeholder="PIN (선택)" />
-                <button type="button" class="btn btn-primary" id="btn-drop-create">방 만들기</button>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <input id="drop-join-id" class="field is-mono" style="flex:1;min-width:120px;" placeholder="입장할 방 ID" value="${App.escapeHtml(lastRoom)}" />
-                <button type="button" class="btn" id="btn-drop-join">방 입장</button>
-                <button type="button" class="btn" id="btn-drop-copy-link">${Icons.svg("copy", "svg-ic-sm")} 링크</button>
+          <!-- Lobby Panel (Automatically hidden once inside a room) -->
+          <div id="drop-lobby-panel" class="drop-lobby-panel">
+            <div class="drop-lobby-quick">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-drop-quick-start">${Icons.svg("bolt", "svg-ic-sm")} 빠른 공유방 열기</button>
+              <div id="drop-quick-rooms" class="drop-quick-rooms hidden" style="flex:1;padding:6px 10px;"></div>
+            </div>
+            <div class="pane-box" style="padding:12px;">
+              <div class="form-grid-2">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <input id="drop-room-name" class="field" style="flex:1;min-width:110px;" placeholder="새 방 이름" value="공유방" />
+                  <input id="drop-room-pin" class="field u-pin-field" style="width:106px;" maxlength="8" placeholder="PIN (선택)" />
+                  <button type="button" class="btn btn-primary" id="btn-drop-create">방 만들기</button>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <input id="drop-join-id" class="field is-mono" style="flex:1;min-width:110px;" placeholder="방 코드 입력" value="${App.escapeHtml(lastRoom)}" />
+                  <button type="button" class="btn" id="btn-drop-join">입장</button>
+                </div>
               </div>
             </div>
           </div>
 
           <div class="split-pane">
             <div class="pane-box">
-              <div class="pane-head"><strong>파일 드롭존 (<span id="drop-zone-limit-label">로컬 LAN · 최대 1GB</span>)</strong></div>
+              <div class="pane-head">
+                <strong>파일 전송</strong>
+                <span class="badge" id="drop-zone-limit-label">최대 1GB</span>
+              </div>
               <div id="drop-zone" class="drop-zone-box u-dropzone is-disabled">
                 <div style="margin-bottom:6px;">${Icons.svg("upload", "svg-ic-lg")}</div>
-                <strong>여기에 파일을 끌어다 놓거나 클릭해 선택하세요</strong>
-                <div style="font-size:0.78rem;color:var(--text-3);margin-top:4px;">같은 Share&Drop 방에 있는 모든 참여자에게 실시간 전송</div>
+                <strong id="drop-zone-title">공유방에 입장하면 파일을 보낼 수 있습니다</strong>
+                <div id="drop-zone-sub" style="font-size:0.76rem;color:var(--text-3);margin-top:4px;">드래그 · 클릭 · Ctrl+V 스크린샷 붙여넣기</div>
               </div>
               <input type="file" id="drop-file-input" multiple class="hidden" />
-              <div class="pane-head"><strong>보낸 파일</strong></div>
-              <div id="drop-send-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+              <div id="drop-send-section" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+                <div class="pane-head"><strong>보낸 파일</strong></div>
+                <div id="drop-send-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+              </div>
               <div class="pane-head">
                 <strong>받은 파일</strong>
                 <div style="display:flex;align-items:center;gap:6px;">
-                  <span class="badge" id="drop-recv-ram">임시 메모리 0 B</span>
-                  <button type="button" class="btn btn-sm btn-ghost" id="btn-drop-clear-recv">목록 비우기</button>
+                  <span class="badge hidden" id="drop-recv-ram"></span>
+                  <button type="button" class="btn btn-sm btn-primary hidden" id="btn-drop-download-all">${Icons.svg("download", "svg-ic-sm")} 모두 저장</button>
+                  <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-drop-clear-recv">비우기</button>
                 </div>
               </div>
               <div id="drop-recv-list" style="display:flex;flex-direction:column;gap:6px;"></div>
             </div>
 
             <div class="pane-box">
-              <div class="pane-head"><strong>실시간 방 채팅</strong></div>
+              <div class="pane-head"><strong>채팅</strong></div>
               <div id="drop-chat-feed" class="chat-feed"></div>
               <div style="display:flex;gap:6px;">
-                <input id="drop-chat-input" class="field" placeholder="메시지 또는 텍스트 스니펫 입력 후 Enter" />
+                <input id="drop-chat-input" class="field" placeholder="메시지 입력 (Enter)" />
                 <button type="button" class="btn btn-primary" id="btn-drop-chat-send">전송</button>
               </div>
             </div>
@@ -2382,37 +2698,81 @@
 
       /* ---- Wire Hub Share&Drop ---- */
       const hubBadge = root.querySelector("#drop-hub-badge");
-      const roomBadge = root.querySelector("#drop-room-badge");
+      const nickLabelEl = root.querySelector("#drop-nick-label");
+      const activeRoomCard = root.querySelector("#drop-active-room");
+      const activeRoomNameEl = root.querySelector("#drop-active-room-name");
+      const activeRoomCodeEl = root.querySelector("#drop-active-room-code");
+      const activeRoomLockEl = root.querySelector("#drop-active-room-lock");
+      const participantsRow = root.querySelector("#drop-participants-row");
+      const lobbyPanel = root.querySelector("#drop-lobby-panel");
       const dropZone = root.querySelector("#drop-zone");
+      const dropZoneTitle = root.querySelector("#drop-zone-title");
       const fileInput = root.querySelector("#drop-file-input");
+      const sendSection = root.querySelector("#drop-send-section");
       const sendList = root.querySelector("#drop-send-list");
       const recvList = root.querySelector("#drop-recv-list");
+      const downloadAllBtn = root.querySelector("#btn-drop-download-all");
+      const clearRecvBtn = root.querySelector("#btn-drop-clear-recv");
       const chatFeed = root.querySelector("#drop-chat-feed");
       const chatInput = root.querySelector("#drop-chat-input");
 
-      const renderTransferRows = (listEl, items, isRecv, onRemove) => {
+      const renderTransferRows = (
+        listEl,
+        items,
+        isRecv,
+        onRemove,
+        onCancel,
+      ) => {
         listEl.innerHTML = items.length
           ? items
               .map((t) => {
                 const count = isRecv ? t.received : t.sent;
-                const pct = Math.round(
-                  (count / Math.max(1, t.totalChunks)) * 100,
-                );
+                const pct = t.done
+                  ? 100
+                  : Math.min(
+                      99,
+                      Math.round((count / Math.max(1, t.totalChunks)) * 100),
+                    );
+                const curBytes = isRecv
+                  ? Number(t.receivedBytes || 0)
+                  : Number(t.sentBytes || 0);
+                const sizeText =
+                  !t.done && !t.failed && !t.cancelled && t.size > 0
+                    ? `${App.formatBytes(curBytes)} / ${App.formatBytes(t.size)}`
+                    : App.formatBytes(t.size);
+                const isImageThumb =
+                  isRecv &&
+                  t.done &&
+                  t.blobUrl &&
+                  /^image\//i.test(String(t.mime || ""));
+                let statusAction = "";
+                if (t.failed) {
+                  statusAction = `<span class="badge badge-danger" title="${App.escapeHtml(t.error || "전송 실패")}">${App.escapeHtml(t.error || "전송 실패")}</span>`;
+                } else if (t.cancelled) {
+                  statusAction = `<span class="badge badge-warn">취소됨</span>`;
+                } else if (isRecv && t.done && t.blobUrl) {
+                  statusAction = `<a class="btn btn-sm btn-primary" href="${t.blobUrl}" download="${App.escapeHtml(t.name)}">다운로드</a>`;
+                } else if (
+                  !isRecv &&
+                  !t.done &&
+                  typeof onCancel === "function"
+                ) {
+                  statusAction = `<span class="badge badge-info">${pct}%</span><button type="button" class="btn btn-sm btn-ghost" data-cancel-tr="${App.escapeHtml(t.id)}">취소</button>`;
+                } else {
+                  statusAction = `<span class="badge ${t.done ? "badge-ok" : "badge-info"}">${t.done ? "완료" : `${pct}%`}</span>`;
+                }
                 return `
-              <div class="transfer-row">
+              <div class="transfer-row ${t.failed ? "is-failed" : ""}">
+                ${isImageThumb ? `<img src="${t.blobUrl}" alt="" class="transfer-thumb" />` : ""}
                 <div style="flex:1;min-width:0;">
-                  <strong>${App.escapeHtml(t.name)}</strong> <small>(${App.formatBytes(t.size)}${isRecv && t.from ? ` · ${App.escapeHtml(t.from)}` : ""})</small>
+                  <strong>${App.escapeHtml(t.name)}</strong> <small>(${sizeText}${isRecv && t.from ? ` · ${App.escapeHtml(t.from)}` : ""})</small>
                   <div class="progress-mini"><span style="width:${pct}%"></span></div>
                 </div>
                 <div style="display:flex;align-items:center;gap:5px;flex:0 0 auto;">
-                  ${
-                    isRecv && t.done && t.blobUrl
-                      ? `<a class="btn btn-sm btn-primary" href="${t.blobUrl}" download="${App.escapeHtml(t.name)}">다운로드</a>`
-                      : `<span class="badge ${t.done ? "badge-ok" : "badge-info"}">${t.done ? "완료" : `${pct}%`}</span>`
-                  }
+                  ${statusAction}
                   ${
                     isRecv
-                      ? `<button type="button" class="btn btn-sm btn-icon btn-ghost" data-rm-tr="${App.escapeHtml(t.id)}" title="임시 메모리에서 삭제" aria-label="임시 메모리에서 삭제">${Icons.svg("x", "svg-ic-sm")}</button>`
+                      ? `<button type="button" class="btn btn-sm btn-icon btn-ghost" data-rm-tr="${App.escapeHtml(t.id)}" title="목록에서 제거" aria-label="목록에서 제거">${Icons.svg("x", "svg-ic-sm")}</button>`
                       : ""
                   }
                 </div>
@@ -2420,11 +2780,16 @@
             `;
               })
               .join("")
-          : `<div class="badge">${isRecv ? "받은 파일 없음" : "보낸 파일 없음"}</div>`;
+          : `<div class="todo-empty" style="padding:12px;">${isRecv ? "받은 파일이 없습니다." : "보낸 파일이 없습니다."}</div>`;
 
         if (isRecv && typeof onRemove === "function") {
           listEl.querySelectorAll("[data-rm-tr]").forEach((btn) => {
             btn.onclick = () => onRemove(btn.dataset.rmTr);
+          });
+        }
+        if (!isRecv && typeof onCancel === "function") {
+          listEl.querySelectorAll("[data-cancel-tr]").forEach((btn) => {
+            btn.onclick = () => onCancel(btn.dataset.cancelTr);
           });
         }
       };
@@ -2438,106 +2803,228 @@
                   : `<div class="chat-msg ${m.mine ? "is-user" : ""}"><small style="color:var(--text-3);margin:0 4px 2px;">${App.escapeHtml(m.from)}</small><div class="chat-bubble">${App.escapeHtml(m.text)}</div></div>`,
               )
               .join("")
-          : `<div class="todo-empty">연결 후 대화를 시작하세요.</div>`;
+          : `<div class="todo-empty">방에 입장하면 대화를 시작할 수 있습니다.</div>`;
         feedEl.scrollTop = feedEl.scrollHeight;
       };
 
       const renderHubDrop = () => {
         const limit = getHubFileLimit();
         const limitLabel = root.querySelector("#drop-zone-limit-label");
-        if (limitLabel) limitLabel.textContent = limit.label;
+        if (limitLabel) {
+          limitLabel.textContent =
+            limit.bytes <= CLOUD_MAX_FILE_BYTES ? "최대 200MB" : "최대 1GB";
+        }
+        if (nickLabelEl) {
+          nickLabelEl.textContent = getCurrentNickname();
+        }
         hubBadge.className = `badge ${hub.connected ? "badge-ok" : hub.connecting ? "badge-warn" : ""}`;
-        const dispHost = hub.endpoint ? getDisplayHubHost(hub.endpoint) : "";
         hubBadge.textContent = hub.connected
-          ? `허브 연결됨 (${hub.hostName && hub.hostName !== dispHost ? `${hub.hostName} · ` : ""}${dispHost})`
+          ? hub.endpoint?.isSecure
+            ? "클라우드 연결"
+            : "LAN 연결"
           : hub.connecting
-            ? hub.statusText
-            : "허브 미연결 (자동 연결 대기)";
-        roomBadge.className = `badge ${hub.currentRoom ? "badge-info" : ""}`;
-        roomBadge.textContent = hub.currentRoom
-          ? `방: ${hub.currentRoom.name} (${hub.currentRoom.id}) · ${hub.participants.length}명`
-          : "방 미입장";
-        const quickRoomsEl = root.querySelector("#drop-quick-rooms");
-        if (quickRoomsEl) {
-          const dropRooms = hub.rooms.filter((r) => r.feature === "drop");
-          if (hub.connected && dropRooms.length) {
-            quickRoomsEl.classList.remove("hidden");
-            quickRoomsEl.innerHTML =
-              '<span class="drop-quick-rooms-label">열린 공유방 바로 입장:</span>' +
-              dropRooms
-                .map((r) => {
-                  const isCur = hub.currentRoom?.id === r.id;
-                  const cnt = r.participants?.length ?? r.count ?? 0;
-                  return `<button type="button" class="btn btn-sm ${isCur ? "btn-primary" : ""}" data-quick-drop-join="${App.escapeHtml(r.id)}" data-quick-drop-locked="${r.locked ? "1" : "0"}">${App.escapeHtml(r.name || r.id)} (${cnt}명)${r.locked ? " 🔒" : ""}${isCur ? " · 입장 중" : ""}</button>`;
-                })
-                .join("");
-            quickRoomsEl
-              .querySelectorAll("[data-quick-drop-join]")
-              .forEach((btn) => {
-                btn.onclick = async () => {
-                  const rid = btn.dataset.quickDropJoin;
-                  if (hub.currentRoom?.id === rid) return;
-                  let pin = "";
-                  if (btn.dataset.quickDropLocked === "1") {
-                    const ans = await UI.showPrompt(
-                      "PIN 입력",
-                      "이 공유방의 PIN을 입력하세요.",
-                      "",
-                      { pin: true, placeholder: "공유방 PIN 코드" },
-                    );
-                    if (ans === null) return;
-                    pin = ans.trim();
-                  }
-                  hub.lastJoinedDropPin = pin;
-                  hubSend({ type: "join_room", roomId: rid, pin });
-                };
-              });
-          } else {
-            quickRoomsEl.classList.add("hidden");
-            quickRoomsEl.innerHTML = "";
+            ? "연결 중..."
+            : "미연결";
+
+        const inRoom = Boolean(hub.connected && hub.currentRoom);
+        if (activeRoomCard) activeRoomCard.classList.toggle("hidden", !inRoom);
+        if (lobbyPanel) lobbyPanel.classList.toggle("hidden", inRoom);
+
+        if (inRoom) {
+          if (activeRoomNameEl) {
+            activeRoomNameEl.textContent =
+              hub.currentRoom.name || hub.currentRoom.id;
+          }
+          if (activeRoomCodeEl) {
+            activeRoomCodeEl.textContent = `#${hub.currentRoom.id}`;
+          }
+          if (activeRoomLockEl) {
+            activeRoomLockEl.classList.toggle(
+              "hidden",
+              !hub.currentRoom.locked,
+            );
+          }
+          if (participantsRow) {
+            const list = hub.participants.length
+              ? hub.participants
+              : [
+                  {
+                    id: hub.clientId || "me",
+                    name: getCurrentNickname(),
+                    isHost: true,
+                  },
+                ];
+            const chipsHtml = list
+              .map((p) => {
+                const isMe = p.id === hub.clientId;
+                const displayName = p.name || "참여자";
+                const initial = Array.from(displayName)[0] || "?";
+                if (isMe) {
+                  return `<button type="button" class="drop-peer-chip is-me" data-rename-me data-tip="클릭하여 내 닉네임 변경"><span class="drop-peer-avatar">${App.escapeHtml(initial)}</span><span>나 · ${App.escapeHtml(displayName)}</span>${p.isHost ? '<span class="drop-peer-role">방장</span>' : ""}<span class="drop-nick-edit">✎</span></button>`;
+                }
+                return `<span class="drop-peer-chip"><span class="drop-peer-avatar">${App.escapeHtml(initial)}</span><span>${App.escapeHtml(displayName)}</span>${p.isHost ? '<span class="drop-peer-role">방장</span>' : ""}</span>`;
+              })
+              .join("");
+            const aloneHint =
+              list.length <= 1
+                ? `<span class="drop-alone-hint">· 상대방 대기 중 (초대 링크를 공유하세요)</span>`
+                : "";
+            participantsRow.innerHTML = `<span class="drop-participants-label">참여자 ${list.length}명</span>${chipsHtml}${aloneHint}`;
+            participantsRow
+              .querySelector("[data-rename-me]")
+              ?.addEventListener("click", promptNicknameChange);
+          }
+        } else {
+          const quickRoomsEl = root.querySelector("#drop-quick-rooms");
+          if (quickRoomsEl) {
+            const dropRooms = hub.rooms.filter((r) => r.feature === "drop");
+            if (hub.connected && dropRooms.length) {
+              quickRoomsEl.classList.remove("hidden");
+              quickRoomsEl.innerHTML =
+                '<span class="drop-quick-rooms-label">열린 방:</span>' +
+                dropRooms
+                  .map((r) => {
+                    const cnt = r.participants?.length ?? r.count ?? 0;
+                    return `<button type="button" class="btn btn-sm" data-quick-drop-join="${App.escapeHtml(r.id)}" data-quick-drop-locked="${r.locked ? "1" : "0"}">${App.escapeHtml(r.name || r.id)} (${cnt}명)${r.locked ? " 🔒" : ""}</button>`;
+                  })
+                  .join("");
+              quickRoomsEl
+                .querySelectorAll("[data-quick-drop-join]")
+                .forEach((btn) => {
+                  btn.onclick = async () => {
+                    const rid = btn.dataset.quickDropJoin;
+                    let pin = "";
+                    if (btn.dataset.quickDropLocked === "1") {
+                      const ans = await UI.showPrompt(
+                        "PIN 입력",
+                        "이 공유방의 PIN을 입력하세요.",
+                        "",
+                        { pin: true, placeholder: "공유방 PIN 코드" },
+                      );
+                      if (ans === null) return;
+                      pin = ans.trim();
+                    }
+                    hub.lastJoinedDropPin = pin;
+                    hubSend({ type: "join_room", roomId: rid, pin });
+                  };
+                });
+            } else {
+              quickRoomsEl.classList.add("hidden");
+              quickRoomsEl.innerHTML = "";
+            }
           }
         }
-        dropZone.classList.toggle(
-          "is-disabled",
-          !(hub.connected && hub.currentRoom),
-        );
-        const hubRecvRam = root.querySelector("#drop-recv-ram");
-        if (hubRecvRam) {
-          const st = getRecvCacheStats(hub.recvTransfers);
-          hubRecvRam.textContent = st.count
-            ? `임시 보관 ${st.count}건 · ${App.formatBytes(st.bytes)}`
-            : "임시 메모리 0 B";
+
+        dropZone.classList.toggle("is-disabled", !inRoom);
+        if (dropZoneTitle) {
+          dropZoneTitle.textContent = inRoom
+            ? "여기에 파일을 놓거나 클릭해 전송"
+            : "공유방에 입장하면 파일을 보낼 수 있습니다";
+        }
+        if (chatInput) {
+          chatInput.disabled = !inRoom;
+          chatInput.placeholder = inRoom
+            ? "메시지 입력 (Enter)"
+            : "방에 입장하면 채팅할 수 있습니다";
+        }
+
+        const sendItems = Array.from(hub.sendTransfers.values()).reverse();
+        if (sendSection) {
+          sendSection.classList.toggle("hidden", sendItems.length === 0);
         }
         renderTransferRows(
           sendList,
-          Array.from(hub.sendTransfers.values()).reverse(),
+          sendItems,
           false,
+          null,
+          cancelSendTransfer,
         );
-        renderTransferRows(
-          recvList,
-          Array.from(hub.recvTransfers.values()).reverse(),
-          true,
-          (id) => {
-            const tr = hub.recvTransfers.get(id);
-            if (!tr) return;
-            revokeTransferBlob(tr);
-            hub.recvTransfers.delete(id);
-            emitHub();
-            UI.showToast(`'${tr.name}' 임시 메모리를 해제했습니다.`, "info");
-          },
-        );
+
+        const recvItems = Array.from(hub.recvTransfers.values()).reverse();
+        const readyRecv = recvItems.filter((t) => t.done && t.blobUrl);
+        const hubRecvRam = root.querySelector("#drop-recv-ram");
+        if (hubRecvRam) {
+          const st = getRecvCacheStats(hub.recvTransfers);
+          hubRecvRam.classList.toggle("hidden", st.count === 0);
+          if (st.count > 0) {
+            hubRecvRam.textContent = `${st.count}건 · ${App.formatBytes(st.bytes)}`;
+          }
+        }
+        if (downloadAllBtn) {
+          downloadAllBtn.classList.toggle("hidden", readyRecv.length < 2);
+        }
+        if (clearRecvBtn) {
+          clearRecvBtn.classList.toggle("hidden", recvItems.length === 0);
+        }
+
+        renderTransferRows(recvList, recvItems, true, (id) => {
+          const tr = hub.recvTransfers.get(id);
+          if (!tr) return;
+          revokeTransferBlob(tr);
+          hub.recvTransfers.delete(id);
+          emitHub();
+          UI.showToast(`'${tr.name}'을(를) 목록에서 제거했습니다.`, "info");
+        });
         renderChatFeed(chatFeed, hub.chatLog);
       };
 
-      root.querySelector("#btn-drop-clear-recv").onclick = () => {
+      root
+        .querySelector("#btn-drop-nick")
+        ?.addEventListener("click", promptNicknameChange);
+      root
+        .querySelector("#btn-drop-leave")
+        ?.addEventListener("click", () => leaveHubRoom());
+      root
+        .querySelector("#btn-drop-copy-code")
+        ?.addEventListener("click", async () => {
+          if (!hub.currentRoom?.id) return;
+          await App.copyText(hub.currentRoom.id);
+          UI.showToast(`방 코드 #${hub.currentRoom.id} 복사 완료`, "success");
+        });
+      downloadAllBtn?.addEventListener("click", () => {
+        const ready = Array.from(hub.recvTransfers.values()).filter(
+          (t) => t.done && t.blobUrl,
+        );
+        ready.forEach((t, idx) => {
+          setTimeout(() => {
+            const a = document.createElement("a");
+            a.href = t.blobUrl;
+            a.download = t.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          }, idx * 140);
+        });
+        if (ready.length) {
+          UI.showToast(`파일 ${ready.length}건 저장을 시작합니다.`, "success");
+        }
+      });
+
+      root.addEventListener("paste", (e) => {
+        if (!hub.connected || !hub.currentRoom) return;
+        const paneHub = root.querySelector("#drop-pane-hub");
+        if (paneHub?.classList.contains("hidden")) return;
+        const files = [];
+        if (e.clipboardData?.files?.length) {
+          files.push(...Array.from(e.clipboardData.files));
+        } else if (e.clipboardData?.items?.length) {
+          for (const it of Array.from(e.clipboardData.items)) {
+            if (it.kind === "file") {
+              const f = it.getAsFile();
+              if (f) files.push(f);
+            }
+          }
+        }
+        if (files.length) {
+          e.preventDefault();
+          sendDropFiles(files);
+        }
+      });
+
+      clearRecvBtn.onclick = () => {
         const n = clearRecvMap(hub.recvTransfers);
         emitHub();
-        UI.showToast(
-          n
-            ? `받은 임시 파일 ${n}건의 메모리를 비웠습니다.`
-            : "비울 임시 파일이 없습니다.",
-          "info",
-        );
+        if (n) UI.showToast(`받은 파일 ${n}건을 비웠습니다.`, "info");
       };
 
       root.querySelector("#btn-drop-goto-center").onclick = () =>
@@ -2885,6 +3372,8 @@
     connectHub,
     connectToNode,
     disconnectHub,
+    leaveHubRoom,
+    updateHubNickname,
     closeP2p,
     ensureAutoConnect,
     refreshLanPeers,
