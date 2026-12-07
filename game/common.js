@@ -530,7 +530,7 @@
       defaultOriginWs = /^(?:https?|wss?):\/\//i.test(h)
         ? normalizeWsOrigin(h)
         : `${isHttps || p === "443" ? "wss" : "ws"}://${h}${p === "443" || p === "80" ? "" : `:${p}`}`;
-    } else if (isGithubPages) {
+    } else if (isGithubPages || isHttps) {
       const cloudHost = getSavedCloudHubHost();
       if (cloudHost) {
         defaultOriginWs = /^(?:https?|wss?):\/\//i.test(cloudHost)

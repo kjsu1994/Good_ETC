@@ -6,8 +6,11 @@ services:
     command: python game/server.py --host 0.0.0.0 --port 7000
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
+      LAN_ADVERTISE_IP: ${LAN_ADVERTISE_IP:-}
+      LAN_HOST_NAME: ${LAN_HOST_NAME:-}
     ports:
-      - "7000:7000"
+      - "0.0.0.0:7000:7000"
+      - "0.0.0.0:47000:47000/udp"
     volumes:
       - .:/app:ro
     restart: always
@@ -18,7 +21,7 @@ services:
     depends_on:
       - game-server
     ports:
-      - "8085:80"
+      - "0.0.0.0:8085:80"
     volumes:
       - .:/usr/share/nginx/html
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro

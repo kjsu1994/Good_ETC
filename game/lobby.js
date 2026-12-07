@@ -42,8 +42,30 @@
     return val;
   }
 
+  function getSharedActiveHubOrigin() {
+    try {
+      const raw = storage.getItem("goodetc_lan_active_hub_v1");
+      if (!raw) return "";
+      const obj = JSON.parse(raw);
+      if (!obj || !obj.wsOrigin) return "";
+      if (env.isHttps && !String(obj.wsOrigin).startsWith("wss://")) return "";
+      return normalizeWsOrigin(obj.wsOrigin);
+    } catch {
+      return "";
+    }
+  }
+
   function resolveInitialServer() {
-    if (!env.isGithubPages && env.defaultOriginWs) {
+    const urlParams = new URLSearchParams(window.location.search);
+    if (
+      (urlParams.get("server") || urlParams.get("host")) &&
+      env.defaultOriginWs
+    ) {
+      return env.defaultOriginWs;
+    }
+    const sharedOrigin = getSharedActiveHubOrigin();
+    if (sharedOrigin) return sharedOrigin;
+    if (!env.isGithubPages && !env.isHttps && env.defaultOriginWs) {
       return env.defaultOriginWs;
     }
     const storedOnline = sanitizeSavedServer(
@@ -105,7 +127,7 @@
     if (!text) return "";
     if (/^(?:https?|wss?):\/\//i.test(text)) return normalizeWsOrigin(text);
     const isIpOrLocal =
-      /^(?:localhost|127\.|192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[0-1])\.)/i.test(
+      /^(?:localhost|127\.|192\.168\.|10\.|169\.254\.|172\.(?:1[6-9]|2\d|3[0-1])\.)/i.test(
         text,
       );
     if (isIpOrLocal && !env.isHttps) {
@@ -375,6 +397,134 @@
       ?.classList.toggle("hidden", activeModalTab !== "join");
   }
 
+  async function probeLobbyLanBase(baseUrl) {
+    const ctrl =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 1400) : null;
+    try {
+      const res = await fetch(`${baseUrl}/api/lan/probe`, {
+        method: "POST",
+        mode: "cors",
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      return data && data.ok && data.self ? data : null;
+    } catch {
+      if (timer) clearTimeout(timer);
+      return null;
+    }
+  }
+
+  async function discoverEthernetPeersInLobby() {
+    const bar = document.getElementById("lobbyLanPeersBar");
+    if (!bar || env.isHttps) return;
+    const candidates = [];
+    if (!env.isFile && window.location.origin) {
+      candidates.push(window.location.origin.replace(/\/+$/, ""));
+    }
+    if (!candidates.includes("http://127.0.0.1:7000")) {
+      candidates.push("http://127.0.0.1:7000");
+    }
+
+    let data = null;
+    let matchedBase = "";
+    for (const base of candidates) {
+      data = await probeLobbyLanBase(base);
+      if (data) {
+        matchedBase = base;
+        break;
+      }
+    }
+    const pageOriginClean =
+      !env.isFile && window.location.origin
+        ? window.location.origin.replace(/\/+$/, "")
+        : "";
+    const fromCurrentOrigin = Boolean(
+      pageOriginClean && matchedBase === pageOriginClean,
+    );
+    const selfWsOrigin = (node) =>
+      fromCurrentOrigin && window.location.host
+        ? `${env.isHttps ? "wss" : "ws"}://${window.location.host}`
+        : `ws://127.0.0.1:${node.port || 7000}`;
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const autoOn = storage.getItem("goodetc_lan_auto_connect_v1") !== "0";
+    const serverInput = document.getElementById("lobbyMultiServer");
+
+    if (!data) {
+      bar.classList.add("hidden");
+      if (
+        autoOn &&
+        !urlParams.get("server") &&
+        !urlParams.get("host") &&
+        serverInput &&
+        (typeof navigator === "undefined" || navigator.onLine !== false)
+      ) {
+        const cur = getActiveServerOrigin();
+        const isCurrentStaticOrigin =
+          !env.isFile && cur === env.defaultOriginWs;
+        if (isCurrentStaticOrigin) {
+          const cloudHost =
+            sanitizeSavedServer(storage.getItem("goodetc_cloud_hub_host_v1")) ||
+            DEFAULT_CLOUD_HUB_HOST ||
+            "good-etc-hub.onrender.com";
+          const cloudOrigin = /^(?:https?|wss?):\/\//i.test(cloudHost)
+            ? normalizeWsOrigin(cloudHost)
+            : `wss://${cloudHost}`;
+          serverInput.value = cloudOrigin;
+          connectHub();
+        }
+      }
+      return;
+    }
+
+    const nodes = [];
+    if (data.self) nodes.push({ ...data.self, isSelf: true });
+    for (const p of data.peers || []) nodes.push({ ...p, isSelf: false });
+    if (!nodes.length) {
+      bar.classList.add("hidden");
+      return;
+    }
+
+    const rec = data.recommendedHub;
+    if (autoOn && !urlParams.get("server") && rec && rec.ip && serverInput) {
+      const recOrigin = rec.isSelf
+        ? selfWsOrigin(rec)
+        : `ws://${rec.ip}:${rec.port || 7000}`;
+      if (getActiveServerOrigin() !== recOrigin) {
+        serverInput.value = recOrigin;
+        connectHub();
+      }
+    }
+
+    const curOrigin = getActiveServerOrigin();
+    bar.classList.remove("hidden");
+    bar.innerHTML =
+      `<span style="font-size:0.74rem;color:rgba(226,232,240,0.85);font-weight:700;">같은 이더넷 허브:</span>` +
+      nodes
+        .map((n) => {
+          const origin = n.isSelf
+            ? selfWsOrigin(n)
+            : `ws://${n.ip}:${n.port || 7000}`;
+          const isCur = curOrigin === origin;
+          return `<button type="button" class="arcade-btn ${isCur ? "is-primary" : "is-ghost"}" style="padding:4px 9px;min-height:26px;font-size:0.72rem;" data-lobby-lan-origin="${escapeHtml(origin)}">${escapeHtml(n.hostName || n.ip)}${n.isSelf ? " (내 PC)" : ""} · 방 ${Number(n.rooms || 0)}</button>`;
+        })
+        .join("");
+    bar.querySelectorAll("[data-lobby-lan-origin]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.getAttribute("data-lobby-lan-origin");
+        if (serverInput && next) {
+          serverInput.value = next;
+          connectHub();
+          discoverEthernetPeersInLobby();
+        }
+      });
+    });
+  }
+
   function openMultiModal(gameId = "arena", tab = "create") {
     fx?.audio.play("click", 0.8);
     selectedMultiGame =
@@ -393,6 +543,7 @@
     renderMultiRooms();
     modal?.classList.remove("hidden");
     connectHub();
+    discoverEthernetPeersInLobby();
   }
 
   function closeMultiModal() {
@@ -444,6 +595,7 @@
           <span id="lobbyStatusText">서버 연결 준비 중...</span>
           <button type="button" class="arcade-btn is-ghost" id="lobbyReconnectBtn" style="padding:5px 10px;min-height:28px;font-size:0.75rem;">다시 연결</button>
         </div>
+        <div id="lobbyLanPeersBar" class="hidden" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:-4px 0 10px;"></div>
 
         <div class="arcade-modal-tabs">
           <button type="button" class="arcade-modal-tab is-active" data-modal-tab="create">🏠 새 방 만들기 (방장)</button>

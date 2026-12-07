@@ -90,16 +90,7 @@
 
   function isLocalLanEndpoint(ep) {
     if (!ep) return false;
-    const h = String(ep.host || "").toLowerCase();
-    return (
-      !ep.isSecure &&
-      (h === "localhost" ||
-        h === "127.0.0.1" ||
-        h === "::1" ||
-        h.startsWith("192.168.") ||
-        h.startsWith("10.") ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(h))
-    );
+    return !ep.isSecure && App.isPrivateLanHost(ep.host);
   }
 
   function getHubFileLimit() {
@@ -125,6 +116,8 @@
     name: "",
     host: "",
     port: "",
+    hostName: "",
+    source: "", // ethernet-auto | local-self | cloud-auto | manual | subnet-scan
     endpoint: null,
     rooms: [],
     currentRoom: null,
@@ -133,6 +126,35 @@
     recvTransfers: new Map(),
     chatLog: [],
     listeners: new Set(),
+    manualDisconnect: false,
+    reconnectAttempt: 0,
+    reconnectTimer: null,
+    pendingJoinRoomId: "",
+    pendingJoinPin: "",
+    lastJoinedDropRoomId: "",
+    lastJoinedDropPin: "",
+  };
+
+  /* ---- Zero-Conf Ethernet Mesh Discovery State ---- */
+  const mesh = {
+    autoConnect: App.getLanAutoConnect(),
+    discoveryActive: false,
+    discoveryError: "",
+    udpPort: 47000,
+    selfNode: null,
+    interfaces: [],
+    peers: [],
+    scannedPeers: [],
+    recommendedHub: null,
+    probing: false,
+    scanning: false,
+    scanProgress: 0,
+    scanTotal: 0,
+    lastUpdatedAt: 0,
+    pollTimer: null,
+    bootstrapped: false,
+    autoConnectPromise: null,
+    resolvedApiBase: "",
   };
 
   /* ---- Serverless WebRTC P2P State ---- */
@@ -210,8 +232,483 @@
     return out;
   }
 
-  async function connectHub(hostRaw, portRaw, nameRaw) {
-    disconnectHub(true);
+  function hasActiveTransfer() {
+    for (const tr of hub.sendTransfers.values()) {
+      if (!tr.done) return true;
+    }
+    for (const tr of hub.recvTransfers.values()) {
+      if (!tr.done) return true;
+    }
+    return false;
+  }
+
+  function clearReconnectTimer() {
+    if (hub.reconnectTimer) {
+      clearTimeout(hub.reconnectTimer);
+      hub.reconnectTimer = null;
+    }
+  }
+
+  function getDisplayHubHost(ep) {
+    if (!ep) return "";
+    if (
+      (ep.host === "127.0.0.1" || ep.host === "localhost") &&
+      mesh.selfNode?.ip &&
+      mesh.selfNode.ip !== "127.0.0.1"
+    ) {
+      return mesh.selfNode.ip;
+    }
+    return ep.host;
+  }
+
+  function syncActiveHubStorage(connected) {
+    if (!hub.endpoint || !hub.endpoint.host) {
+      App.setActiveLanHub(null);
+      return;
+    }
+    const advertiseHost = getDisplayHubHost(hub.endpoint);
+    const isSecure = Boolean(hub.endpoint.isSecure);
+    const port = String(hub.endpoint.port || (isSecure ? "443" : "7000"));
+    const omitPort =
+      (isSecure && port === "443") || (!isSecure && port === "80");
+    const wsOrigin = `${isSecure ? "wss" : "ws"}://${advertiseHost}${omitPort ? "" : `:${port}`}`;
+    const info = {
+      host: advertiseHost,
+      port,
+      hostName: hub.hostName || advertiseHost,
+      isSecure,
+      wsOrigin,
+      connected: Boolean(connected),
+      source: hub.source || "manual",
+    };
+    App.setActiveLanHub(info);
+    if (connected && !isSecure) {
+      App.setLastLanHub(info);
+    }
+  }
+
+  function isSameNodeTarget(targetIp, targetPort, isSelfNode = false) {
+    if (!hub.endpoint) return false;
+    const env = App.detectAppEnvironment();
+    const curPort = String(hub.endpoint.port || "7000");
+    const nextPort = String(targetPort || "7000");
+    if (
+      isSelfNode &&
+      !env.isFile &&
+      env.localApiBase &&
+      mesh.resolvedApiBase === env.localApiBase &&
+      hub.endpoint.host === env.hostname &&
+      curPort === String(env.port || (env.isHttps ? "443" : "80"))
+    ) {
+      return true;
+    }
+    if (curPort !== nextPort) return false;
+    if (
+      isSelfNode &&
+      (hub.endpoint.host === "127.0.0.1" ||
+        hub.endpoint.host === "localhost" ||
+        hub.endpoint.host === targetIp)
+    ) {
+      return true;
+    }
+    return hub.endpoint.host === targetIp;
+  }
+
+  function getMergedNearbyNodes() {
+    const map = new Map();
+    if (mesh.selfNode) {
+      const k = `${mesh.selfNode.ip}:${mesh.selfNode.port}`;
+      map.set(k, Object.assign({}, mesh.selfNode, { isSelf: true }));
+    }
+    for (const p of mesh.peers) {
+      const k = `${p.ip}:${p.port}`;
+      map.set(k, Object.assign({}, p, { isSelf: false }));
+    }
+    for (const p of mesh.scannedPeers) {
+      const k = `${p.ip}:${p.port}`;
+      if (!map.has(k)) {
+        map.set(k, Object.assign({}, p, { isSelf: false, viaScan: true }));
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if ((b.rooms || 0) !== (a.rooms || 0))
+        return (b.rooms || 0) - (a.rooms || 0);
+      if ((b.clients || 0) !== (a.clients || 0))
+        return (b.clients || 0) - (a.clients || 0);
+      if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+      return String(a.hostName || a.ip).localeCompare(
+        String(b.hostName || b.ip),
+      );
+    });
+  }
+
+  async function probeHealthFast(host, port = "7000", timeoutMs = 450) {
+    const cleanHost = String(host || "").trim();
+    const cleanPort = String(port || "7000").trim() || "7000";
+    if (!cleanHost) return null;
+    const isSecure = cleanPort === "443" || !App.isPrivateLanHost(cleanHost);
+    const url = `${isSecure ? "https" : "http"}://${cleanHost}${cleanPort === "443" || cleanPort === "80" ? "" : `:${cleanPort}`}/health`;
+    const ctrl =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        mode: "cors",
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (!data || data.service !== "good-etc-hub") return null;
+      return {
+        nodeId: data.nodeId || `scan_${cleanHost}_${cleanPort}`,
+        hostName: data.hostName || cleanHost,
+        ip: cleanHost,
+        port: Number(data.port || cleanPort),
+        startedAt: Number(data.startedAt || Date.now() / 1000),
+        rooms: Number(data.rooms || 0),
+        dropRooms: Number(data.dropRooms || 0),
+        gameRooms: Number(data.gameRooms || 0),
+        clients: Number(data.clients || 0),
+        isSelf: false,
+        viaScan: true,
+      };
+    } catch (_err) {
+      if (timer) clearTimeout(timer);
+      return null;
+    }
+  }
+
+  function getDiscoveryApiCandidates(env) {
+    if (env.needsWss) return [];
+    const list = [];
+    const add = (base) => {
+      const clean = String(base || "").replace(/\/+$/, "");
+      if (clean && !list.includes(clean)) list.push(clean);
+    };
+    if (mesh.resolvedApiBase) add(mesh.resolvedApiBase);
+    if (env.localApiBase) add(env.localApiBase);
+    add("http://127.0.0.1:7000");
+    return list;
+  }
+
+  async function fetchLanDiscoveryFrom(base, triggerProbe, timeoutMs) {
+    const url = `${base}${triggerProbe ? "/api/lan/probe" : "/api/lan/peers"}`;
+    const ctrl =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(url, {
+        method: triggerProbe ? "POST" : "GET",
+        mode: "cors",
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (!data || !data.ok || !data.self) return null;
+      return data;
+    } catch (_err) {
+      if (timer) clearTimeout(timer);
+      return null;
+    }
+  }
+
+  async function refreshLanPeers(triggerProbe = false) {
+    const env = App.detectAppEnvironment();
+    const candidates = getDiscoveryApiCandidates(env);
+    if (!candidates.length) return null;
+    mesh.probing = true;
+    emitHub();
+    try {
+      for (const base of candidates) {
+        const isKnown = base === mesh.resolvedApiBase;
+        const data = await fetchLanDiscoveryFrom(
+          base,
+          triggerProbe,
+          isKnown ? 3200 : 1200,
+        );
+        if (data) {
+          mesh.resolvedApiBase = base;
+          mesh.discoveryActive = Boolean(data.discoveryActive);
+          mesh.discoveryError = String(data.discoveryError || "");
+          mesh.udpPort = Number(data.udpPort || 47000);
+          mesh.selfNode = data.self || null;
+          mesh.interfaces = Array.isArray(data.interfaces)
+            ? data.interfaces
+            : [];
+          mesh.peers = Array.isArray(data.peers) ? data.peers : [];
+          mesh.recommendedHub = data.recommendedHub || null;
+          mesh.lastUpdatedAt = Date.now();
+          return data;
+        }
+      }
+      mesh.resolvedApiBase = "";
+      mesh.discoveryActive = false;
+      return null;
+    } finally {
+      mesh.probing = false;
+      emitHub();
+    }
+  }
+
+  async function selectLocalLanInterface(ip) {
+    const base =
+      mesh.resolvedApiBase || App.detectAppEnvironment().localApiBase;
+    if (!base) return null;
+    try {
+      const res = await fetch(`${base}/api/lan/interface`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip: String(ip || "").trim() }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) {
+        mesh.selfNode = data.self || mesh.selfNode;
+        mesh.interfaces = Array.isArray(data.interfaces)
+          ? data.interfaces
+          : mesh.interfaces;
+        mesh.peers = Array.isArray(data.peers) ? data.peers : mesh.peers;
+        mesh.recommendedHub = data.recommendedHub || mesh.recommendedHub;
+        syncActiveHubStorage(hub.connected);
+        emitHub();
+      }
+      return data;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  async function scanEthernetSubnet(prefixRaw, portRaw = "7000") {
+    const env = App.detectAppEnvironment();
+    if (env.needsWss) {
+      UI.showToast(
+        "HTTPS 웹에서는 보안상 로컬 IP 스캔이 차단됩니다. 로컬/EXE에서 사용하세요.",
+        "warn",
+        3800,
+      );
+      return [];
+    }
+    const cleanPrefix = String(prefixRaw || "")
+      .trim()
+      .replace(/\.$/, "")
+      .split(".")
+      .slice(0, 3)
+      .join(".");
+    if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(cleanPrefix)) {
+      UI.showToast(
+        "스캔할 대역 앞 3자리를 입력하세요 (예: 192.168.0).",
+        "warn",
+      );
+      return [];
+    }
+    const port = String(portRaw || "7000").trim() || "7000";
+    if (mesh.scanning) return mesh.scannedPeers;
+    mesh.scanning = true;
+    mesh.scanProgress = 0;
+    mesh.scanTotal = 254;
+    emitHub();
+
+    const ips = [];
+    for (let i = 1; i <= 254; i += 1) ips.push(`${cleanPrefix}.${i}`);
+    const found = [];
+    const concurrency = 36;
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < ips.length) {
+        const idx = cursor++;
+        const ip = ips[idx];
+        const hit = await probeHealthFast(ip, port, 420);
+        if (hit) found.push(hit);
+        mesh.scanProgress += 1;
+        if (mesh.scanProgress % 18 === 0 || mesh.scanProgress === ips.length) {
+          emitHub();
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    mesh.scanning = false;
+    mesh.scannedPeers = found;
+    emitHub();
+    if (found.length) {
+      UI.showToast(
+        `${cleanPrefix}.* 대역에서 Good ETC 허브 ${found.length}대를 찾았습니다!`,
+        "success",
+      );
+    } else {
+      UI.showToast(
+        `${cleanPrefix}.* 대역에서 응답한 허브가 없습니다. 방화벽 허용(.bat)을 확인하세요.`,
+        "info",
+        3800,
+      );
+    }
+    return found;
+  }
+
+  function connectToNode(node, opts = {}) {
+    if (!node || !node.ip) return;
+    const env = App.detectAppEnvironment();
+    let connectHost = node.isSelf ? "127.0.0.1" : node.ip;
+    let connectPort = String(node.port || "7000");
+
+    // Behind Docker/Nginx reverse proxy (e.g. http://192.168.1.72:8085 or http://localhost:8085),
+    // connect through the active page origin so both Host and Mac/LAN colleagues work over 1 port!
+    if (
+      node.isSelf &&
+      !env.isFile &&
+      env.localApiBase &&
+      mesh.resolvedApiBase === env.localApiBase &&
+      env.hostname
+    ) {
+      connectHost = env.hostname;
+      connectPort = env.port || (env.isHttps ? "443" : "80");
+    }
+
+    return connectHub(connectHost, connectPort, hub.name, {
+      hostName: node.hostName || connectHost,
+      source: opts.source || (node.isSelf ? "local-self" : "ethernet-auto"),
+      silentToast: Boolean(opts.silentToast),
+      joinRoomId: opts.joinRoomId || "",
+      joinPin: opts.joinPin || "",
+    });
+  }
+
+  function evaluateAutoMeshSwitch(snapshot) {
+    if (!snapshot || !snapshot.recommendedHub) return;
+    if (!mesh.autoConnect || hub.manualDisconnect) return;
+    // Never interrupt an active room or ongoing file transfer!
+    if (hub.currentRoom || hasActiveTransfer()) return;
+    const rec = snapshot.recommendedHub;
+    if (hub.connected && isSameNodeTarget(rec.ip, rec.port, rec.isSelf)) return;
+    if (hub.connecting) return;
+
+    // Auto-switch if disconnected OR if another PC on the Ethernet has active rooms/elected lead
+    if (
+      !hub.connected ||
+      (!rec.isSelf && !isSameNodeTarget(rec.ip, rec.port, false))
+    ) {
+      connectToNode(rec, {
+        source: rec.isSelf ? "local-self" : "ethernet-auto",
+        silentToast: Boolean(rec.isSelf && !hub.connected),
+      });
+    }
+  }
+
+  function startMeshPolling() {
+    if (!mesh.resolvedApiBase || mesh.pollTimer) return;
+    mesh.pollTimer = setInterval(async () => {
+      if (document.hidden || !mesh.resolvedApiBase) return;
+      const snap = await refreshLanPeers(false);
+      if (snap) evaluateAutoMeshSwitch(snap);
+    }, 4000);
+  }
+
+  async function ensureAutoConnect(opts = {}) {
+    if (mesh.autoConnectPromise && !opts.force) {
+      return mesh.autoConnectPromise;
+    }
+    const task = _runEnsureAutoConnect(opts);
+    mesh.autoConnectPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (mesh.autoConnectPromise === task) mesh.autoConnectPromise = null;
+    }
+  }
+
+  async function _runEnsureAutoConnect(opts = {}) {
+    const env = App.detectAppEnvironment();
+    const params = App.gameLauncherParams();
+    const force = Boolean(opts.force);
+
+    if (hub.connected && !force) {
+      startMeshPolling();
+      return true;
+    }
+    if (hub.connecting && !force) return false;
+
+    // 1. Explicit invite URL (?lanHost=...) always takes top priority
+    const urlHost = params.get("lanHost");
+    if (urlHost && (!mesh.bootstrapped || force)) {
+      mesh.bootstrapped = true;
+      await connectHub(urlHost, params.get("lanPort") || "", hub.name, {
+        source: "invite-link",
+        joinRoomId: params.get("lanRoom") || "",
+        joinPin: params.get("lanPin") || "",
+      });
+      return true;
+    }
+
+    if (!force && (!mesh.autoConnect || hub.manualDisconnect)) {
+      if (env.localApiBase) {
+        await refreshLanPeers(false);
+        startMeshPolling();
+      }
+      return false;
+    }
+
+    mesh.bootstrapped = true;
+
+    // 2. Internet HTTPS (GitHub Pages / external web) -> auto-connect to default Render cloud hub
+    if (env.needsWss) {
+      const cloudHost = App.getCloudHubHost();
+      if (cloudHost) {
+        await connectHub(cloudHost, "443", hub.name, {
+          hostName: cloudHost,
+          source: "cloud-auto",
+        });
+        return true;
+      }
+      return false;
+    }
+
+    // 3. Local EXE / Python HTTP server (current origin OR background 127.0.0.1:7000)
+    //    Works seamlessly even when opened via static dev server (e.g. localhost:8085)!
+    const snap = await refreshLanPeers(true);
+    if (snap && snap.recommendedHub) {
+      startMeshPolling();
+      await connectToNode(snap.recommendedHub, {
+        source: snap.recommendedHub.isSelf ? "local-self" : "ethernet-auto",
+        silentToast: Boolean(snap.recommendedHub.isSelf),
+      });
+      return true;
+    }
+
+    // 4. Static local HTTP (e.g. localhost:8085) or file:// without local server.py:
+    //    (a) Probe last known Ethernet hub fast (480ms)
+    const lastLan = App.getLastLanHub();
+    if (lastLan && !lastLan.isSecure && lastLan.host) {
+      const hit = await probeHealthFast(lastLan.host, lastLan.port, 480);
+      if (hit) {
+        mesh.scannedPeers = [hit];
+        await connectToNode(hit, { source: "ethernet-auto" });
+        return true;
+      }
+    }
+    //    (b) If online, seamlessly auto-connect to default Render cloud hub (good-etc-hub.onrender.com)
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
+      const cloudHost = App.getCloudHubHost();
+      if (cloudHost) {
+        await connectHub(cloudHost, "443", hub.name, {
+          hostName: cloudHost,
+          source: "cloud-auto",
+        });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function connectHub(hostRaw, portRaw, nameRaw, options = {}) {
+    clearReconnectTimer();
+    disconnectHub(true, { keepReconnectIntent: true });
+    hub.manualDisconnect = false;
     const env = App.detectAppEnvironment();
     const trimmedHost = String(hostRaw || "").trim();
     if (env.needsWss && !trimmedHost) {
@@ -233,7 +730,14 @@
     hub.name = name;
     hub.host = trimmedHost || ep.host;
     hub.port = String(portRaw || "").trim() || ep.port;
+    hub.hostName =
+      String(options.hostName || "").trim() || getDisplayHubHost(ep);
+    hub.source = String(options.source || "manual");
     hub.endpoint = ep;
+    if (options.joinRoomId) {
+      hub.pendingJoinRoomId = String(options.joinRoomId).trim();
+      hub.pendingJoinPin = String(options.joinPin || "").trim();
+    }
 
     if (ep.isMixedBlocked) {
       UI.showToast(
@@ -253,17 +757,19 @@
         hub.connecting = false;
         hub.statusText = `클라우드 응답 대기 실패 (${wake.error})`;
         emitHub();
-        UI.showToast(
-          `클라우드 서버 확인 실패: ${wake.error}. 주소가 맞는지 확인 후 다시 시도하세요.`,
-          "warn",
-          4200,
-        );
+        if (!options.silentToast) {
+          UI.showToast(
+            `클라우드 서버 확인 실패: ${wake.error}. 주소가 맞는지 확인 후 다시 시도하세요.`,
+            "warn",
+            4200,
+          );
+        }
         return;
       }
     }
 
     hub.connecting = true;
-    hub.statusText = `연결 중... (${ep.display})`;
+    hub.statusText = `연결 중... (${hub.hostName || ep.display})`;
     emitHub();
 
     try {
@@ -271,24 +777,52 @@
       hub.ws = ws;
 
       ws.onopen = () => {
+        if (hub.ws !== ws) return;
         hub.connected = true;
         hub.connecting = false;
-        hub.statusText = `연결됨 (${ep.display})`;
+        hub.reconnectAttempt = 0;
+        const displayHost = getDisplayHubHost(ep);
+        const labelPrefix =
+          hub.source === "cloud-auto"
+            ? "클라우드 자동 연결"
+            : hub.source === "ethernet-auto"
+              ? "이더넷 자동 합류"
+              : hub.source === "local-self"
+                ? "내 PC 허브 연결됨"
+                : "연결됨";
+        hub.statusText = `${labelPrefix} (${hub.hostName && hub.hostName !== displayHost ? `${hub.hostName} · ` : ""}${displayHost})`;
+        syncActiveHubStorage(true);
         hubSend({
           type: "hello",
           name: hub.name,
           runtime: env.mode,
           pageHost: env.hostname,
           pagePort: env.port,
-          gameHost: ep.host,
+          gameHost: displayHost,
           gamePort: ep.port,
         });
         hubSend({ type: "room_list" });
-        UI.showToast(`통합 허브에 연결되었습니다 (${ep.display})`, "success");
+        if (hub.pendingJoinRoomId) {
+          const rid = hub.pendingJoinRoomId;
+          const pin = hub.pendingJoinPin;
+          hub.pendingJoinRoomId = "";
+          hub.pendingJoinPin = "";
+          hubSend({ type: "join_room", roomId: rid, pin });
+        }
+        if (!options.silentToast) {
+          const toastMsg =
+            hub.source === "ethernet-auto"
+              ? `같은 이더넷의 '${hub.hostName}' 허브에 자동 연결되었습니다!`
+              : hub.source === "cloud-auto"
+                ? `기본 클라우드 허브(${displayHost})에 자동 연결되었습니다!`
+                : `통합 허브에 연결되었습니다 (${displayHost})`;
+          UI.showToast(toastMsg, "success");
+        }
         emitHub();
       };
 
       ws.onmessage = (event) => {
+        if (hub.ws !== ws) return;
         let msg;
         try {
           msg = JSON.parse(event.data);
@@ -299,24 +833,74 @@
       };
 
       ws.onerror = () => {
+        if (hub.ws !== ws) return;
         hub.connecting = false;
         hub.statusText = "연결 실패";
-        UI.showToast(
-          `허브 연결 실패 (${ep.wsUrl}) — 서버 실행 여부와 주소를 확인하세요.`,
-          "error",
-          4200,
-        );
+        if (!options.silentToast && hub.reconnectAttempt === 0) {
+          UI.showToast(
+            `허브 연결 실패 (${ep.wsUrl}) — 서버 실행 여부와 주소를 확인하세요.`,
+            "error",
+            4200,
+          );
+        }
         emitHub();
       };
 
       ws.onclose = () => {
+        if (hub.ws !== ws) return;
+        const prevDropRoom =
+          hub.currentRoom?.feature === "drop"
+            ? hub.currentRoom.id
+            : hub.lastJoinedDropRoomId;
+        const wasConnected = hub.connected;
         hub.connected = false;
         hub.connecting = false;
         hub.currentRoom = null;
         hub.participants = [];
         hub.ws = null;
-        if (hub.statusText.startsWith("연결됨")) hub.statusText = "허브 미연결";
+        syncActiveHubStorage(false);
+        if (
+          hub.statusText.includes("연결") ||
+          hub.statusText.includes("합류")
+        ) {
+          hub.statusText = "허브 미연결";
+        }
         emitHub();
+
+        // Resilient auto-reconnect & Ethernet failover
+        if (!hub.manualDisconnect && mesh.autoConnect && wasConnected) {
+          hub.reconnectAttempt += 1;
+          if (hub.reconnectAttempt <= 3) {
+            const delayMs =
+              [1200, 2400, 4500][hub.reconnectAttempt - 1] || 4500;
+            hub.statusText = `연결 복구 중... (${hub.reconnectAttempt}/3)`;
+            emitHub();
+            hub.reconnectTimer = setTimeout(async () => {
+              if (hub.manualDisconnect || hub.connected) return;
+              if (hub.reconnectAttempt >= 2 && env.localApiBase) {
+                const snap = await refreshLanPeers(true);
+                if (snap?.recommendedHub) {
+                  connectToNode(snap.recommendedHub, {
+                    source: snap.recommendedHub.isSelf
+                      ? "local-self"
+                      : "ethernet-auto",
+                    silentToast: false,
+                    joinRoomId: prevDropRoom || "",
+                    joinPin: hub.lastJoinedDropPin || "",
+                  });
+                  return;
+                }
+              }
+              connectHub(hub.host, hub.port, hub.name, {
+                hostName: hub.hostName,
+                source: hub.source,
+                silentToast: true,
+                joinRoomId: prevDropRoom || "",
+                joinPin: hub.lastJoinedDropPin || "",
+              });
+            }, delayMs);
+          }
+        }
       };
     } catch (err) {
       hub.connecting = false;
@@ -326,20 +910,29 @@
     }
   }
 
-  function disconnectHub(silent = false) {
+  function disconnectHub(silent = false, opts = {}) {
+    clearReconnectTimer();
+    if (!opts.keepReconnectIntent) {
+      hub.manualDisconnect = true;
+      hub.reconnectAttempt = 0;
+    }
     if (hub.ws) {
+      const oldWs = hub.ws;
+      hub.ws = null;
       try {
-        hub.ws.close();
+        oldWs.close();
       } catch (_err) {
         // ignore
       }
-      hub.ws = null;
     }
     hub.connected = false;
     hub.connecting = false;
     hub.currentRoom = null;
     hub.participants = [];
     hub.statusText = "허브 미연결";
+    if (!opts.keepReconnectIntent) {
+      syncActiveHubStorage(false);
+    }
     if (!silent) UI.showToast("허브 연결을 종료했습니다.", "info");
     emitHub();
   }
@@ -359,6 +952,9 @@
       };
       if (hub.currentRoom?.id) {
         App.storage.set(App.STORAGE_KEYS.lanLastRoom, hub.currentRoom.id);
+        if (hub.currentRoom.feature === "drop") {
+          hub.lastJoinedDropRoomId = hub.currentRoom.id;
+        }
       }
       hub.participants = Array.isArray(msg.participants)
         ? msg.participants
@@ -872,6 +1468,11 @@
       const initPort =
         params.get("lanPort") ||
         (env.needsWss ? "443" : env.defaultPort || "7000");
+      const defaultSubnetPrefix = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\./.test(
+        initHost,
+      )
+        ? initHost.split(".").slice(0, 3).join(".")
+        : "192.168.0";
 
       root.innerHTML = `
         ${buildToolHeader(this, {
@@ -880,52 +1481,63 @@
             <button type="button" class="btn btn-sm" id="btn-lan-goto-drop">${Icons.svg("share2", "svg-ic-sm")} Share&Drop</button>
           `,
           helpHtml:
-            "<div><strong>자동 분기</strong>: 로컬 PC IP·단일 EXE에서는 내 PC 서버(7000)로 자동 연결되며, GitHub Pages에서는 저장한 클라우드(Render) 주소로 연결하거나 <strong>서버 없는 P2P</strong>로 바로 파일공유·채팅을 쓸 수 있습니다.</div>",
+            "<div><strong>무설정 자동 연결</strong>: 같은 이더넷·로컬 망에서는 인터넷이 없어도 주변 PC를 1~2초 내 자동 발견해 하나의 공용 허브로 자동 합류합니다. 인터넷(GitHub Pages/온라인) 환경에서는 별도 설정 변경 없이 기본 클라우드 서버(<code>good-etc-hub.onrender.com</code>)로 자동 연결되며, 연결된 허브는 Share&Drop과 게임 아케이드 전체에 자동 공유됩니다.</div>",
         })}
 
-        <div class="stat-strip">
-          <span class="badge ${env.badgeClass}">현재 접속 경로: ${App.escapeHtml(env.label)}</span>
-          <span class="badge" id="lan-conn-badge">허브 미연결</span>
-          ${
-            env.needsWss
-              ? `<span class="badge badge-ok">기본 클라우드: ${App.escapeHtml(savedCloud)} (수정 가능)</span>`
-              : '<span class="badge badge-ok">로컬/사내망 ws:// 직접 연결 가능</span>'
-          }
+        <!-- Beginner-Friendly Hero Auto-Connect Status Card -->
+        <div class="pane-box lan-hero-card">
+          <div class="lan-hero-top">
+            <div class="lan-hero-status">
+              <span class="lan-pulse-dot" id="lan-pulse-dot"></span>
+              <div style="min-width:0;">
+                <div class="lan-hero-title" id="lan-hero-title">연결 준비 중...</div>
+                <div class="lan-hero-sub" id="lan-hero-sub">같은 이더넷 PC 및 기본 허브 상태를 확인하고 있습니다.</div>
+              </div>
+            </div>
+            <div class="lan-hero-actions">
+              <label class="lan-auto-toggle" title="같은 이더넷의 열린 방/대표 허브 또는 인터넷 기본 클라우드 서버로 자동 연결합니다">
+                <input type="checkbox" id="chk-lan-autoconnect" ${mesh.autoConnect ? "checked" : ""} />
+                <span>자동 연결</span>
+              </label>
+              ${
+                !env.needsWss
+                  ? `<button type="button" class="btn btn-sm btn-primary" id="btn-lan-probe">${Icons.svg("refresh", "svg-ic-sm")} 주변 PC 찾기</button>`
+                  : ""
+              }
+              <button type="button" class="btn btn-sm" id="btn-lan-cloud-quick">${Icons.svg("cloud", "svg-ic-sm")} 클라우드 연결</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-refresh">${Icons.svg("refresh", "svg-ic-sm")} 방 새로고침</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-copy-share">${Icons.svg("copy", "svg-ic-sm")} 초대 링크</button>
+            </div>
+          </div>
+          <div class="stat-strip" style="margin-top:2px;">
+            <span class="badge ${env.badgeClass}">${App.escapeHtml(env.label)}</span>
+            <span class="badge" id="lan-conn-badge">허브 미연결</span>
+            <span class="badge" id="lan-discovery-badge">${env.needsWss ? `기본 클라우드: ${App.escapeHtml(savedCloud)}` : "이더넷 자동 탐지 대기"}</span>
+            <span class="badge" id="lan-shared-sync-badge">Share&Drop · 게임 아케이드 자동 연동</span>
+          </div>
         </div>
 
+        ${
+          !env.needsWss
+            ? `
+        <!-- Nearby Ethernet PCs Radar -->
         <div class="pane-box">
           <div class="pane-head">
-            <strong>허브 서버 연결 설정</strong>
+            <div>
+              <strong>같은 이더넷 · 로컬 주변 PC 레이더</strong>
+              <span class="badge" id="lan-nearby-count" style="margin-left:6px;">0대</span>
+            </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm btn-primary" id="btn-lan-connect">허브 연결</button>
-              <button type="button" class="btn btn-sm" id="btn-lan-wake">${Icons.svg("activity", "svg-ic-sm")} 서버 확인·깨우기</button>
-              <button type="button" class="btn btn-sm" id="btn-lan-save-cloud">${Icons.svg("cloud", "svg-ic-sm")} 기본값 저장</button>
-              <button type="button" class="btn btn-sm" id="btn-lan-disconnect">연결 해제</button>
-              <button type="button" class="btn btn-sm" id="btn-lan-refresh">${Icons.svg("refresh", "svg-ic-sm")} 방 새로고침</button>
-              <button type="button" class="btn btn-sm" id="btn-lan-copy-share">${Icons.svg("copy", "svg-ic-sm")} 초대 링크 복사</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-self-hub">${Icons.svg("home", "svg-ic-sm")} 내 PC 허브</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-fw-dl">${Icons.svg("shield", "svg-ic-sm")} 방화벽 허용 .bat</button>
             </div>
           </div>
-          <div class="form-grid-2">
-            <div>
-              <label class="setting-label"><span>표시 닉네임</span></label>
-              <input id="lan-name" class="field" value="${App.escapeHtml(initName)}" placeholder="닉네임" />
-            </div>
-            <div>
-              <label class="setting-label"><span>호스트 IP 또는 클라우드 도메인 (필요 시 직접 수정)</span></label>
-              <input id="lan-host" class="field is-mono" value="${App.escapeHtml(initHost)}" placeholder="${env.needsWss ? "good-etc-hub.onrender.com" : "예: 192.168.1.50 또는 127.0.0.1"}" />
-            </div>
-          </div>
-          <div class="form-grid-2">
-            <div>
-              <label class="setting-label"><span>포트 (로컬 7000, 클라우드/HTTPS는 443)</span></label>
-              <input id="lan-port" class="field is-mono" value="${App.escapeHtml(initPort)}" placeholder="7000" />
-            </div>
-            <div>
-              <label class="setting-label"><span>자동 생성 초대 링크</span></label>
-              <input id="lan-share-url" class="field is-mono" readonly />
-            </div>
-          </div>
+          <div id="lan-nearby-grid" class="lan-nearby-grid"></div>
+          <div id="lan-nearby-hint" class="lan-nearby-hint"></div>
         </div>
+        `
+            : ""
+        }
 
         <div class="split-pane">
           <div class="pane-box">
@@ -944,8 +1556,63 @@
           </div>
         </div>
 
+        <!-- Power-user Manual Controls tucked cleanly inside <details> -->
         <details class="details-card">
-          <summary>접속 방법 안내 (로컬 PC IP · GitHub Pages 클라우드 · 서버 없는 P2P) — 필요할 때만 펼쳐보기</summary>
+          <summary>⚙ 고급 연결 설정 (닉네임 · 수동 IP · 대역 스캔 · 이더넷 어댑터 · 클라우드 주소)</summary>
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-lan-connect">지정 주소로 연결</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-wake">${Icons.svg("activity", "svg-ic-sm")} 서버 확인·깨우기</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-save-cloud">${Icons.svg("cloud", "svg-ic-sm")} 클라우드 기본값 저장</button>
+              <button type="button" class="btn btn-sm" id="btn-lan-disconnect">연결 해제</button>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label class="setting-label"><span>표시 닉네임</span></label>
+                <input id="lan-name" class="field" value="${App.escapeHtml(initName)}" placeholder="닉네임" />
+              </div>
+              <div>
+                <label class="setting-label"><span>호스트 IP 또는 클라우드 도메인</span></label>
+                <input id="lan-host" class="field is-mono" value="${App.escapeHtml(initHost)}" placeholder="${env.needsWss ? "good-etc-hub.onrender.com" : "예: 192.168.0.14 또는 good-etc-hub.onrender.com"}" />
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label class="setting-label"><span>포트 (로컬 7000, 클라우드/HTTPS 443)</span></label>
+                <input id="lan-port" class="field is-mono" value="${App.escapeHtml(initPort)}" placeholder="7000" />
+              </div>
+              <div>
+                <label class="setting-label"><span>자동 생성 초대 링크</span></label>
+                <input id="lan-share-url" class="field is-mono" readonly />
+              </div>
+            </div>
+            ${
+              !env.needsWss
+                ? `
+            <div class="form-grid-2">
+              <div>
+                <label class="setting-label"><span>이더넷 어댑터(NIC) 선택 (멀티 랜카드용)</span></label>
+                <select id="lan-nic-select" class="field is-mono">
+                  <option value="">자동 선택 (최적 이더넷 우선)</option>
+                </select>
+              </div>
+              <div>
+                <label class="setting-label"><span>수동 서브넷 고속 스캔 (UDP 차단망 · file:// 용)</span></label>
+                <div style="display:flex;gap:6px;">
+                  <input id="lan-subnet-prefix" class="field is-mono" style="flex:1;" value="${App.escapeHtml(defaultSubnetPrefix)}" placeholder="예: 192.168.0" />
+                  <button type="button" class="btn btn-sm" id="btn-lan-subnet-scan">대역 스캔</button>
+                </div>
+                <div id="lan-scan-status" style="font-size:0.74rem;color:var(--text-3);margin-top:4px;"></div>
+              </div>
+            </div>
+            `
+                : ""
+            }
+          </div>
+        </details>
+
+        <details class="details-card">
+          <summary>접속 방법 안내 (오프라인 이더넷 자동 연결 · GitHub Pages 클라우드 · 서버 없는 P2P)</summary>
           ${renderEnvironmentGuideHtml(env)}
         </details>
       `;
@@ -957,6 +1624,17 @@
       const portEl = root.querySelector("#lan-port");
       const shareEl = root.querySelector("#lan-share-url");
       const connBadge = root.querySelector("#lan-conn-badge");
+      const discoveryBadge = root.querySelector("#lan-discovery-badge");
+      const pulseDot = root.querySelector("#lan-pulse-dot");
+      const heroTitle = root.querySelector("#lan-hero-title");
+      const heroSub = root.querySelector("#lan-hero-sub");
+      const autoChk = root.querySelector("#chk-lan-autoconnect");
+      const nearbyGrid = root.querySelector("#lan-nearby-grid");
+      const nearbyCount = root.querySelector("#lan-nearby-count");
+      const nearbyHint = root.querySelector("#lan-nearby-hint");
+      const nicSelect = root.querySelector("#lan-nic-select");
+      const subnetInput = root.querySelector("#lan-subnet-prefix");
+      const scanStatus = root.querySelector("#lan-scan-status");
       const roomListEl = root.querySelector("#lan-room-list");
       const peerListEl = root.querySelector("#lan-peer-list");
       const roomCountEl = root.querySelector("#lan-room-count");
@@ -969,11 +1647,145 @@
       };
 
       const render = () => {
+        if (autoChk) autoChk.checked = mesh.autoConnect;
         connBadge.className = `badge ${hub.connected ? "badge-ok" : hub.connecting ? "badge-warn" : ""}`;
         connBadge.textContent = hub.statusText;
+        if (hub.connected && hub.endpoint) {
+          const displayHost = getDisplayHubHost(hub.endpoint);
+          if (document.activeElement !== hostEl) hostEl.value = displayHost;
+          if (document.activeElement !== portEl)
+            portEl.value = hub.endpoint.port;
+        }
         shareEl.value = buildInviteUrl("lanCenter", hub.currentRoom?.id || "");
         roomCountEl.textContent = `${hub.rooms.length}개`;
         peerCountEl.textContent = `${hub.participants.length}명`;
+
+        if (pulseDot) {
+          pulseDot.className = `lan-pulse-dot ${hub.connected ? "is-online" : hub.connecting || mesh.probing || mesh.scanning ? "is-busy" : ""}`;
+        }
+        if (heroTitle && heroSub) {
+          if (hub.connected && hub.endpoint) {
+            const disp = getDisplayHubHost(hub.endpoint);
+            const isCloud = hub.endpoint.isSecure;
+            heroTitle.textContent = isCloud
+              ? `인터넷 클라우드 허브 연결됨 · ${disp}`
+              : `이더넷 허브 연결됨 · ${hub.hostName || disp} (${disp}:${hub.endpoint.port})`;
+            heroSub.textContent = isCloud
+              ? `별도 설정 없이 기본 클라우드 서버에 연결되었습니다. Share&Drop과 게임 아케이드 멀티가 즉시 연동됩니다.`
+              : `같은 이더넷 망의 Share&Drop · 멀티 게임 7종이 이 허브를 자동으로 공유합니다. (열린 방 ${hub.rooms.length}개)`;
+          } else if (hub.connecting || mesh.probing || mesh.scanning) {
+            heroTitle.textContent = mesh.scanning
+              ? `이더넷 대역 스캔 중... (${mesh.scanProgress}/${mesh.scanTotal})`
+              : hub.statusText || "허브 연결 중...";
+            heroSub.textContent =
+              "잠시만 기다려 주세요. 응답하는 허브를 찾으면 자동으로 연결됩니다.";
+          } else {
+            heroTitle.textContent = "허브 미연결";
+            heroSub.textContent = env.needsWss
+              ? `기본 클라우드(${App.getCloudHubHost()})에 연결하거나 서버 없는 P2P를 이용하세요.`
+              : "상단 '주변 PC 찾기' 또는 '클라우드 연결'을 눌러 바로 시작하세요.";
+          }
+        }
+
+        if (discoveryBadge && !env.needsWss) {
+          if (mesh.resolvedApiBase) {
+            discoveryBadge.className = `badge ${mesh.discoveryActive ? "badge-ok" : "badge-warn"}`;
+            discoveryBadge.textContent = mesh.discoveryActive
+              ? `UDP ${mesh.udpPort} 이더넷 자동 탐지 활성`
+              : "UDP 탐지 대기 (로컬 서버)";
+          } else {
+            discoveryBadge.className = "badge badge-info";
+            discoveryBadge.textContent =
+              "정적 웹/브라우저 모드 (클라우드 자동 · 대역 스캔 지원)";
+          }
+        }
+
+        if (nicSelect && mesh.interfaces.length) {
+          const curVal = mesh.selfNode?.ip || "";
+          const optsHtml =
+            '<option value="">자동 선택 (최적 이더넷 우선)</option>' +
+            mesh.interfaces
+              .map(
+                (it) =>
+                  `<option value="${App.escapeHtml(it.ip)}" ${it.ip === curVal ? "selected" : ""}>${App.escapeHtml(it.ip)} — ${App.escapeHtml(it.name || it.kind)}${it.virtual ? " (가상)" : ""}</option>`,
+              )
+              .join("");
+          if (nicSelect.dataset.sig !== optsHtml) {
+            nicSelect.dataset.sig = optsHtml;
+            nicSelect.innerHTML = optsHtml;
+          }
+        }
+
+        if (scanStatus) {
+          scanStatus.textContent = mesh.scanning
+            ? `스캔 중... ${mesh.scanProgress}/${mesh.scanTotal}`
+            : mesh.scannedPeers.length
+              ? `최근 스캔 결과: ${mesh.scannedPeers.length}대 발견`
+              : "";
+        }
+
+        if (nearbyGrid) {
+          const nodes = getMergedNearbyNodes();
+          const remoteCount = nodes.filter((n) => !n.isSelf).length;
+          if (nearbyCount) nearbyCount.textContent = `${nodes.length}대`;
+          if (!nodes.length) {
+            nearbyGrid.innerHTML = `<div class="todo-empty">감지된 로컬 PC가 없습니다. 같은 이더넷 PC에서 GoodETC_Launcher.exe를 켜거나, 고급 설정의 '대역 스캔' 또는 '클라우드 연결'을 이용하세요.</div>`;
+          } else {
+            nearbyGrid.innerHTML = nodes
+              .map((node) => {
+                const active =
+                  hub.connected &&
+                  isSameNodeTarget(node.ip, node.port, node.isSelf);
+                const isRec =
+                  mesh.recommendedHub &&
+                  mesh.recommendedHub.nodeId === node.nodeId;
+                return `
+                <button type="button" class="lan-peer-node ${active ? "is-active-hub" : ""}" data-connect-node="${App.escapeHtml(node.ip)}" data-node-port="${App.escapeHtml(String(node.port || 7000))}" data-node-self="${node.isSelf ? "1" : "0"}" data-node-name="${App.escapeHtml(node.hostName || node.ip)}">
+                  <div class="lan-peer-node-head">
+                    <strong>${App.escapeHtml(node.hostName || node.ip)}</strong>
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                      ${active ? '<span class="badge badge-ok">연결됨</span>' : ""}
+                      ${node.isSelf ? '<span class="badge badge-info">내 PC</span>' : '<span class="badge">같은 망</span>'}
+                      ${isRec && !active ? '<span class="badge badge-warn">추천</span>' : ""}
+                    </div>
+                  </div>
+                  <div class="lan-peer-node-meta">
+                    <code>${App.escapeHtml(node.ip)}:${App.escapeHtml(String(node.port || 7000))}</code>
+                    <span>방 ${Number(node.rooms || 0)}개 · ${Number(node.clients || 0)}명</span>
+                  </div>
+                </button>
+              `;
+              })
+              .join("");
+
+            nearbyGrid
+              .querySelectorAll("[data-connect-node]")
+              .forEach((btn) => {
+                btn.onclick = () => {
+                  const isSelf = btn.dataset.nodeSelf === "1";
+                  connectToNode(
+                    {
+                      ip: btn.dataset.connectNode,
+                      port: Number(btn.dataset.nodePort || 7000),
+                      hostName: btn.dataset.nodeName,
+                      isSelf,
+                    },
+                    { source: isSelf ? "local-self" : "ethernet-auto" },
+                  );
+                };
+              });
+          }
+
+          if (nearbyHint) {
+            if (remoteCount === 0 && env.localApiBase) {
+              nearbyHint.innerHTML = `다른 PC가 아직 안 보이나요? 상대 PC에서도 <code>GoodETC_Launcher.exe</code>를 켜고, 양쪽 PC에서 <strong>방화벽 허용 .bat</strong>(TCP 7000 + UDP ${mesh.udpPort})을 1회 관리자 실행하면 2초 안에 자동 연결됩니다.`;
+            } else if (remoteCount > 0) {
+              nearbyHint.innerHTML = `같은 이더넷에서 <strong>${remoteCount}대</strong>의 다른 PC를 찾았습니다! 카드를 누르면 해당 PC 허브로 즉시 전환됩니다.`;
+            } else {
+              nearbyHint.innerHTML = "";
+            }
+          }
+        }
 
         if (!hub.rooms.length) {
           roomListEl.innerHTML = `<div class="todo-empty">${hub.connected ? "열린 방이 없습니다. Share&Drop 또는 게임 아케이드에서 방을 만들어보세요." : "허브 서버에 연결하면 실시간 방 목록이 표시됩니다."}</div>`;
@@ -1003,32 +1815,41 @@
               const rid = btn.dataset.joinRoom;
               const feat = btn.dataset.joinFeat;
               if (feat === "drop") {
-                const pin = await UI.showPrompt(
-                  "방 입장",
-                  "PIN이 있다면 입력하세요 (없으면 비움).",
-                  "",
-                );
-                if (pin === null) return;
-                hubSend({ type: "join_room", roomId: rid, pin: pin.trim() });
-                UI.openTool("lanDrop");
+                const roomObj = hub.rooms.find((x) => x.id === rid);
+                let pin = "";
+                if (roomObj?.locked) {
+                  const ans = await UI.showPrompt(
+                    "PIN 입력",
+                    "이 방의 PIN을 입력하세요.",
+                    "",
+                  );
+                  if (ans === null) return;
+                  pin = ans.trim();
+                }
+                hub.lastJoinedDropPin = pin;
+                hubSend({ type: "join_room", roomId: rid, pin });
+                UI.openTool("lanDrop", { dropMode: "hub" });
               } else {
                 const base = App.gameBaseDirHref();
                 const ep =
                   hub.endpoint ||
                   App.parseNetworkEndpoint(hostEl.value, portEl.value);
+                const advHost = getDisplayHubHost(ep);
                 const qp = new URLSearchParams();
                 if (feat && feat !== "arena") qp.set("game", feat);
                 qp.set("mode", "multi");
                 if (feat === "fortress") qp.set("role", "client");
                 qp.set("room", rid);
-                if (ep.host) qp.set("host", ep.host);
+                if (advHost) qp.set("host", advHost);
                 if (ep.port) qp.set("port", ep.port);
-                if (ep.isSecure) {
-                  qp.set(
-                    "server",
-                    `wss://${ep.host}${ep.port === "443" ? "" : `:${ep.port}`}`,
-                  );
-                }
+                const proto = ep.isSecure ? "wss" : "ws";
+                const omitPort =
+                  (ep.isSecure && ep.port === "443") ||
+                  (!ep.isSecure && ep.port === "80");
+                qp.set(
+                  "server",
+                  `${proto}://${advHost}${omitPort ? "" : `:${ep.port}`}`,
+                );
                 qp.set("auto", "1");
                 const url = `${base}index.html?${qp.toString()}`;
                 window.open(url, "_blank", "noopener,noreferrer");
@@ -1053,8 +1874,95 @@
         }
       };
 
+      if (autoChk) {
+        autoChk.onchange = () => {
+          mesh.autoConnect = App.setLanAutoConnect(autoChk.checked);
+          UI.showToast(
+            mesh.autoConnect
+              ? "이더넷·클라우드 자동 연결을 켰습니다."
+              : "자동 연결을 껐습니다 (수동 선택 모드).",
+            "info",
+          );
+          if (mesh.autoConnect) ensureAutoConnect({ force: false });
+        };
+      }
+
+      root
+        .querySelector("#btn-lan-probe")
+        ?.addEventListener("click", async () => {
+          const snap = await refreshLanPeers(true);
+          if (snap) {
+            startMeshPolling();
+            const count = (snap.peers || []).length;
+            UI.showToast(
+              count
+                ? `같은 이더넷에서 다른 PC ${count}대를 찾았습니다!`
+                : "주변 탐색 완료 — 같은 망의 다른 PC가 아직 감지되지 않았습니다.",
+              count ? "success" : "info",
+            );
+            evaluateAutoMeshSwitch(snap);
+          } else {
+            await scanEthernetSubnet(
+              subnetInput?.value || defaultSubnetPrefix,
+              "7000",
+            );
+          }
+        });
+
+      root.querySelector("#btn-lan-cloud-quick").onclick = () => {
+        const cloudHost = App.getCloudHubHost();
+        hostEl.value = cloudHost;
+        portEl.value = "443";
+        connectHub(cloudHost, "443", nameEl.value, {
+          hostName: cloudHost,
+          source: "cloud-auto",
+        });
+      };
+
+      root.querySelector("#btn-lan-self-hub")?.addEventListener("click", () => {
+        if (mesh.selfNode) {
+          connectToNode(mesh.selfNode, { source: "local-self" });
+        } else {
+          connectHub("127.0.0.1", env.defaultPort || "7000", nameEl.value, {
+            hostName: "내 PC",
+            source: "local-self",
+          });
+        }
+      });
+
+      root.querySelector("#btn-lan-fw-dl")?.addEventListener("click", () => {
+        const script = App.buildFirewallBatScript(
+          portEl.value || "7000",
+          `GoodETC_LAN_${portEl.value || "7000"}`,
+          "",
+          String(mesh.udpPort || 47000),
+        );
+        App.downloadFile("GoodETC_이더넷_방화벽허용.bat", script, "text/plain");
+        UI.showToast(
+          "방화벽 허용 .bat 파일을 저장했습니다. 우클릭 → '관리자 권한으로 실행'하세요.",
+          "success",
+          4200,
+        );
+      });
+
+      nicSelect?.addEventListener("change", async () => {
+        await selectLocalLanInterface(nicSelect.value);
+        UI.showToast("이더넷 대표 어댑터를 변경했습니다.", "success");
+      });
+
+      root
+        .querySelector("#btn-lan-subnet-scan")
+        ?.addEventListener("click", () => {
+          scanEthernetSubnet(
+            subnetInput?.value || defaultSubnetPrefix,
+            portEl.value || "7000",
+          );
+        });
+
       root.querySelector("#btn-lan-connect").onclick = () =>
-        connectHub(hostEl.value, portEl.value, nameEl.value);
+        connectHub(hostEl.value, portEl.value, nameEl.value, {
+          source: "manual",
+        });
 
       root.querySelector("#btn-lan-wake").onclick = async () => {
         const raw = hostEl.value.trim();
@@ -1073,7 +1981,7 @@
         if (res.ok) {
           hub.statusText = `서버 온라인 (${res.elapsedMs}ms · 방 ${res.rooms}개)`;
           UI.showToast(
-            `서버 응답 정상 (${res.elapsedMs}ms)! 이제 '허브 연결'을 누르세요.`,
+            `서버 응답 정상 (${res.elapsedMs}ms)! 이제 '지정 주소로 연결'을 누르세요.`,
             "success",
           );
         } else {
@@ -1100,7 +2008,7 @@
         disconnectHub(false);
       root.querySelector("#btn-lan-refresh").onclick = () => {
         if (!hub.connected) {
-          UI.showToast("먼저 허브에 연결해주세요.", "warn");
+          ensureAutoConnect({ force: true });
           return;
         }
         hubSend({ type: "room_list" });
@@ -1126,6 +2034,8 @@
       hub.listeners.add(render);
       updateShare();
       render();
+      // Seamless zero-config auto-connect on mount
+      ensureAutoConnect({ force: false });
 
       if (window.GoodEtcContextMenu && !root._lanCtxWired) {
         root._lanCtxWired = true;
@@ -1134,31 +2044,31 @@
           priority: 75,
           selector: ".lan-room-card",
           build({ matchedEl }) {
-            const joinBtn = matchedEl.querySelector("[data-room-join]");
-            const copyBtn = matchedEl.querySelector("[data-room-copy]");
-            if (!joinBtn && !copyBtn) return null;
+            const joinBtn = matchedEl.querySelector("[data-join-room]");
+            if (!joinBtn) return null;
             return {
               anchor: matchedEl,
               items: [
-                ...(joinBtn
-                  ? [
-                      {
-                        icon: "play",
-                        label: "이 방으로 바로 입장",
-                        magic: true,
-                        run: () => joinBtn.click(),
-                      },
-                    ]
-                  : []),
-                ...(copyBtn
-                  ? [
-                      {
-                        icon: "copy",
-                        label: "초대 링크 복사",
-                        run: () => copyBtn.click(),
-                      },
-                    ]
-                  : []),
+                {
+                  icon: "play",
+                  label: "이 방으로 바로 입장",
+                  magic: true,
+                  run: () => joinBtn.click(),
+                },
+                {
+                  icon: "copy",
+                  label: "초대 링크 복사",
+                  run: async () => {
+                    const url = buildInviteUrl(
+                      joinBtn.dataset.joinFeat === "drop"
+                        ? "lanDrop"
+                        : "lanCenter",
+                      joinBtn.dataset.joinRoom,
+                    );
+                    await App.copyText(url);
+                    UI.showToast("방 초대 링크를 복사했습니다.", "success");
+                  },
+                },
               ],
             };
           },
@@ -1222,6 +2132,7 @@
       if (opts && typeof opts.host === "string" && section._lanSetHost) {
         section._lanSetHost(opts.host);
       }
+      ensureAutoConnect({ force: false });
     },
   });
 
@@ -1233,7 +2144,7 @@
     title: "Share&Drop 파일공유",
     shortTitle: "Share&Drop",
     subtitle:
-      "허브 방(로컬 1GB · 클라우드 200MB) 또는 서버 없는 P2P(최대 1GB) 스트리밍 파일 전송·채팅",
+      "이더넷 자동 허브(최대 1GB) · 기본 클라우드(200MB) · 서버 없는 P2P 스트리밍 파일 전송·채팅",
     group: "network",
     icon: "share2",
     keywords: [
@@ -1250,30 +2161,36 @@
       if (opts && opts.dropMode && typeof switchDropModeFn === "function") {
         switchDropModeFn(opts.dropMode);
       }
+      if (!opts || opts.dropMode !== "p2p") {
+        ensureAutoConnect({ force: false });
+      }
     },
     mount(root, { buildToolHeader, wireToolHeader }) {
       const env = App.detectAppEnvironment();
       const lastRoom = App.storage.get(App.STORAGE_KEYS.lanLastRoom, "");
-      const defaultMode = env.needsWss && !hub.connected ? "p2p" : "hub";
+      const defaultMode = "hub";
 
       root.innerHTML = `
         ${buildToolHeader(this, {
           extraActionsHtml: `<button type="button" class="btn btn-sm" id="btn-drop-goto-center">${Icons.svg("wifi", "svg-ic-sm")} 통합 입장 센터</button>`,
           helpHtml:
-            "<div><strong>두 가지 모드</strong>: ① <strong>허브 방 모드</strong>는 로컬 PC IP·EXE·클라우드 서버에서 여러 명이 방으로 모여 전송합니다. ② <strong>서버 없는 P2P (WebRTC)</strong>는 서버/EXE 없이 GitHub.io에서도 초대·응답 코드 교환만으로 브라우저끼리 직접 대용량 파일·채팅을 주고받습니다.</div>",
+            "<div><strong>자동 연결</strong>: 로컬/이더넷 환경에서는 같은 망 허브로, 인터넷 환경에서는 기본 클라우드(<code>good-etc-hub.onrender.com</code>)로 자동 연결됩니다. 아래 <strong>빠른 공유방 열기</strong> 또는 열린 방 칩을 눌러 바로 파일을 주고받으세요. 서버를 전혀 거치지 않으려면 <strong>서버 없는 P2P</strong> 탭을 이용하세요.</div>",
         })}
 
         <div class="pill-tabs" id="drop-mode-tabs">
-          <button type="button" class="pill-tab ${defaultMode === "hub" ? "is-active" : ""}" data-drop-mode="hub">${Icons.svg("wifi", "svg-ic-sm")} 허브 방 모드 (로컬 · 클라우드)</button>
+          <button type="button" class="pill-tab ${defaultMode === "hub" ? "is-active" : ""}" data-drop-mode="hub">${Icons.svg("wifi", "svg-ic-sm")} 허브 방 모드 (이더넷 자동 · 클라우드)</button>
           <button type="button" class="pill-tab ${defaultMode === "p2p" ? "is-active" : ""}" data-drop-mode="p2p">${Icons.svg("bolt", "svg-ic-sm")} 서버 없는 P2P 직접 연결 (WebRTC)</button>
         </div>
 
         <!-- Mode A: Hub Room Share&Drop -->
         <div id="drop-pane-hub" class="${defaultMode === "hub" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:14px;flex:1;">
           <div class="stat-strip">
-            <span class="badge" id="drop-hub-badge">허브 미연결</span>
+            <span class="badge" id="drop-hub-badge">허브 연결 준비 중...</span>
             <span class="badge" id="drop-room-badge">방 미입장</span>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-drop-quick-start">${Icons.svg("bolt", "svg-ic-sm")} 1클릭 빠른 공유방 열기</button>
           </div>
+
+          <div id="drop-quick-rooms" class="drop-quick-rooms hidden"></div>
 
           <div class="pane-box">
             <div class="form-grid-2">
@@ -1528,14 +2445,56 @@
         const limit = getHubFileLimit();
         const limitLabel = root.querySelector("#drop-zone-limit-label");
         if (limitLabel) limitLabel.textContent = limit.label;
-        hubBadge.className = `badge ${hub.connected ? "badge-ok" : "badge-warn"}`;
+        hubBadge.className = `badge ${hub.connected ? "badge-ok" : hub.connecting ? "badge-warn" : ""}`;
+        const dispHost = hub.endpoint ? getDisplayHubHost(hub.endpoint) : "";
         hubBadge.textContent = hub.connected
-          ? `허브 연결됨 (${hub.endpoint?.display || ""})`
-          : "허브 미연결 (입장 센터에서 연결)";
+          ? `허브 연결됨 (${hub.hostName && hub.hostName !== dispHost ? `${hub.hostName} · ` : ""}${dispHost})`
+          : hub.connecting
+            ? hub.statusText
+            : "허브 미연결 (자동 연결 대기)";
         roomBadge.className = `badge ${hub.currentRoom ? "badge-info" : ""}`;
         roomBadge.textContent = hub.currentRoom
           ? `방: ${hub.currentRoom.name} (${hub.currentRoom.id}) · ${hub.participants.length}명`
           : "방 미입장";
+        const quickRoomsEl = root.querySelector("#drop-quick-rooms");
+        if (quickRoomsEl) {
+          const dropRooms = hub.rooms.filter((r) => r.feature === "drop");
+          if (hub.connected && dropRooms.length) {
+            quickRoomsEl.classList.remove("hidden");
+            quickRoomsEl.innerHTML =
+              '<span class="drop-quick-rooms-label">열린 공유방 바로 입장:</span>' +
+              dropRooms
+                .map((r) => {
+                  const isCur = hub.currentRoom?.id === r.id;
+                  const cnt = r.participants?.length ?? r.count ?? 0;
+                  return `<button type="button" class="btn btn-sm ${isCur ? "btn-primary" : ""}" data-quick-drop-join="${App.escapeHtml(r.id)}" data-quick-drop-locked="${r.locked ? "1" : "0"}">${App.escapeHtml(r.name || r.id)} (${cnt}명)${r.locked ? " 🔒" : ""}${isCur ? " · 입장 중" : ""}</button>`;
+                })
+                .join("");
+            quickRoomsEl
+              .querySelectorAll("[data-quick-drop-join]")
+              .forEach((btn) => {
+                btn.onclick = async () => {
+                  const rid = btn.dataset.quickDropJoin;
+                  if (hub.currentRoom?.id === rid) return;
+                  let pin = "";
+                  if (btn.dataset.quickDropLocked === "1") {
+                    const ans = await UI.showPrompt(
+                      "PIN 입력",
+                      "이 공유방의 PIN을 입력하세요.",
+                      "",
+                    );
+                    if (ans === null) return;
+                    pin = ans.trim();
+                  }
+                  hub.lastJoinedDropPin = pin;
+                  hubSend({ type: "join_room", roomId: rid, pin });
+                };
+              });
+          } else {
+            quickRoomsEl.classList.add("hidden");
+            quickRoomsEl.innerHTML = "";
+          }
+        }
         dropZone.classList.toggle(
           "is-disabled",
           !(hub.connected && hub.currentRoom),
@@ -1581,10 +2540,56 @@
 
       root.querySelector("#btn-drop-goto-center").onclick = () =>
         UI.openTool("lanCenter");
-      root.querySelector("#btn-drop-create").onclick = () => {
-        if (!hub.connected) {
+
+      const waitForHubReady = async () => {
+        if (hub.connected) return true;
+        await ensureAutoConnect({ force: true });
+        for (let i = 0; i < 30; i += 1) {
+          if (hub.connected) return true;
+          if (!hub.connecting) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return hub.connected;
+      };
+
+      root
+        .querySelector("#btn-drop-quick-start")
+        ?.addEventListener("click", async () => {
+          const ok = await waitForHubReady();
+          if (!ok) {
+            UI.showToast(
+              "허브에 자동 연결하지 못했습니다. 통합 입장 센터에서 서버를 확인해 주세요.",
+              "warn",
+            );
+            UI.openTool("lanCenter");
+            return;
+          }
+          const openDrop = hub.rooms.find(
+            (r) => r.feature === "drop" && !r.locked,
+          );
+          if (openDrop && hub.currentRoom?.id !== openDrop.id) {
+            hubSend({ type: "join_room", roomId: openDrop.id, pin: "" });
+            UI.showToast(
+              `열려 있는 '${openDrop.name}' 방에 바로 입장했습니다!`,
+              "success",
+            );
+            return;
+          }
+          const roomName =
+            root.querySelector("#drop-room-name").value.trim() || "빠른 공유방";
+          hubSend({
+            type: "create_room",
+            name: roomName,
+            pin: "",
+            feature: "drop",
+          });
+        });
+
+      root.querySelector("#btn-drop-create").onclick = async () => {
+        const ok = await waitForHubReady();
+        if (!ok) {
           UI.showToast(
-            "먼저 통합 입장 센터에서 허브 서버에 연결하세요.",
+            "허브에 연결되지 않았습니다. 통합 입장 센터에서 연결을 확인하세요.",
             "warn",
           );
           UI.openTool("lanCenter");
@@ -1597,10 +2602,11 @@
           feature: "drop",
         });
       };
-      root.querySelector("#btn-drop-join").onclick = () => {
-        if (!hub.connected) {
+      root.querySelector("#btn-drop-join").onclick = async () => {
+        const ok = await waitForHubReady();
+        if (!ok) {
           UI.showToast(
-            "먼저 통합 입장 센터에서 허브 서버에 연결하세요.",
+            "허브에 연결되지 않았습니다. 통합 입장 센터에서 연결을 확인하세요.",
             "warn",
           );
           UI.openTool("lanCenter");
@@ -1611,10 +2617,12 @@
           UI.showToast("입장할 방 ID를 입력하세요.", "warn");
           return;
         }
+        const pin = root.querySelector("#drop-room-pin").value.trim();
+        hub.lastJoinedDropPin = pin;
         hubSend({
           type: "join_room",
           roomId: rid,
-          pin: root.querySelector("#drop-room-pin").value.trim(),
+          pin,
         });
       };
       root.querySelector("#btn-drop-copy-link").onclick = async () => {
@@ -1864,8 +2872,20 @@
       p2p.listeners.add(renderP2p);
       renderHubDrop();
       renderP2p();
+      ensureAutoConnect({ force: false });
     },
   });
 
-  window.GoodEtcLanHub = { hub, p2p, connectHub, disconnectHub, closeP2p };
+  window.GoodEtcLanHub = {
+    hub,
+    mesh,
+    p2p,
+    connectHub,
+    connectToNode,
+    disconnectHub,
+    closeP2p,
+    ensureAutoConnect,
+    refreshLanPeers,
+    scanEthernetSubnet,
+  };
 })();

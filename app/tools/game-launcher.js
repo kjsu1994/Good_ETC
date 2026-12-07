@@ -95,9 +95,25 @@
       "포트리스",
       "아케이드",
     ],
+    onActivate() {
+      window.GoodEtcLanHub?.ensureAutoConnect?.({ force: false });
+    },
     mount(root, { buildToolHeader, wireToolHeader }) {
       const env = App.detectAppEnvironment();
       const savedCloud = App.getCloudHubHost();
+      const activeHub = App.getActiveLanHub();
+      const initHost =
+        activeHub && (!env.needsWss || activeHub.isSecure)
+          ? activeHub.host
+          : env.needsWss
+            ? savedCloud
+            : env.defaultHost || "127.0.0.1";
+      const initPort =
+        activeHub && (!env.needsWss || activeHub.isSecure)
+          ? activeHub.port
+          : env.needsWss
+            ? "443"
+            : env.defaultPort || "7000";
       const catalog = getCatalog();
       let selectedGame = catalog[0]?.id || "arena";
 
@@ -108,18 +124,20 @@
             <button type="button" class="btn btn-sm" id="btn-game-goto-lan">${Icons.svg("wifi", "svg-ic-sm")} 통합 입장 센터</button>
           `,
           helpHtml:
-            "<div><strong>혼자하기</strong>는 서버 없이 지금 바로 시작됩니다. <strong>함께하기(멀티)</strong>를 누르면 방 만들기·방 입장 화면이 바로 열리며, GitHub Pages에서는 기본 클라우드 서버(<code>good-etc-hub.onrender.com</code>)로, 로컬 LAN에서는 내 PC 서버(포트 7000)로 자동 연결됩니다.</div>",
+            "<div><strong>혼자하기</strong>는 서버 없이 지금 바로 시작됩니다. <strong>함께하기(멀티)</strong>는 통합 입장 센터의 <strong>이더넷 자동 합류 허브</strong> 또는 인터넷 <strong>기본 클라우드 서버(<code>good-etc-hub.onrender.com</code>)</strong>를 자동으로 이어받아 방 만들기·참가 화면을 엽니다.</div>",
         })}
 
         <div class="stat-strip">
           <span class="badge ${env.badgeClass}">${App.escapeHtml(env.label)}</span>
           <span class="badge badge-ok">8종 게임 준비 완료</span>
-          <span class="badge badge-info">${
+          <span class="badge badge-info" id="game-hub-badge">${
             env.needsWss
-              ? `멀티 기본 서버: ${App.escapeHtml(savedCloud)}`
-              : `로컬 멀티 서버: ${App.escapeHtml(env.defaultHost || "127.0.0.1")}:${App.escapeHtml(env.defaultPort || "7000")}`
+              ? `멀티 기본 서버: ${App.escapeHtml(initHost)}`
+              : `멀티 자동 허브: ${App.escapeHtml(initHost)}:${App.escapeHtml(initPort)}`
           }</span>
         </div>
+
+        <div id="game-live-rooms" class="drop-quick-rooms hidden"></div>
 
         <div class="game-deck-grid" id="game-deck-grid"></div>
 
@@ -138,29 +156,29 @@
         </div>
 
         <details class="details-card">
-          <summary>⚙ 멀티 서버 주소 변경 · 로컬 PC 방화벽(.bat) 설정</summary>
+          <summary>⚙ 멀티 서버 주소 변경 · 로컬 이더넷 방화벽(.bat TCP 7000 + UDP 47000)</summary>
           <div style="display:flex;flex-direction:column;gap:12px;">
             <div class="form-grid-2">
               <div>
-                <label class="setting-label"><span>멀티 서버 호스트 (필요 시 수정)</span></label>
-                <input id="game-host-in" class="field is-mono" value="${App.escapeHtml(env.needsWss ? savedCloud : env.defaultHost || "127.0.0.1")}" placeholder="good-etc-hub.onrender.com" />
+                <label class="setting-label"><span>멀티 서버 호스트 (자동 동기화 · 필요 시 수정)</span></label>
+                <input id="game-host-in" class="field is-mono" value="${App.escapeHtml(initHost)}" placeholder="good-etc-hub.onrender.com" />
               </div>
               <div>
                 <label class="setting-label"><span>포트 (로컬 7000, 클라우드 443)</span></label>
-                <input id="game-port-in" class="field is-mono" value="${App.escapeHtml(env.needsWss ? "443" : env.defaultPort || "7000")}" />
+                <input id="game-port-in" class="field is-mono" value="${App.escapeHtml(initPort)}" />
               </div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-sm" id="btn-game-wake">${Icons.svg("activity", "svg-ic-sm")} 서버 상태 확인</button>
-              <button type="button" class="btn btn-sm" id="btn-game-save-host">${Icons.svg("cloud", "svg-ic-sm")} 기본값 저장</button>
+              <button type="button" class="btn btn-sm" id="btn-game-save-host">${Icons.svg("cloud", "svg-ic-sm")} 클라우드 기본값 저장</button>
             </div>
             <hr style="border:0;border-top:1px solid var(--border-1);margin:2px 0;" />
-            <div style="font-size:0.82rem;font-weight:800;color:var(--text-2);">로컬 LAN 직접 호스팅용 Windows 방화벽 허용 (.bat)</div>
+            <div style="font-size:0.82rem;font-weight:800;color:var(--text-2);">이더넷 자동 탐지 · 호스팅용 Windows 방화벽 허용 (.bat — TCP 7000 + UDP 47000)</div>
             <div class="form-grid-2">
-              <input id="fw-rule-name" class="field" value="GoodETC_Game_7000" placeholder="방화벽 규칙명" />
+              <input id="fw-rule-name" class="field" value="GoodETC_LAN" placeholder="방화벽 규칙명" />
               <input id="fw-remote-ip" class="field is-mono" placeholder="허용 IP 제한 (비우면 전체 허용)" />
             </div>
-            <pre id="fw-cmd-out" class="code-output" style="min-height:84px;"></pre>
+            <pre id="fw-cmd-out" class="code-output" style="min-height:96px;"></pre>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-sm" id="btn-fw-copy">${Icons.svg("copy", "svg-ic-sm")} 명령 복사</button>
               <button type="button" class="btn btn-sm" id="btn-fw-dl">${Icons.svg("download", "svg-ic-sm")} .bat 파일 저장</button>
@@ -174,12 +192,69 @@
       const nameSpan = root.querySelector("#game-selected-name");
       const descSpan = root.querySelector("#game-selected-desc");
       const multiBtn = root.querySelector("#btn-game-multi");
+      const hubBadge = root.querySelector("#game-hub-badge");
+      const liveRoomsEl = root.querySelector("#game-live-rooms");
       const hostEl = root.querySelector("#game-host-in");
       const portEl = root.querySelector("#game-port-in");
       const statusEl = root.querySelector("#game-status-msg");
       const ruleEl = root.querySelector("#fw-rule-name");
       const remoteIpEl = root.querySelector("#fw-remote-ip");
       const fwOut = root.querySelector("#fw-cmd-out");
+
+      function syncFromSharedHub(info) {
+        if (!info || !info.host) return;
+        if (env.needsWss && !info.isSecure) return;
+        if (document.activeElement !== hostEl) hostEl.value = info.host;
+        if (document.activeElement !== portEl) portEl.value = info.port;
+        if (hubBadge) {
+          hubBadge.className = `badge ${info.connected ? "badge-ok" : "badge-info"}`;
+          hubBadge.textContent = info.isSecure
+            ? `클라우드 허브${info.connected ? " 연결됨" : ""}: ${info.host}`
+            : `이더넷 자동 허브${info.connected ? " 연결됨" : ""}: ${info.hostName && info.hostName !== info.host ? `${info.hostName} · ` : ""}${info.host}:${info.port}`;
+        }
+        updateFirewallCmd();
+      }
+
+      function renderLiveGameRooms() {
+        if (!liveRoomsEl) return;
+        const lanHub = window.GoodEtcLanHub?.hub;
+        const gameRooms = (lanHub?.rooms || []).filter(
+          (r) => r.feature && r.feature !== "drop",
+        );
+        if (!lanHub?.connected || !gameRooms.length) {
+          liveRoomsEl.classList.add("hidden");
+          liveRoomsEl.innerHTML = "";
+          return;
+        }
+        liveRoomsEl.classList.remove("hidden");
+        liveRoomsEl.innerHTML =
+          '<span class="drop-quick-rooms-label">열린 멀티 게임 방 바로 입장:</span>' +
+          gameRooms
+            .map((r) => {
+              const gInfo = catalog.find((g) => g.id === r.feature);
+              const cnt = r.participants?.length ?? r.count ?? 0;
+              return `<button type="button" class="btn btn-sm btn-primary" data-quick-game-room="${App.escapeHtml(r.id)}" data-quick-game-feat="${App.escapeHtml(r.feature)}">${App.escapeHtml(gInfo?.title || r.feature)} · ${App.escapeHtml(r.name || r.id)} (${cnt}명)</button>`;
+            })
+            .join("");
+        liveRoomsEl
+          .querySelectorAll("[data-quick-game-room]")
+          .forEach((btn) => {
+            btn.onclick = () => {
+              const rid = btn.dataset.quickGameRoom;
+              const feat = btn.dataset.quickGameFeat || "arena";
+              const base = `${App.gameBaseDirHref()}index.html`;
+              const params = new URLSearchParams();
+              if (feat !== "arena") params.set("game", feat);
+              params.set("mode", "multi");
+              if (feat === "fortress") params.set("role", "client");
+              params.set("room", rid);
+              const srv = getServerParam();
+              if (srv) params.set("server", srv);
+              params.set("auto", "1");
+              openUrl(`${base}?${params.toString()}`);
+            };
+          });
+      }
 
       function renderDeck() {
         deckEl.innerHTML = catalog
@@ -227,10 +302,14 @@
 
       function updateFirewallCmd() {
         const port = portEl.value.trim() || "7000";
-        const rule = ruleEl.value.trim() || `GoodETC_Game_${port}`;
+        const rule = ruleEl.value.trim() || `GoodETC_LAN_${port}`;
         const rip = remoteIpEl.value.trim();
-        const ipClause = rip ? ` remoteip=${rip}` : "";
-        fwOut.textContent = `@echo off\nnetsh advfirewall firewall delete rule name="${rule}" >nul 2>&1\nnetsh advfirewall firewall add rule name="${rule}" dir=in action=allow protocol=TCP localport=${port}${ipClause}\necho 방화벽 규칙 [${rule}] (TCP ${port}) 적용 완료!\npause`;
+        fwOut.textContent = App.buildFirewallBatScript(
+          port,
+          rule,
+          rip,
+          String(window.GoodEtcLanHub?.mesh?.udpPort || 47000),
+        );
       }
 
       root.querySelector("#btn-game-solo").onclick = () => {
@@ -258,7 +337,7 @@
         const params = new URLSearchParams();
         params.set("lobby", "1");
         const srv = getServerParam();
-        if (srv && env.needsWss) params.set("server", srv);
+        if (srv) params.set("server", srv);
         openUrl(`${base}?${params.toString()}`);
       };
 
@@ -305,8 +384,18 @@
       [portEl, ruleEl, remoteIpEl].forEach((el) =>
         el.addEventListener("input", updateFirewallCmd),
       );
+      window.addEventListener("goodetc:lan-hub-changed", (ev) => {
+        if (ev?.detail) syncFromSharedHub(ev.detail);
+        renderLiveGameRooms();
+      });
+      if (window.GoodEtcLanHub?.hub?.listeners) {
+        window.GoodEtcLanHub.hub.listeners.add(renderLiveGameRooms);
+      }
       renderDeck();
+      if (activeHub) syncFromSharedHub(activeHub);
+      renderLiveGameRooms();
       updateFirewallCmd();
+      window.GoodEtcLanHub?.ensureAutoConnect?.({ force: false });
 
       if (window.GoodEtcContextMenu && !root._gameCtxWired) {
         root._gameCtxWired = true;

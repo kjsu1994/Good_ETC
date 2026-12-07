@@ -527,11 +527,98 @@ assert(
   "AI search_memos tool failed.",
 );
 
+// 7h. Zero-Conf Ethernet LAN Mesh & Cloud Auto-Connect helpers (real state.js VM)
+const stateStore = new Map();
+const stateWin = {
+  location: {
+    protocol: "http:",
+    hostname: "127.0.0.1",
+    port: "7000",
+    origin: "http://127.0.0.1:7000",
+    href: "http://127.0.0.1:7000/index.html",
+    search: "",
+  },
+  localStorage: {
+    getItem: (k) => (stateStore.has(k) ? stateStore.get(k) : null),
+    setItem: (k, v) => stateStore.set(k, String(v)),
+    removeItem: (k) => stateStore.delete(k),
+  },
+  addEventListener: () => {},
+  dispatchEvent: () => {},
+  matchMedia: () => ({ matches: false }),
+};
+const stateDoc = {
+  documentElement: {
+    setAttribute: () => {},
+    style: { setProperty: () => {} },
+  },
+  body: { classList: { toggle: () => {} } },
+};
+new Function("window", "document", "localStorage", "CustomEvent", stateSource)(
+  stateWin,
+  stateDoc,
+  stateWin.localStorage,
+  function CustomEvent(type, init) {
+    this.type = type;
+    this.detail = init?.detail;
+  },
+);
+assert(
+  stateWin.GoodEtcApp.isPrivateLanHost("169.254.12.34") === true &&
+    stateWin.GoodEtcApp.isPrivateLanHost("192.168.0.14") === true &&
+    stateWin.GoodEtcApp.isPrivateLanHost("10.0.1.5") === true &&
+    stateWin.GoodEtcApp.isPrivateLanHost("good-etc-hub.onrender.com") === false,
+  "isPrivateLanHost APIPA/RFC1918/Cloud classification failed.",
+);
+assert(
+  stateWin.GoodEtcApp.getCloudHubHost() === "good-etc-hub.onrender.com",
+  "Default cloud hub host mismatch.",
+);
+assert(
+  stateWin.GoodEtcApp.getLanAutoConnect() === true,
+  "Default lanAutoConnect should be true.",
+);
+stateWin.GoodEtcApp.setLanAutoConnect(false);
+assert(
+  stateWin.GoodEtcApp.getLanAutoConnect() === false,
+  "setLanAutoConnect(false) failed.",
+);
+stateWin.GoodEtcApp.setLanAutoConnect(true);
+const activeSaved = stateWin.GoodEtcApp.setActiveLanHub({
+  host: "192.168.0.14",
+  port: "7000",
+  hostName: "DEV-PC-A",
+  isSecure: false,
+  connected: true,
+  source: "ethernet-auto",
+});
+assert(
+  activeSaved &&
+    activeSaved.wsOrigin === "ws://192.168.0.14:7000" &&
+    stateWin.GoodEtcApp.getActiveLanHub().hostName === "DEV-PC-A",
+  "setActiveLanHub/getActiveLanHub failed.",
+);
+const fwBat = stateWin.GoodEtcApp.buildFirewallBatScript(
+  "7000",
+  "GoodETC_LAN",
+  "",
+  "47000",
+);
+assert(
+  fwBat.includes("protocol=TCP localport=7000") &&
+    fwBat.includes("protocol=UDP localport=47000"),
+  "buildFirewallBatScript must include both TCP 7000 and UDP 47000.",
+);
+
 // 8. Verify key runtime & environment-guide markers exist across app modules
 [
   "detectAppEnvironment",
   "parseNetworkEndpoint",
   "goodetc:storage-synced",
+  "goodetc:lan-hub-changed",
+  "ensureAutoConnect",
+  "refreshLanPeers",
+  "scanEthernetSubnet",
   "env-guide-grid",
   "cloudflared tunnel",
   "apiDirectRequest",

@@ -47,6 +47,9 @@
     patternPrefix: "analysis_pattern_",
     timelinePrefix: "analysis_timeline_",
     cloudHubHost: "goodetc_cloud_hub_host_v1",
+    lanAutoConnect: "goodetc_lan_auto_connect_v1",
+    lanLastHub: "goodetc_lan_last_hub_v1",
+    lanActiveHub: "goodetc_lan_active_hub_v1",
   };
 
   // Built-in default Render cloud hub domain for GitHub Pages users (editable in UI)
@@ -293,9 +296,31 @@
 
   function gameIsLauncherShell() {
     const params = gameLauncherParams();
+    const flag = String(params.get("launcher") || "").toLowerCase();
     return (
-      params.get("launcher") === "1" ||
+      flag === "1" ||
+      flag === "exe" ||
+      Boolean(window.GOOD_ETC_LAUNCHER_CONFIG?.launcher === "exe") ||
       Boolean(window.pywebview && window.pywebview.api)
+    );
+  }
+
+  function isPrivateLanHost(hostname) {
+    const host = String(hostname || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^\[/, "")
+      .replace(/\]$/, "");
+    return (
+      !host ||
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host.startsWith("127.") ||
+      host.startsWith("192.168.") ||
+      host.startsWith("10.") ||
+      host.startsWith("169.254.") ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
     );
   }
 
@@ -313,15 +338,16 @@
     const isFile = proto === "file:";
     const isHttps = proto === "https:";
     const isGithubPages = isGithubPagesHost(host);
-    const isLocalHost =
-      !host ||
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host.startsWith("192.168.") ||
-      host.startsWith("10.") ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+    const isLocalHost = isPrivateLanHost(host);
     const isLauncherShell = gameIsLauncherShell();
+    const launcherCfg = window.GOOD_ETC_LAUNCHER_CONFIG || null;
+    const params = gameLauncherParams();
+    const launcherLanIp = String(
+      launcherCfg?.gameHost || params.get("gameHost") || "",
+    ).trim();
+    const launcherPort = String(
+      launcherCfg?.gamePort || params.get("gamePort") || "",
+    ).trim();
 
     let mode = "lan-http";
     let label = "로컬 / 사내망 HTTP";
@@ -344,9 +370,20 @@
       badgeClass = "badge-info";
     }
 
-    const defaultHost = isFile || isGithubPages || !host ? "127.0.0.1" : host;
-    const defaultPort = port || (isHttps && !isLocalHost ? "443" : "7000");
+    const defaultHost = isLauncherShell
+      ? launcherLanIp || host || "127.0.0.1"
+      : isFile || isGithubPages || !host
+        ? "127.0.0.1"
+        : host;
+    const defaultPort =
+      launcherPort || port || (isHttps && !isLocalHost ? "443" : "7000");
     const needsWss = isHttps && !isLocalHost;
+    const localApiBase =
+      !isFile && isLocalHost && window.location.origin
+        ? window.location.origin
+        : isLauncherShell
+          ? `http://127.0.0.1:${defaultPort}`
+          : "";
 
     return {
       mode,
@@ -366,6 +403,7 @@
       canDirectLanWs: !needsWss,
       defaultHost,
       defaultPort,
+      localApiBase,
     };
   }
 
@@ -693,6 +731,121 @@
     }
   }
 
+  function getLanAutoConnect() {
+    const raw = storage.get(STORAGE_KEYS.lanAutoConnect, "");
+    if (raw === "0" || raw === "false") return false;
+    return true;
+  }
+
+  function setLanAutoConnect(enabled) {
+    const next = Boolean(enabled);
+    storage.set(STORAGE_KEYS.lanAutoConnect, next ? "1" : "0");
+    window.dispatchEvent(
+      new CustomEvent("goodetc:lan-autoconnect-changed", {
+        detail: { enabled: next },
+      }),
+    );
+    return next;
+  }
+
+  function getLastLanHub() {
+    const saved = storage.getJson(STORAGE_KEYS.lanLastHub, null);
+    if (!saved || typeof saved !== "object" || !saved.host) return null;
+    return {
+      host: String(saved.host || "").trim(),
+      port: String(saved.port || "7000").trim(),
+      hostName: String(saved.hostName || "").trim(),
+      isSecure: Boolean(saved.isSecure),
+    };
+  }
+
+  function setLastLanHub(info) {
+    if (!info || !info.host) {
+      storage.remove(STORAGE_KEYS.lanLastHub);
+      return null;
+    }
+    const clean = {
+      host: String(info.host || "").trim(),
+      port: String(info.port || (info.isSecure ? "443" : "7000")).trim(),
+      hostName: String(info.hostName || "").trim(),
+      isSecure: Boolean(info.isSecure),
+      updatedAt: Date.now(),
+    };
+    storage.setJson(STORAGE_KEYS.lanLastHub, clean);
+    return clean;
+  }
+
+  function getActiveLanHub() {
+    const saved = storage.getJson(STORAGE_KEYS.lanActiveHub, null);
+    if (!saved || typeof saved !== "object" || !saved.host) return null;
+    return {
+      host: String(saved.host || "").trim(),
+      port: String(saved.port || (saved.isSecure ? "443" : "7000")).trim(),
+      hostName: String(saved.hostName || "").trim(),
+      isSecure: Boolean(saved.isSecure),
+      wsOrigin: String(saved.wsOrigin || "").trim(),
+      connected: Boolean(saved.connected),
+      source: String(saved.source || "").trim(),
+    };
+  }
+
+  function setActiveLanHub(info) {
+    if (!info || !info.host) {
+      storage.remove(STORAGE_KEYS.lanActiveHub);
+      window.dispatchEvent(
+        new CustomEvent("goodetc:lan-hub-changed", { detail: null }),
+      );
+      return null;
+    }
+    const isSecure = Boolean(info.isSecure);
+    const port = String(info.port || (isSecure ? "443" : "7000")).trim();
+    const host = String(info.host || "").trim();
+    const omitPort =
+      (isSecure && port === "443") || (!isSecure && port === "80");
+    const wsOrigin =
+      String(info.wsOrigin || "").trim() ||
+      `${isSecure ? "wss" : "ws"}://${host}${omitPort ? "" : `:${port}`}`;
+    const clean = {
+      host,
+      port,
+      hostName: String(info.hostName || host).trim(),
+      isSecure,
+      wsOrigin,
+      connected: Boolean(info.connected),
+      source: String(info.source || "manual").trim(),
+      updatedAt: Date.now(),
+    };
+    storage.setJson(STORAGE_KEYS.lanActiveHub, clean);
+    window.dispatchEvent(
+      new CustomEvent("goodetc:lan-hub-changed", { detail: clean }),
+    );
+    return clean;
+  }
+
+  function buildFirewallBatScript(
+    portRaw = "7000",
+    ruleRaw = "GoodETC_LAN",
+    remoteIpRaw = "",
+    udpPortRaw = "47000",
+  ) {
+    const port = String(portRaw || "7000").trim() || "7000";
+    const udpPort = String(udpPortRaw || "47000").trim() || "47000";
+    const baseRule = String(ruleRaw || `GoodETC_LAN_${port}`).trim();
+    const rip = String(remoteIpRaw || "").trim();
+    const ipClause = rip ? ` remoteip=${rip}` : "";
+    return [
+      "@echo off",
+      "chcp 65001 >nul",
+      `netsh advfirewall firewall delete rule name="${baseRule}" >nul 2>&1`,
+      `netsh advfirewall firewall delete rule name="${baseRule}_TCP" >nul 2>&1`,
+      `netsh advfirewall firewall delete rule name="${baseRule}_UDP" >nul 2>&1`,
+      `netsh advfirewall firewall add rule name="${baseRule}_TCP" dir=in action=allow protocol=TCP localport=${port}${ipClause}`,
+      `netsh advfirewall firewall add rule name="${baseRule}_UDP" dir=in action=allow protocol=UDP localport=${udpPort}${ipClause}`,
+      `echo [Good ETC] 방화벽 허용 완료! (TCP ${port} 허브/게임/공유 + UDP ${udpPort} 이더넷 자동탐지)`,
+      "pause",
+    ].join("\r\n");
+  }
+
   window.GoodEtcApp = {
     STORAGE_KEYS,
     DEFAULT_CLOUD_HUB_HOST,
@@ -712,12 +865,20 @@
     normalizeUrl,
     gameLauncherParams,
     gameIsLauncherShell,
+    isPrivateLanHost,
     isGithubPagesHost,
     detectAppEnvironment,
     gameBaseDirHref,
     parseNetworkEndpoint,
     getCloudHubHost,
     setCloudHubHost,
+    getLanAutoConnect,
+    setLanAutoConnect,
+    getLastLanHub,
+    setLastLanHub,
+    getActiveLanHub,
+    setActiveLanHub,
+    buildFirewallBatScript,
     wakeCloudServer,
     getTheme,
     applyTheme,

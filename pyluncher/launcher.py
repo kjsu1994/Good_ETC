@@ -29,7 +29,7 @@ APP_ROOT = resource_root()
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from game.server import ArenaServer
+from game.server import ArenaServer, get_primary_lan_ip
 
 
 APP_TITLE = "IMT Dashboard v5.0"
@@ -44,14 +44,7 @@ def safe_print(message: str, *, error: bool = False) -> None:
 
 
 def local_ip() -> str:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock.connect(("8.8.8.8", 80))
-        return sock.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
-    finally:
-        sock.close()
+    return get_primary_lan_ip()
 
 
 class LauncherServer:
@@ -153,6 +146,7 @@ class LauncherServer:
         self.stop_event = asyncio.Event()
         arena = ArenaServer(game_root=self.game_root, home_path=self.home_path)
         server = await self._start_http_server(arena)
+        await arena.start_lan_discovery(self.port)
         self.prepare_home_view()
         arena.home_path = self.runtime_home_path or self.home_path
         loop_task = asyncio.create_task(arena.game_loop())
@@ -164,6 +158,7 @@ class LauncherServer:
             server.close()
             await server.wait_closed()
             arena.running = False
+            await arena.stop_lan_discovery()
             loop_task.cancel()
             try:
                 await loop_task
