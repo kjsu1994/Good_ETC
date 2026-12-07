@@ -122,6 +122,36 @@ test("game/server.py HTTP static serving, MIME types, Cache-Control, LAN info & 
     },
   );
 
+  await t.test(
+    "serves Boiler Room .rad with HTTP Range (206 Partial Content), Accept-Ranges & 24h Cache-Control",
+    async () => {
+      const radUrl = `${base}/screensaver/boiler-room/${encodeURIComponent("Spirited Away Boiler Room-lod.rad")}`;
+      const headRes = await fetch(radUrl, { method: "HEAD" });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get("accept-ranges"), "bytes");
+      assert.match(
+        headRes.headers.get("cache-control") || "",
+        /max-age=86400/i,
+      );
+      const totalLen = Number(headRes.headers.get("content-length") || "0");
+      assert.ok(
+        totalLen > 10_000_000,
+        `Expected >10MB .rad file, got ${totalLen}`,
+      );
+
+      const rangeRes = await fetch(radUrl, {
+        headers: { Range: "bytes=0-1023" },
+      });
+      assert.equal(rangeRes.status, 206);
+      assert.equal(
+        rangeRes.headers.get("content-range"),
+        `bytes 0-1023/${totalLen}`,
+      );
+      const buf = new Uint8Array(await rangeRes.arrayBuffer());
+      assert.equal(buf.byteLength, 1024);
+    },
+  );
+
   await t.test("returns LAN peers JSON on /api/lan/peers", async () => {
     const res = await fetch(`${base}/api/lan/peers`);
     assert.equal(res.status, 200);

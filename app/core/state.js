@@ -878,7 +878,10 @@
   }
 
   const DEFAULT_SCREENSAVER_PREFS = {
+    scene: "papertrails",
     autoWalk: true,
+    autoOrbit: true,
+    boilerBlaze: false,
     showClock: true,
     quality: "low",
     mute: true,

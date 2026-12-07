@@ -38,6 +38,8 @@ STATIC_MIME_TYPES: dict[str, str] = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
     ".glb": "model/gltf-binary",
+    ".rad": "application/octet-stream",
+    ".bin": "application/octet-stream",
     ".wasm": "application/wasm",
 }
 
@@ -4272,7 +4274,7 @@ class ArenaServer:
             await self.handle_rpg_save_api(writer, method, body)
             return
 
-        await self.serve_static(writer, method, path)
+        await self.serve_static(writer, method, path, headers)
 
     def parse_headers(self, request: bytes) -> tuple[tuple[str, str, str] | None, dict[str, str]]:
         text = request.decode("iso-8859-1", "replace")
@@ -4441,7 +4443,11 @@ class ArenaServer:
             }
 
     async def serve_static(
-        self, writer: asyncio.StreamWriter, method: str, request_path: str
+        self,
+        writer: asyncio.StreamWriter,
+        method: str,
+        request_path: str,
+        headers: dict[str, str] | None = None,
     ) -> None:
         parsed = urlparse(request_path)
         path = unquote(parsed.path)
@@ -4496,19 +4502,26 @@ class ArenaServer:
             await self.write_response(writer, 404, b"Not found", "text/plain")
             return
 
-        body = b"" if method.upper() == "HEAD" else file_path.read_bytes()
+        file_size = file_path.stat().st_size
         content_type = (
             STATIC_MIME_TYPES.get(file_path.suffix.lower())
             or mimetypes.guess_type(file_path.name)[0]
             or "application/octet-stream"
         )
-        is_ss_asset = path.startswith("/screensaver/papertrails/") and file_path.suffix.lower() in {
+        is_ss_asset = (
+            path.startswith("/screensaver/papertrails/")
+            or path.startswith("/screensaver/boiler-room/")
+        ) and file_path.suffix.lower() in {
             ".glb",
+            ".rad",
+            ".bin",
             ".png",
             ".jpg",
             ".jpeg",
             ".webp",
             ".js",
+            ".css",
+            ".svg",
             ".json",
         }
         cache_control = (
@@ -4518,8 +4531,62 @@ class ArenaServer:
             if "v=" in parsed.query and file_path.suffix.lower() in {".js", ".css"}
             else "no-store"
         )
+        req_headers = headers or {}
+        range_header = str(req_headers.get("range") or "").strip()
+        is_head = method.upper() == "HEAD"
+
+        if range_header.lower().startswith("bytes=") and file_size > 0:
+            spec = range_header[6:].split(",", 1)[0].strip()
+            m_range = re.match(r"^(\d*)-(\d*)$", spec)
+            if m_range and (m_range.group(1) or m_range.group(2)):
+                start_s, end_s = m_range.group(1), m_range.group(2)
+                if start_s and end_s:
+                    start, end = int(start_s), min(int(end_s), file_size - 1)
+                elif start_s:
+                    start, end = int(start_s), file_size - 1
+                else:
+                    suffix_len = int(end_s)
+                    start = max(0, file_size - suffix_len)
+                    end = file_size - 1
+                if start >= file_size or start > end:
+                    await self.write_response(
+                        writer,
+                        416,
+                        b"",
+                        "text/plain",
+                        extra_headers=[f"Content-Range: bytes */{file_size}"],
+                    )
+                    return
+                chunk_len = end - start + 1
+                if is_head:
+                    chunk_body = b""
+                else:
+                    with file_path.open("rb") as fh:
+                        fh.seek(start)
+                        chunk_body = fh.read(chunk_len)
+                await self.write_response(
+                    writer,
+                    206,
+                    chunk_body,
+                    content_type,
+                    cache_control=cache_control,
+                    content_length=chunk_len,
+                    extra_headers=[
+                        "Accept-Ranges: bytes",
+                        f"Content-Range: bytes {start}-{end}/{file_size}",
+                    ],
+                )
+                return
+
+        body = b"" if is_head else file_path.read_bytes()
         await self.write_response(
-            writer, 200, body, content_type, cache_control=cache_control
+            writer,
+            200,
+            body,
+            content_type,
+            cache_control=cache_control,
+            content_length=file_size,
+            extra_headers=["Accept-Ranges: bytes"],
         )
 
     async def handle_lan_discovery_api(
@@ -4872,22 +4939,36 @@ class ArenaServer:
         content_type: str,
         *,
         cache_control: str = "no-store",
+        content_length: int | None = None,
         extra_headers: list[str] | None = None,
     ) -> None:
         reason = {
             200: "OK",
+            206: "Partial Content",
             302: "Found",
             400: "Bad Request",
             403: "Forbidden",
             404: "Not Found",
             405: "Method Not Allowed",
             413: "Payload Too Large",
+            416: "Range Not Satisfiable",
             500: "Internal Server Error",
         }.get(status, "OK")
+        ct_header = (
+            content_type
+            if "charset=" in content_type.lower()
+            or not (
+                content_type.startswith("text/")
+                or "javascript" in content_type
+                or "json" in content_type
+            )
+            else f"{content_type}; charset=utf-8"
+        )
+        cl = len(body) if content_length is None else content_length
         headers = [
             f"HTTP/1.1 {status} {reason}",
-            f"Content-Type: {content_type}; charset=utf-8",
-            f"Content-Length: {len(body)}",
+            f"Content-Type: {ct_header}",
+            f"Content-Length: {cl}",
             f"Cache-Control: {cache_control}",
             *(extra_headers or []),
             "Connection: close",

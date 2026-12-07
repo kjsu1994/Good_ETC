@@ -628,11 +628,23 @@ assert(
   ssPrefs.autoWalk === true && ssPrefs.showClock === true,
   "Default screensaverPrefs mismatch.",
 );
-stateWin.GoodEtcApp.setScreensaverPrefs({ night: true, idleMinutes: 5 });
+stateWin.GoodEtcApp.setScreensaverPrefs({
+  scene: "boilerRoom",
+  night: true,
+  idleMinutes: 5,
+});
 assert(
-  stateWin.GoodEtcApp.getScreensaverPrefs().night === true &&
+  stateWin.GoodEtcApp.getScreensaverPrefs().scene === "boilerRoom" &&
+    stateWin.GoodEtcApp.getScreensaverPrefs().night === true &&
     stateWin.GoodEtcApp.getScreensaverPrefs().idleMinutes === 5,
   "setScreensaverPrefs failed.",
+);
+assert(
+  fs.existsSync(
+    path.join(rootDir, "screensaver", "boiler-room", "index.html"),
+  ) &&
+    fs.existsSync(path.join(rootDir, "screensaver", "boiler-room", "LICENSE")),
+  "Missing Boiler Room screensaver static build or MIT LICENSE.",
 );
 
 // 8. Verify key runtime & environment-guide markers exist across app modules

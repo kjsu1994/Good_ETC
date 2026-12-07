@@ -1,9 +1,13 @@
 /* =========================================================================
-   Good ETC Studio OS — Papertrails 3D Screensaver (MIT by xikhar)
-   - Zero-idle-GPU lifecycle: mounts WebGL iframe only while active, tears down
-     immediately on tab switch / close (onDeactivate)
-   - Auto-Wander (?autowalk=1), Auto-Hide Glass HUD (3s), Minimal Clock/Weather
-     Overlay, Fullscreen Immersion (ESC return), and Idle Auto-Start Watcher
+   Good ETC Studio OS — Multi-Scene 3D Screensaver
+   Scenes:
+     1) papertrails — Papertrails 3D Pop-up Village (MIT by xikhar)
+     2) boilerRoom  — The Boiler Room 3D Gaussian Splat (MIT by Isaac Mason)
+   - Zero-Double-WebGL: swaps single iframe on scene change
+   - Hot-pause on tab switch (GPU 0% + 0.1s instant resume) & full about:blank
+     unload on tab close
+   - Adaptive Auto-Hide Glass HUD (3.2s), Clock/Weather Overlay, Fullscreen
+     Immersion (ESC return), and Idle Auto-Start Watcher
    ========================================================================= */
 (function () {
   "use strict";
@@ -12,30 +16,73 @@
   const Icons = window.GoodEtcIcons;
   const UI = window.GoodEtcUI;
 
-  const OFFICIAL_ONLINE_URL = "https://xikhar.github.io/papertrails/";
   const HUD_HIDE_DELAY_MS = 3200;
+
+  const SCREENSAVER_SCENES = {
+    papertrails: {
+      id: "papertrails",
+      label: "종이 마을",
+      fullTitle: "Papertrails 3D 팝업북",
+      icon: "compass",
+      onlineUrl: "https://xikhar.github.io/papertrails/",
+      loadingText: "종이 세계를 펼치는 중...",
+      buildUrl(prefs, seedOverride = null) {
+        const base = new URL(
+          "screensaver/papertrails/index.html",
+          window.location.href,
+        );
+        const params = new URLSearchParams();
+        params.set("autowalk", prefs.autoWalk !== false ? "1" : "0");
+        params.set("hint", "0");
+        params.set("quality", prefs.quality || "low");
+        params.set("mute", prefs.mute === false ? "0" : "1");
+        if (prefs.night) params.set("night", "1");
+        if (seedOverride !== null && Number.isFinite(seedOverride)) {
+          params.set("seed", String(seedOverride));
+        }
+        base.search = params.toString();
+        return base.toString();
+      },
+    },
+    boilerRoom: {
+      id: "boilerRoom",
+      label: "보일러실",
+      fullTitle: "The Boiler Room 3D 스플랫",
+      icon: "flame",
+      onlineUrl: "https://isaac-mason.github.io/the-boiler-room/",
+      loadingText: "보일러실 불씨를 피우는 중...",
+      buildUrl(prefs) {
+        const base = new URL(
+          "screensaver/boiler-room/index.html",
+          window.location.href,
+        );
+        const params = new URLSearchParams();
+        params.set("embed", "1");
+        params.set("quality", prefs.quality || "low");
+        params.set("autoorbit", prefs.autoOrbit !== false ? "1" : "0");
+        if (prefs.boilerBlaze) params.set("blaze", "1");
+        base.search = params.toString();
+        return base.toString();
+      },
+    },
+  };
 
   let activeSection = null;
   let idleLastActivity = Date.now();
   let idleTimerId = null;
   let isIdleTriggered = false;
 
+  function resolveScene(id) {
+    return SCREENSAVER_SCENES[id] || SCREENSAVER_SCENES.papertrails;
+  }
+
   function buildPapertrailsUrl(prefs, seedOverride = null) {
-    const base = new URL(
-      "screensaver/papertrails/index.html",
-      window.location.href,
-    );
-    const params = new URLSearchParams();
-    params.set("autowalk", prefs.autoWalk !== false ? "1" : "0");
-    params.set("hint", "0");
-    params.set("quality", prefs.quality || "low");
-    params.set("mute", prefs.mute === false ? "0" : "1");
-    if (prefs.night) params.set("night", "1");
-    if (seedOverride !== null && Number.isFinite(seedOverride)) {
-      params.set("seed", String(seedOverride));
-    }
-    base.search = params.toString();
-    return base.toString();
+    return SCREENSAVER_SCENES.papertrails.buildUrl(prefs, seedOverride);
+  }
+
+  function buildSceneUrl(prefs, seedOverride = null) {
+    const scene = resolveScene(prefs?.scene);
+    return scene.buildUrl(prefs || {}, seedOverride);
   }
 
   function formatScreensaverClock() {
@@ -80,24 +127,28 @@
     title: "화면보호기",
     shortTitle: "화면보호기",
     subtitle:
-      "Papertrails 3D 팝업북 종이 세계 · 자동 산책 · 감성 시계 · 전체화면 몰입 모드",
+      "종이 마을 · 보일러실 3D 힐링 씬 · 감성 시계 · 전체화면 몰입 모드",
     group: "network",
     icon: "monitor",
     keywords: [
       "screensaver",
       "papertrails",
+      "boiler",
       "3d",
       "wallpaper",
       "idle",
       "clock",
       "화면보호기",
       "종이",
+      "보일러",
+      "불멍",
       "휴식",
       "시계",
     ],
     mount(root, { buildToolHeader, wireToolHeader }) {
       const env = App.detectAppEnvironment();
       let prefs = App.getScreensaverPrefs();
+      let currentSceneId = resolveScene(prefs.scene).id;
       let currentSeed = null;
       let isFullscreen = false;
       let hudHideTimer = null;
@@ -107,15 +158,28 @@
         autoWalk: prefs.autoWalk !== false,
         night: Boolean(prefs.night),
         musicOn: prefs.mute === false,
+        autoOrbit: prefs.autoOrbit !== false,
+        blaze: Boolean(prefs.boilerBlaze),
       };
+
+      const sceneSwitchHtml = Object.values(SCREENSAVER_SCENES)
+        .map(
+          (sc) => `
+          <button type="button" class="ss-scene-btn ${sc.id === currentSceneId ? "is-active" : ""}" data-ss-scene="${sc.id}">
+            ${Icons.svg(sc.icon, "svg-ic-sm")} <span>${sc.label}</span>
+          </button>
+        `,
+        )
+        .join("");
 
       root.innerHTML = `
         ${buildToolHeader(this, {
           extraActionsHtml: `
-            <button type="button" class="btn btn-sm btn-primary" id="btn-ss-fullscreen-top">${Icons.svg("maximize", "svg-ic-sm")} 전체화면 시작</button>
+            <div class="ss-scene-switch" role="group" aria-label="화면보호기 테마 선택">${sceneSwitchHtml}</div>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-ss-fullscreen-top">${Icons.svg("maximize", "svg-ic-sm")} 전체화면</button>
           `,
           helpHtml:
-            "<div><strong>Papertrails 3D 화면보호기</strong> (MIT License · <code>xikhar/papertrails</code>): 손을 대지 않으면 종이 여행자가 자동으로 세계를 산책하며, <strong>WASD · 클릭</strong>으로 언제든 직접 탐험할 수 있습니다. 단축키: <code>N</code> 낮/밤 · <code>V</code> 카메라 시점 · <code>M</code> 피아노 음악 · <code>Tab</code> 지도 · <code>ESC</code> 전체화면 종료. 다른 탭으로 이동하면 WebGL이 즉시 해제되어 GPU를 사용하지 않습니다.</div>",
+            "<div><strong>멀티 3D 화면보호기</strong> — <strong>종이 마을</strong>(Papertrails · MIT): 자동 산책 · 클릭/WASD 탐험 · <code>N</code> 낮/밤 · <code>V</code> 시점 · <code>M</code> 피아노 음악. <strong>보일러실</strong>(The Boiler Room · MIT): 검댕이들이 석탄을 나르는 3D Gaussian Splat 화덕 · 드래그로 시점 회전 · 생명체/석탄 톡 클릭 가능. 다른 탭으로 이동하면 GPU 루프가 즉시 일시정지됩니다.</div>",
         })}
 
         <div class="ss-stage" id="ss-stage" data-native-context="1">
@@ -124,10 +188,11 @@
               ? `
             <div class="ss-file-fallback">
               <div class="ss-fallback-ic">${Icons.svg("monitor", "svg-ic-lg")}</div>
-              <h3>로컬 파일(file://)에서는 브라우저 보안상 3D 모델 로딩이 제한됩니다</h3>
+              <h3>로컬 파일(file://)에서는 브라우저 보안상 3D 에셋 로딩이 제한됩니다</h3>
               <p>Docker(<code>localhost:8085</code>) · <code>GoodETC_Launcher.exe</code> · <code>python game/server.py</code> · GitHub Pages 환경에서는 100% 오프라인으로 즉시 실행됩니다.</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
-                <a class="btn btn-primary" href="${OFFICIAL_ONLINE_URL}" target="_blank" rel="noopener noreferrer">${Icons.svg("externalLink", "svg-ic-sm")} 온라인 공식 버전 열기</a>
+                <a class="btn btn-primary" href="${SCREENSAVER_SCENES.papertrails.onlineUrl}" target="_blank" rel="noopener noreferrer">${Icons.svg("externalLink", "svg-ic-sm")} 종이 마을 온라인</a>
+                <a class="btn" href="${SCREENSAVER_SCENES.boilerRoom.onlineUrl}" target="_blank" rel="noopener noreferrer">${Icons.svg("externalLink", "svg-ic-sm")} 보일러실 온라인</a>
               </div>
             </div>
           `
@@ -135,14 +200,14 @@
             <iframe
               id="ss-iframe"
               class="ss-iframe"
-              title="Papertrails 3D 화면보호기"
+              title="Good ETC 3D 화면보호기"
               allow="autoplay; fullscreen"
               data-native-context="1"
             ></iframe>
 
             <div class="ss-loading" id="ss-loading">
               <span class="u-loader-dots" aria-hidden="true"><span></span><span></span><span></span></span>
-              <span>종이 세계를 펼치는 중...</span>
+              <span id="ss-loading-text">${resolveScene(currentSceneId).loadingText}</span>
             </div>
 
             <!-- Minimalist Aesthetic Clock / Date / Weather Overlay -->
@@ -154,26 +219,46 @@
               </div>
             </div>
 
-            <!-- Fullscreen ESC Exit Hint (shows briefly on fullscreen entry) -->
+            <!-- Fullscreen ESC Exit Hint -->
             <div class="ss-esc-hint" id="ss-esc-hint">ESC 또는 닫기 버튼으로 작업 화면으로 돌아갑니다</div>
 
-            <!-- Auto-Hiding Glass HUD Control Pill -->
+            <!-- Auto-Hiding Context-Aware Glass HUD -->
             <div class="ss-hud" id="ss-hud">
-              <button type="button" class="ss-hud-btn ${liveState.autoWalk ? "is-on" : ""}" id="btn-ss-autowalk" title="자동 산책 ON/OFF">
+              <button type="button" class="ss-hud-btn" id="btn-ss-hud-scene" title="화면보호기 테마 전환">
+                ${Icons.svg(currentSceneId === "boilerRoom" ? "compass" : "flame", "svg-ic-sm")}
+                <span id="ss-hud-scene-label">${currentSceneId === "boilerRoom" ? "종이 마을로" : "보일러실로"}</span>
+              </button>
+              <span class="ss-hud-sep"></span>
+
+              <!-- Papertrails-Only Controls -->
+              <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.autoWalk ? "is-on" : ""}" id="btn-ss-autowalk" title="자동 산책 ON/OFF">
                 ${Icons.svg("compass", "svg-ic-sm")} <span>자동 산책</span>
               </button>
-              <button type="button" class="ss-hud-btn ${liveState.night ? "is-on" : ""}" id="btn-ss-night" title="낮 / 밤 전환 (N)">
+              <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.night ? "is-on" : ""}" id="btn-ss-night" title="낮 / 밤 전환 (N)">
                 ${Icons.svg(liveState.night ? "sun" : "moon", "svg-ic-sm")} <span>${liveState.night ? "낮" : "밤"}</span>
               </button>
-              <button type="button" class="ss-hud-btn" id="btn-ss-view" title="카메라 시점 전환 (V)">
+              <button type="button" class="ss-hud-btn ss-ctrl-papertrails" id="btn-ss-view" title="카메라 시점 전환 (V)">
                 ${Icons.svg("eye", "svg-ic-sm")} <span>시점</span>
               </button>
-              <button type="button" class="ss-hud-btn ${liveState.musicOn ? "is-on" : ""}" id="btn-ss-music" title="피아노 음악 ON/OFF (M)">
+              <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.musicOn ? "is-on" : ""}" id="btn-ss-music" title="피아노 음악 ON/OFF (M)">
                 ${Icons.svg(liveState.musicOn ? "volume2" : "volumeX", "svg-ic-sm")} <span>음악</span>
               </button>
-              <button type="button" class="ss-hud-btn" id="btn-ss-seed" title="새로운 종이 세계 생성">
+              <button type="button" class="ss-hud-btn ss-ctrl-papertrails" id="btn-ss-seed" title="새로운 종이 세계 생성">
                 ${Icons.svg("refresh", "svg-ic-sm")} <span>새 세계</span>
               </button>
+
+              <!-- Boiler Room-Only Controls -->
+              <button type="button" class="ss-hud-btn ss-ctrl-boiler ${liveState.autoOrbit ? "is-on" : ""}" id="btn-ss-autoorbit" title="부드러운 자동 카메라 ON/OFF">
+                ${Icons.svg("eye", "svg-ic-sm")} <span>자동 카메라</span>
+              </button>
+              <button type="button" class="ss-hud-btn ss-ctrl-boiler ${liveState.blaze ? "is-on" : ""}" id="btn-ss-blaze" title="화덕 불꽃 화력 부스트">
+                ${Icons.svg("flame", "svg-ic-sm")} <span>불꽃 부스트</span>
+              </button>
+              <button type="button" class="ss-hud-btn ss-ctrl-boiler" id="btn-ss-resetcam" title="기본 시점으로 되돌리기">
+                ${Icons.svg("refresh", "svg-ic-sm")} <span>시점 리셋</span>
+              </button>
+
+              <!-- Common Controls -->
               <button type="button" class="ss-hud-btn ${prefs.showClock !== false ? "is-on" : ""}" id="btn-ss-clock" title="시계 오버레이 표시/숨김">
                 ${Icons.svg("clock", "svg-ic-sm")} <span>시계</span>
               </button>
@@ -204,17 +289,22 @@
       const stage = root.querySelector("#ss-stage");
       const iframe = root.querySelector("#ss-iframe");
       const loadingEl = root.querySelector("#ss-loading");
+      const loadingTextEl = root.querySelector("#ss-loading-text");
       const hudEl = root.querySelector("#ss-hud");
       const escHintEl = root.querySelector("#ss-esc-hint");
       const clockOverlay = root.querySelector("#ss-clock-overlay");
       const clockTimeEl = root.querySelector("#ss-clock-time");
       const clockDateEl = root.querySelector("#ss-clock-date");
       const clockWeatherEl = root.querySelector("#ss-clock-weather");
+      const btnHudScene = root.querySelector("#btn-ss-hud-scene");
       const btnAutoWalk = root.querySelector("#btn-ss-autowalk");
       const btnNight = root.querySelector("#btn-ss-night");
       const btnView = root.querySelector("#btn-ss-view");
       const btnMusic = root.querySelector("#btn-ss-music");
       const btnSeed = root.querySelector("#btn-ss-seed");
+      const btnAutoOrbit = root.querySelector("#btn-ss-autoorbit");
+      const btnBlaze = root.querySelector("#btn-ss-blaze");
+      const btnResetCam = root.querySelector("#btn-ss-resetcam");
       const btnClock = root.querySelector("#btn-ss-clock");
       const btnFs = root.querySelector("#btn-ss-fullscreen");
       const btnFsTop = root.querySelector("#btn-ss-fullscreen-top");
@@ -223,17 +313,38 @@
 
       function sendCmd(cmd, value) {
         if (!iframe || !iframe.contentWindow) return;
+        const msgType =
+          currentSceneId === "papertrails"
+            ? "papertrails:cmd"
+            : "screensaver:cmd";
         try {
-          iframe.contentWindow.postMessage(
-            { type: "papertrails:cmd", cmd, value },
-            "*",
-          );
+          iframe.contentWindow.postMessage({ type: msgType, cmd, value }, "*");
         } catch (_err) {
           // ignore
         }
       }
 
       function syncHudButtons() {
+        const isPaper = currentSceneId === "papertrails";
+        root.querySelectorAll("[data-ss-scene]").forEach((btn) => {
+          btn.classList.toggle(
+            "is-active",
+            btn.dataset.ssScene === currentSceneId,
+          );
+        });
+        root.querySelectorAll(".ss-ctrl-papertrails").forEach((el) => {
+          el.classList.toggle("hidden", !isPaper);
+        });
+        root.querySelectorAll(".ss-ctrl-boiler").forEach((el) => {
+          el.classList.toggle("hidden", isPaper);
+        });
+        if (btnHudScene) {
+          const other = isPaper
+            ? SCREENSAVER_SCENES.boilerRoom
+            : SCREENSAVER_SCENES.papertrails;
+          btnHudScene.innerHTML = `${Icons.svg(other.icon, "svg-ic-sm")} <span>${other.label}</span>`;
+          btnHudScene.title = `${other.label} 화면보호기로 전환`;
+        }
         if (btnAutoWalk) {
           btnAutoWalk.classList.toggle("is-on", Boolean(liveState.autoWalk));
         }
@@ -244,6 +355,12 @@
         if (btnMusic) {
           btnMusic.classList.toggle("is-on", Boolean(liveState.musicOn));
           btnMusic.innerHTML = `${Icons.svg(liveState.musicOn ? "volume2" : "volumeX", "svg-ic-sm")} <span>음악</span>`;
+        }
+        if (btnAutoOrbit) {
+          btnAutoOrbit.classList.toggle("is-on", Boolean(liveState.autoOrbit));
+        }
+        if (btnBlaze) {
+          btnBlaze.classList.toggle("is-on", Boolean(liveState.blaze));
         }
         if (btnClock) {
           btnClock.classList.toggle("is-on", prefs.showClock !== false);
@@ -279,21 +396,41 @@
         }, HUD_HIDE_DELAY_MS);
       }
 
-      function loadPapertrails(seedOverride = currentSeed) {
+      function loadCurrentScene(seedOverride = currentSeed) {
         if (!iframe || env.isFile) return;
         prefs = App.getScreensaverPrefs();
+        const scene = resolveScene(prefs.scene);
+        currentSceneId = scene.id;
         liveState = {
           autoWalk: prefs.autoWalk !== false,
           night: Boolean(prefs.night),
           musicOn: prefs.mute === false,
+          autoOrbit: prefs.autoOrbit !== false,
+          blaze: Boolean(prefs.boilerBlaze),
         };
+        if (loadingTextEl) loadingTextEl.textContent = scene.loadingText;
         if (loadingEl) loadingEl.classList.remove("hidden");
-        iframe.src = buildPapertrailsUrl(prefs, seedOverride);
+        iframe.title = `${scene.fullTitle} 화면보호기`;
+        iframe.src = scene.buildUrl(prefs, seedOverride);
         syncHudButtons();
         wakeHud();
       }
 
-      function pausePapertrails() {
+      function switchScene(sceneId) {
+        const next = resolveScene(sceneId);
+        if (
+          next.id === currentSceneId &&
+          iframe?.src &&
+          !iframe.src.endsWith("about:blank")
+        ) {
+          return;
+        }
+        prefs = App.setScreensaverPrefs({ scene: next.id });
+        currentSceneId = next.id;
+        loadCurrentScene(currentSeed);
+      }
+
+      function pauseScene() {
         if (clockTimer) {
           clearInterval(clockTimer);
           clockTimer = null;
@@ -306,8 +443,8 @@
         sendCmd("pause");
       }
 
-      function unloadPapertrails() {
-        pausePapertrails();
+      function unloadScene() {
+        pauseScene();
         if (iframe && iframe.getAttribute("src")) {
           iframe.src = "about:blank";
         }
@@ -351,6 +488,15 @@
         }
       });
 
+      root.querySelectorAll("[data-ss-scene]").forEach((btn) => {
+        btn.addEventListener("click", () => switchScene(btn.dataset.ssScene));
+      });
+      btnHudScene?.addEventListener("click", () => {
+        switchScene(
+          currentSceneId === "papertrails" ? "boilerRoom" : "papertrails",
+        );
+      });
+
       hudEl?.addEventListener("pointerenter", () => {
         hudHovering = true;
         hudEl.classList.remove("is-hidden");
@@ -389,8 +535,26 @@
 
       btnSeed?.addEventListener("click", () => {
         currentSeed = Math.floor(1000 + Math.random() * 899999);
-        loadPapertrails(currentSeed);
+        loadCurrentScene(currentSeed);
         UI.showToast(`새로운 종이 세계 (#${currentSeed})를 펼칩니다.`, "info");
+      });
+
+      btnAutoOrbit?.addEventListener("click", () => {
+        liveState.autoOrbit = !liveState.autoOrbit;
+        prefs = App.setScreensaverPrefs({ autoOrbit: liveState.autoOrbit });
+        sendCmd("setAutoOrbit", liveState.autoOrbit);
+        syncHudButtons();
+      });
+
+      btnBlaze?.addEventListener("click", () => {
+        liveState.blaze = !liveState.blaze;
+        prefs = App.setScreensaverPrefs({ boilerBlaze: liveState.blaze });
+        sendCmd("toggleBlaze");
+        syncHudButtons();
+      });
+
+      btnResetCam?.addEventListener("click", () => {
+        sendCmd("resetCamera");
       });
 
       btnClock?.addEventListener("click", () => {
@@ -402,7 +566,7 @@
 
       selQuality?.addEventListener("change", () => {
         prefs = App.setScreensaverPrefs({ quality: selQuality.value });
-        loadPapertrails(currentSeed);
+        loadCurrentScene(currentSeed);
       });
 
       selIdle?.addEventListener("change", () => {
@@ -441,15 +605,26 @@
         if (!iframe || ev.source !== iframe.contentWindow) return;
         const msg = ev.data;
         if (!msg || typeof msg !== "object") return;
-        if (msg.type === "papertrails:activity") {
+        if (
+          msg.type === "papertrails:activity" ||
+          msg.type === "screensaver:activity"
+        ) {
           idleLastActivity = Date.now();
           wakeHud();
-        } else if (msg.type === "papertrails:escape") {
+        } else if (
+          msg.type === "papertrails:escape" ||
+          msg.type === "screensaver:escape"
+        ) {
           if (isFullscreen) exitFullscreen(true);
         } else if (msg.type === "papertrails:state") {
           liveState.autoWalk = Boolean(msg.autoWalk);
           liveState.night = Boolean(msg.night);
           liveState.musicOn = Boolean(msg.musicOn);
+          syncHudButtons();
+        } else if (msg.type === "screensaver:state") {
+          if (typeof msg.autoOrbit === "boolean")
+            liveState.autoOrbit = msg.autoOrbit;
+          if (typeof msg.blaze === "boolean") liveState.blaze = msg.blaze;
           syncHudButtons();
         }
       });
@@ -458,8 +633,16 @@
         activeSection = root;
         updateClock();
         if (!clockTimer) clockTimer = setInterval(updateClock, 1000);
-        if (!iframe || !iframe.src || iframe.src.endsWith("about:blank")) {
-          loadPapertrails(currentSeed);
+        if (opts && opts.scene && SCREENSAVER_SCENES[opts.scene]) {
+          prefs = App.setScreensaverPrefs({ scene: opts.scene });
+          currentSceneId = opts.scene;
+          loadCurrentScene(currentSeed);
+        } else if (
+          !iframe ||
+          !iframe.src ||
+          iframe.src.endsWith("about:blank")
+        ) {
+          loadCurrentScene(currentSeed);
         } else {
           sendCmd("resume");
           wakeHud();
@@ -470,11 +653,13 @@
       };
       root._ssDeactivate = (opts = {}) => {
         if (opts && opts.closed) {
-          unloadPapertrails();
+          unloadScene();
         } else {
-          pausePapertrails();
+          pauseScene();
         }
       };
+
+      syncHudButtons();
     },
     onActivate(section, opts) {
       section._ssActivate?.(opts);
@@ -491,5 +676,9 @@
     initIdleWatcher();
   }
 
-  window.GoodEtcScreensaver = { buildPapertrailsUrl };
+  window.GoodEtcScreensaver = {
+    SCREENSAVER_SCENES,
+    buildPapertrailsUrl,
+    buildSceneUrl,
+  };
 })();

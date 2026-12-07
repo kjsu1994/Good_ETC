@@ -1895,6 +1895,44 @@
   box-shadow: var(--shadow-md);
 }
 
+.ss-scene-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--border-1);
+  background: var(--surface-3);
+}
+
+.ss-scene-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font: 700 0.78rem/1 var(--font-sans);
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.ss-scene-btn:hover:not(.is-active) {
+  color: var(--text-1);
+}
+
+.ss-scene-btn.is-active {
+  background: var(--surface-solid);
+  color: var(--text-1);
+  box-shadow: var(--shadow-xs);
+}
+
 .ss-stage.is-fullscreen {
   position: fixed;
   inset: 0;

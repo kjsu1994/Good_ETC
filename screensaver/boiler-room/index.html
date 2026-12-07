@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="A living Gaussian-splat scene: physics, a navmesh crowd of coal-hauling creatures, and fire VFX on a Spark splat."
+    />
+    <title>the-boiler-room</title>
+    <!-- Loader styles inlined so the flame is styled on first paint (no flash of
+         unstyled SVG before the bundled CSS loads). -->
+    <style>html,body{cursor:default}html.cursor-idle,html.cursor-idle body,html.cursor-idle canvas{cursor:none!important}#loading{z-index:10;background:radial-gradient(circle at 50% 45%,#1a0f08 0%,#070402 70%);justify-content:center;align-items:center;transition:opacity .6s;display:flex;position:fixed;inset:0}#loading.hidden{opacity:0;pointer-events:none}#loading .flame{filter:drop-shadow(0 0 12px #ff6e1e80);overflow:visible}#loading .flame-part{fill:url(#flameGrad);transform-box:fill-box;transform-origin:50% 100%;animation:1s ease-in-out infinite flame-flicker}#loading .flame-c{animation-duration:.9s}#loading .flame-l{animation-duration:1.3s;animation-delay:-.4s}#loading .flame-r{animation-duration:.7s;animation-delay:-.8s}@keyframes flame-flicker{0%{transform:scale(1)skew(0)}25%{transform:scale(.94,1.08)skew(4deg)}50%{transform:scale(1.05,.96)skew(-3deg)}75%{transform:scale(.97,1.05)skew(2deg)}to{transform:scale(1)skew(0)}}</style>
+    <script type="module" crossorigin src="./assets/index-D5mF6iPt.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DlXPvreM.css">
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="loading">
+      <svg class="flame" viewBox="0 0 72 60" width="92" height="77" role="img" aria-label="Loading">
+        <defs>
+          <linearGradient id="flameGrad" x1="0" y1="1" x2="0" y2="0">
+            <stop offset="0" stop-color="#ff4d00" />
+            <stop offset="0.55" stop-color="#ff9b2e" />
+            <stop offset="1" stop-color="#ffe27a" />
+          </linearGradient>
+        </defs>
+        <path
+          class="flame-part flame-l"
+          d="M20 24 C15 33 14 40 17 47 C18 50 19 52 20 54 C21 52 23 49 24 46 C27 40 25 33 20 24 Z"
+        />
+        <path
+          class="flame-part flame-r"
+          d="M52 22 C47 31 46 39 49 46 C50 49 51 52 52 54 C53 52 55 49 56 45 C59 38 57 31 52 22 Z"
+        />
+        <path
+          class="flame-part flame-c"
+          d="M36 8 C28 22 27 32 31 42 C33 48 35 52 36 54 C37 52 39 48 41 42 C45 32 44 22 36 8 Z"
+        />
+      </svg>
+    </div>
+    <script>
+      (function () {
+        var root = document.documentElement;
+        var timer = null;
+        function armHide() {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(function () {
+            root.classList.add('cursor-idle');
+          }, 3200);
+        }
+        function wake() {
+          root.classList.remove('cursor-idle');
+          armHide();
+        }
+        ['pointermove', 'pointerdown', 'wheel'].forEach(function (ev) {
+          window.addEventListener(ev, wake, { passive: true });
+        });
+        window.addEventListener('pointerleave', function () {
+          if (timer) clearTimeout(timer);
+          root.classList.remove('cursor-idle');
+        });
+        armHide();
+      })();
+    </script>
+  </body>
+</html>
