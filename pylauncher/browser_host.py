@@ -3431,12 +3431,12 @@ def run_browser_host(
                     else "🔓 복사·우클릭 방지 해제"
                 )
                 sub_items.Add(_mk_cmd(copy_lbl, lambda: self._toggle_copy_unlock(tab)))
-                xray_lbl = (
-                    "👁 숨김 UI 요소 표시 끄기 (원복)"
-                    if tab.reveal_hidden_ui
-                    else "👁 숨김 UI 요소 표시 (UI 디버그)"
+                sub_items.Add(
+                    _mk_cmd(
+                        "👁 숨김 UI 요소 한 번에 표시 (1회 실행)",
+                        lambda: self._reveal_hidden_ui_once(tab),
+                    )
                 )
-                sub_items.Add(_mk_cmd(xray_lbl, lambda: self._toggle_reveal_hidden_ui(tab)))
                 sub_items.Add(
                     _mk_cmd(
                         "🎬 영상 PIP · 4배속 · 다운로드...",
@@ -3528,11 +3528,9 @@ def run_browser_host(
             mi_copy.Click += lambda _s, _e: self._toggle_copy_unlock(tab)
             menu.Items.Add(mi_copy)
 
-            mi_xray = ToolStripMenuItem(
-                f"{'✓ ' if (tab and tab.reveal_hidden_ui) else ''}👁 숨김 UI 요소 표시 (UI 디버그)"
-            )
+            mi_xray = ToolStripMenuItem("👁 숨김 UI 요소 한 번에 표시 (1회 실행)")
             mi_xray.Enabled = is_web
-            mi_xray.Click += lambda _s, _e: self._toggle_reveal_hidden_ui(tab)
+            mi_xray.Click += lambda _s, _e: self._reveal_hidden_ui_once(tab)
             menu.Items.Add(mi_xray)
 
             menu.Items.Add(ToolStripSeparator())
@@ -3802,13 +3800,15 @@ def run_browser_host(
             self._sync_nav_buttons()
             self._show_toast("🔓 이 페이지 드래그·복사·우클릭 제한을 해제했습니다")
 
-        def _toggle_reveal_hidden_ui(self, tab: Optional[BrowserTab]) -> None:
+        def _reveal_hidden_ui_once(self, tab: Optional[BrowserTab]) -> None:
             if not tab or tab.pinned or not tab.core:
                 return
-            tab.reveal_hidden_ui = not tab.reveal_hidden_ui
-            if tab.reveal_hidden_ui:
-                js = r"""
+            js = r"""
 (() => {
+  if (window.__goodetcXrayObserver) {
+    try { window.__goodetcXrayObserver.disconnect(); } catch (_e) {}
+    window.__goodetcXrayObserver = null;
+  }
   const skip = new Set(['SCRIPT','STYLE','META','LINK','TITLE','HEAD','NOSCRIPT','TEMPLATE','BASE','BR','HR','SOURCE','TRACK','PARAM','SLOT']);
   const interactiveSel = 'button, a, input:not([type="hidden"]), select, textarea, [role="button"], [role="menuitem"], [role="tab"], [onclick]';
 
@@ -3817,24 +3817,10 @@ def run_browser_host(
     st = document.createElement('style');
     st.id = '__goodetc_xray_css';
     st.textContent = [
-      '[data-goodetc-xray="1"] { outline: 2px dashed #f59e0b !important; outline-offset: 1px !important; visibility: visible !important; opacity: 1 !important; pointer-events: auto !important; clip: auto !important; clip-path: none !important; }',
-      '[data-goodetc-xray-ancestor="1"] { visibility: visible !important; opacity: 1 !important; max-height: none !important; overflow: visible !important; }',
-      '[data-goodetc-xray-disabled="1"] { outline: 2px dotted #38bdf8 !important; outline-offset: 1px !important; opacity: 0.92 !important; }'
+      '[data-goodetc-xray="1"] { outline: 2px dashed #f59e0b; outline-offset: 1px; }',
+      '[data-goodetc-xray-disabled="1"] { outline: 2px dotted #38bdf8; outline-offset: 1px; }'
     ].join('\n');
     (document.head || document.documentElement).appendChild(st);
-  }
-
-  function saveOrig(el) {
-    if (el.dataset.goodetcOrigSaved === '1') return;
-    el.dataset.goodetcOrigSaved = '1';
-    el.dataset.goodetcPrevStyle = el.getAttribute('style') || '';
-    el.dataset.goodetcPrevHidden = el.hidden ? '1' : '0';
-    if (el.hasAttribute('aria-hidden')) {
-      el.dataset.goodetcPrevAria = el.getAttribute('aria-hidden') || '';
-    }
-    if ('disabled' in el && el.disabled) {
-      el.dataset.goodetcPrevDisabled = '1';
-    }
   }
 
   function revealOne(el, asAncestor) {
@@ -3849,21 +3835,25 @@ def run_browser_host(
       (cs.overflow === 'hidden' && (parseFloat(cs.height || '1') === 0 || parseFloat(cs.width || '1') === 0))
     );
     if (!hiddenByStyle) return false;
-    saveOrig(el);
-    el.dataset[asAncestor ? 'goodetcXrayAncestor' : 'goodetcXray'] = '1';
+    if (!asAncestor) el.dataset.goodetcXray = '1';
     if (el.hidden) el.hidden = false;
     if (el.getAttribute('aria-hidden') === 'true') el.setAttribute('aria-hidden', 'false');
+    if (el.classList) {
+      el.classList.remove('hidden', 'd-none', 'invisible', 'sr-only');
+    }
     if (cs.display === 'none') {
       const inlineTags = new Set(['BUTTON','A','INPUT','SELECT','SPAN','LABEL']);
-      el.style.setProperty('display', inlineTags.has(el.tagName) ? 'inline-flex' : 'block', 'important');
+      el.style.display = inlineTags.has(el.tagName) ? 'inline-flex' : 'block';
     }
+    if (cs.visibility === 'hidden') el.style.visibility = 'visible';
+    if (parseFloat(cs.opacity || '1') === 0) el.style.opacity = '1';
     if (cs.overflow === 'hidden' && parseFloat(cs.height || '1') === 0) {
-      el.style.setProperty('height', 'auto', 'important');
-      el.style.setProperty('min-height', '24px', 'important');
+      el.style.height = 'auto';
+      el.style.overflow = 'visible';
     }
     if (cs.overflow === 'hidden' && parseFloat(cs.width || '1') === 0) {
-      el.style.setProperty('width', 'auto', 'important');
-      el.style.setProperty('min-width', '24px', 'important');
+      el.style.width = 'auto';
+      el.style.overflow = 'visible';
     }
     return true;
   }
@@ -3881,7 +3871,6 @@ def run_browser_host(
           p = p.parentElement;
         }
       } else if (el.matches && el.matches(interactiveSel)) {
-        // Also reveal hidden ancestor chain if an interactive control is inside a JS-hidden container
         let p = el.parentElement;
         let ancRevealed = false;
         while (p && p !== document.body && p !== document.documentElement) {
@@ -3889,103 +3878,41 @@ def run_browser_host(
           p = p.parentElement;
         }
         if (ancRevealed) {
-          saveOrig(el);
           el.dataset.goodetcXray = '1';
           count += 1;
         }
       }
-      if ('disabled' in el && el.disabled && !el.dataset.goodetcXrayDisabled) {
-        saveOrig(el);
+      if ('disabled' in el && el.disabled) {
         el.dataset.goodetcXrayDisabled = '1';
-        count += 1;
       }
     });
-    // Traverse open Shadow DOMs
     root.querySelectorAll('*').forEach((el) => {
       if (el.shadowRoot) count += scanRoot(el.shadowRoot);
     });
     return count;
   }
 
-  const total = scanRoot(document);
-  if (!window.__goodetcXrayObserver && document.body) {
-    let timer = null;
-    window.__goodetcXrayObserver = new MutationObserver(() => {
-      if (timer) return;
-      timer = setTimeout(() => { timer = null; scanRoot(document); }, 180);
-    });
-    window.__goodetcXrayObserver.observe(document.body, {
-      attributes: true,
-      subtree: true,
-      childList: true,
-      attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'disabled']
-    });
-  }
-  return total;
+  return scanRoot(document);
 })()
 """
-                try:
-                    task = tab.core.ExecuteScriptAsync(js)
-                    awaiter = task.GetAwaiter()
+            try:
+                task = tab.core.ExecuteScriptAsync(js)
+                awaiter = task.GetAwaiter()
 
-                    def _on_done() -> None:
-                        try:
-                            raw = str(awaiter.GetResult() or "0")
-                            cnt = int(json.loads(raw)) if raw else 0
-                        except Exception:
-                            cnt = 0
-                        self._show_toast(
-                            f"👁 숨김/비활성 UI 요소 {cnt}개 표시됨 (JS 동적 감시 ON · 다시 누르면 원복)",
-                            3.2,
-                        )
+                def _on_done() -> None:
+                    try:
+                        raw = str(awaiter.GetResult() or "0")
+                        cnt = int(json.loads(raw)) if raw else 0
+                    except Exception:
+                        cnt = 0
+                    self._show_toast(
+                        f"👁 숨김 UI 요소 {cnt}개 표시 완료 (이후 닫기·클릭 정상 작동)",
+                        3.0,
+                    )
 
-                    awaiter.OnCompleted(System.Action(_on_done))
-                except Exception:
-                    pass
-            else:
-                js = r"""
-(() => {
-  if (window.__goodetcXrayObserver) {
-    try { window.__goodetcXrayObserver.disconnect(); } catch (_e) {}
-    window.__goodetcXrayObserver = null;
-  }
-  const st = document.getElementById('__goodetc_xray_css');
-  if (st) st.remove();
-  function restoreRoot(root) {
-    if (!root || !root.querySelectorAll) return;
-    root.querySelectorAll('[data-goodetc-orig-saved="1"]').forEach((el) => {
-      const prevStyle = el.dataset.goodetcPrevStyle || '';
-      if (prevStyle) el.setAttribute('style', prevStyle);
-      else el.removeAttribute('style');
-      if (el.dataset.goodetcPrevHidden === '1') el.hidden = true;
-      if (el.dataset.goodetcPrevAria !== undefined) {
-        el.setAttribute('aria-hidden', el.dataset.goodetcPrevAria);
-      }
-      if (el.dataset.goodetcPrevDisabled === '1' && 'disabled' in el) {
-        el.disabled = true;
-      }
-      delete el.dataset.goodetcOrigSaved;
-      delete el.dataset.goodetcXray;
-      delete el.dataset.goodetcXrayAncestor;
-      delete el.dataset.goodetcXrayDisabled;
-      delete el.dataset.goodetcPrevStyle;
-      delete el.dataset.goodetcPrevHidden;
-      delete el.dataset.goodetcPrevAria;
-      delete el.dataset.goodetcPrevDisabled;
-    });
-    root.querySelectorAll('*').forEach((el) => {
-      if (el.shadowRoot) restoreRoot(el.shadowRoot);
-    });
-  }
-  restoreRoot(document);
-})()
-"""
-                try:
-                    tab.core.ExecuteScriptAsync(js)
-                except Exception:
-                    pass
-                self._show_toast("👁 숨김 UI 요소 표시 해제 (원복 완료)")
-            self._sync_nav_buttons()
+                awaiter.OnCompleted(System.Action(_on_done))
+            except Exception:
+                pass
 
         def _set_tab_auto_refresh(self, tab_id: int, seconds: int) -> None:
             tab = self._find_tab(tab_id)
