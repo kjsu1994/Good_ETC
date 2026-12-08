@@ -941,6 +941,7 @@ class BrowserTab:
     media_items: list[dict[str, str]] = field(default_factory=list)
     force_dark: bool = False
     copy_unlocked: bool = False
+    reveal_hidden_ui: bool = False
     auto_refresh_sec: int = 0
     next_refresh_at: float = 0.0
 
@@ -1236,6 +1237,7 @@ def run_browser_host(
             self._favicon_bitmaps: dict[str, Any] = {}
             self._favicon_fetching: set[str] = set()
             self._download_dir: Path = self._load_download_dir()
+            self._custom_home_url: str = self._load_custom_home_url()
             self._global_zoom: float = self._load_zoom_factor()
             self._syncing_zoom: bool = False
             self._always_on_top: bool = False
@@ -1304,7 +1306,8 @@ def run_browser_host(
             self._btn_back = PillIconButton("←", self._go_back, width_px=30)
             self._btn_fwd = PillIconButton("→", self._go_forward, width_px=30)
             self._btn_reload = PillIconButton("↻", self._reload_or_stop, width_px=30)
-            self._btn_home = PillIconButton("🏠", self._focus_home_tab, width_px=30)
+            self._btn_home = PillIconButton("🏠", self._go_custom_home, width_px=30)
+            self._btn_home.MouseDown += self._on_home_btn_mouse_down
 
             self._omni_box = DoubleBufferedPanel()
             self._omni_box.Height = 30
@@ -1340,7 +1343,10 @@ def run_browser_host(
             self._tooltip.SetToolTip(self._btn_back, "뒤로 (Alt+←)")
             self._tooltip.SetToolTip(self._btn_fwd, "앞으로 (Alt+→)")
             self._tooltip.SetToolTip(self._btn_reload, "새로고침 / 중지 (Ctrl+R)")
-            self._tooltip.SetToolTip(self._btn_home, "Good ETC 홈 탭 (Ctrl+1)")
+            self._tooltip.SetToolTip(
+                self._btn_home,
+                f"홈 페이지 이동: {self._custom_home_url} (우클릭: 홈 주소 변경)",
+            )
             self._tooltip.SetToolTip(self._btn_fav, "Good ETC 즐겨찾기에 추가")
             self._tooltip.SetToolTip(
                 self._btn_adblock, "광고·트래커 및 강제 리다이렉트 차단 ON/OFF"
@@ -3142,6 +3148,141 @@ def run_browser_host(
                 self._btn_dl, f"다운로드 관리 / 경로 변경 (현재: {new_dir})"
             )
 
+        def _load_custom_home_url(self) -> str:
+            try:
+                p = self._prefs_path()
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8")) or {}
+                    saved = normalize_navigation_input(str(data.get("home_url") or "").strip())
+                    if saved and saved != "about:blank":
+                        return saved
+            except Exception:
+                pass
+            return "https://www.google.com"
+
+        def _set_custom_home_url(self, raw_url: str) -> None:
+            url = normalize_navigation_input((raw_url or "").strip())
+            if not url or url == "about:blank":
+                return
+            self._custom_home_url = url
+            try:
+                p = self._prefs_path()
+                data = {}
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8")) or {}
+                data["home_url"] = url
+                p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            self._tooltip.SetToolTip(
+                self._btn_home,
+                f"홈 페이지 이동: {self._custom_home_url} (우클릭: 홈 주소 변경)",
+            )
+            self._show_toast(f"🏠 홈 페이지 설정됨: {url}", 2.6)
+
+        def _go_custom_home(self) -> None:
+            url = self._custom_home_url or "https://www.google.com"
+            tab = self._active_tab()
+            if not tab or tab.pinned:
+                self._create_tab(url, title=_extract_host(url) or "홈", activate=True)
+            else:
+                self._navigate_active(url)
+
+        def _on_home_btn_mouse_down(self, _s: Any, e: Any) -> None:
+            if e.Button != MouseButtons.Right:
+                return
+            tab = self._active_tab()
+            can_cur = bool(tab and not tab.pinned and tab.url and tab.url.startswith(("http://", "https://")))
+            menu = ContextMenuStrip()
+
+            mi_cur = ToolStripMenuItem("현재 페이지를 홈으로 설정")
+            mi_cur.Enabled = can_cur
+            mi_cur.Click += lambda _ms, _me: self._set_custom_home_url(tab.url if tab else "")
+            menu.Items.Add(mi_cur)
+
+            mi_edit = ToolStripMenuItem("홈 페이지 주소 직접 설정...")
+            mi_edit.Click += lambda _ms, _me: self._open_custom_home_dialog()
+            menu.Items.Add(mi_edit)
+
+            menu.Items.Add(ToolStripSeparator())
+
+            mi_g = ToolStripMenuItem("Google로 설정 (google.com)")
+            mi_g.Click += lambda _ms, _me: self._set_custom_home_url("https://www.google.com")
+            menu.Items.Add(mi_g)
+
+            mi_n = ToolStripMenuItem("Naver로 설정 (naver.com)")
+            mi_n.Click += lambda _ms, _me: self._set_custom_home_url("https://www.naver.com")
+            menu.Items.Add(mi_n)
+
+            menu.Items.Add(ToolStripSeparator())
+            mi_ge = ToolStripMenuItem("✦ Good ETC 홈 탭으로 이동 (Ctrl+1)")
+            mi_ge.Click += lambda _ms, _me: self._focus_home_tab()
+            menu.Items.Add(mi_ge)
+
+            menu.Show(self._btn_home, Point(0, self._btn_home.Height))
+
+        def _open_custom_home_dialog(self) -> None:
+            dlg = Form()
+            dlg.Text = "홈 버튼(🏠) 시작 페이지 설정"
+            dlg.Width = 450
+            dlg.Height = 185
+            dlg.StartPosition = FormStartPosition.CenterParent
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog
+            dlg.MaximizeBox = False
+            dlg.MinimizeBox = False
+            dlg.BackColor = rgb("nav_bg", self._theme)
+            dlg.ForeColor = rgb("text", self._theme)
+            _apply_windows_dark_titlebar(_hwnd_int(dlg), self._theme == "dark")
+
+            lbl = Label()
+            lbl.Text = "🏠 홈 버튼을 눌렀을 때 이동할 주소를 입력하세요:"
+            lbl.Location = Point(16, 18)
+            lbl.Size = Size(405, 22)
+            lbl.Font = self._font_small
+            lbl.ForeColor = rgb("text_muted", self._theme)
+            dlg.Controls.Add(lbl)
+
+            txt = TextBox()
+            txt.Location = Point(16, 46)
+            txt.Size = Size(402, 24)
+            txt.Font = self._font_tab
+            txt.BackColor = rgb("omni_bg", self._theme)
+            txt.ForeColor = rgb("text", self._theme)
+            txt.Text = self._custom_home_url
+            dlg.Controls.Add(txt)
+
+            def _save(_s: Any, _e: Any) -> None:
+                val = str(txt.Text or "").strip()
+                if val:
+                    self._set_custom_home_url(val)
+                dlg.Close()
+
+            btn_ok = Button()
+            btn_ok.Text = "저장"
+            btn_ok.Location = Point(252, 92)
+            btn_ok.Size = Size(80, 30)
+            btn_ok.Font = self._font_small
+            btn_ok.BackColor = rgb("accent", self._theme)
+            btn_ok.ForeColor = Color.FromArgb(11, 18, 34)
+            btn_ok.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+            btn_ok.Click += _save
+            dlg.Controls.Add(btn_ok)
+
+            btn_cancel = Button()
+            btn_cancel.Text = "취소"
+            btn_cancel.Location = Point(338, 92)
+            btn_cancel.Size = Size(80, 30)
+            btn_cancel.Font = self._font_small
+            btn_cancel.BackColor = rgb("tab_active", self._theme)
+            btn_cancel.ForeColor = rgb("text", self._theme)
+            btn_cancel.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+            btn_cancel.Click += lambda _s, _e: dlg.Close()
+            dlg.Controls.Add(btn_cancel)
+
+            dlg.AcceptButton = btn_ok
+            dlg.CancelButton = btn_cancel
+            dlg.ShowDialog(self)
+
         def _load_zoom_factor(self) -> float:
             try:
                 p = self._prefs_path()
@@ -3290,6 +3431,12 @@ def run_browser_host(
                     else "🔓 복사·우클릭 방지 해제"
                 )
                 sub_items.Add(_mk_cmd(copy_lbl, lambda: self._toggle_copy_unlock(tab)))
+                xray_lbl = (
+                    "👁 숨김 UI 요소 표시 끄기 (원복)"
+                    if tab.reveal_hidden_ui
+                    else "👁 숨김 UI 요소 표시 (UI 디버그)"
+                )
+                sub_items.Add(_mk_cmd(xray_lbl, lambda: self._toggle_reveal_hidden_ui(tab)))
                 sub_items.Add(
                     _mk_cmd(
                         "🎬 영상 PIP · 4배속 · 다운로드...",
@@ -3380,6 +3527,13 @@ def run_browser_host(
             mi_copy.Enabled = is_web
             mi_copy.Click += lambda _s, _e: self._toggle_copy_unlock(tab)
             menu.Items.Add(mi_copy)
+
+            mi_xray = ToolStripMenuItem(
+                f"{'✓ ' if (tab and tab.reveal_hidden_ui) else ''}👁 숨김 UI 요소 표시 (UI 디버그)"
+            )
+            mi_xray.Enabled = is_web
+            mi_xray.Click += lambda _s, _e: self._toggle_reveal_hidden_ui(tab)
+            menu.Items.Add(mi_xray)
 
             menu.Items.Add(ToolStripSeparator())
 
@@ -3648,6 +3802,191 @@ def run_browser_host(
             self._sync_nav_buttons()
             self._show_toast("🔓 이 페이지 드래그·복사·우클릭 제한을 해제했습니다")
 
+        def _toggle_reveal_hidden_ui(self, tab: Optional[BrowserTab]) -> None:
+            if not tab or tab.pinned or not tab.core:
+                return
+            tab.reveal_hidden_ui = not tab.reveal_hidden_ui
+            if tab.reveal_hidden_ui:
+                js = r"""
+(() => {
+  const skip = new Set(['SCRIPT','STYLE','META','LINK','TITLE','HEAD','NOSCRIPT','TEMPLATE','BASE','BR','HR','SOURCE','TRACK','PARAM','SLOT']);
+  const interactiveSel = 'button, a, input:not([type="hidden"]), select, textarea, [role="button"], [role="menuitem"], [role="tab"], [onclick]';
+
+  let st = document.getElementById('__goodetc_xray_css');
+  if (!st) {
+    st = document.createElement('style');
+    st.id = '__goodetc_xray_css';
+    st.textContent = [
+      '[data-goodetc-xray="1"] { outline: 2px dashed #f59e0b !important; outline-offset: 1px !important; visibility: visible !important; opacity: 1 !important; pointer-events: auto !important; clip: auto !important; clip-path: none !important; }',
+      '[data-goodetc-xray-ancestor="1"] { visibility: visible !important; opacity: 1 !important; max-height: none !important; overflow: visible !important; }',
+      '[data-goodetc-xray-disabled="1"] { outline: 2px dotted #38bdf8 !important; outline-offset: 1px !important; opacity: 0.92 !important; }'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  function saveOrig(el) {
+    if (el.dataset.goodetcOrigSaved === '1') return;
+    el.dataset.goodetcOrigSaved = '1';
+    el.dataset.goodetcPrevStyle = el.getAttribute('style') || '';
+    el.dataset.goodetcPrevHidden = el.hidden ? '1' : '0';
+    if (el.hasAttribute('aria-hidden')) {
+      el.dataset.goodetcPrevAria = el.getAttribute('aria-hidden') || '';
+    }
+    if ('disabled' in el && el.disabled) {
+      el.dataset.goodetcPrevDisabled = '1';
+    }
+  }
+
+  function revealOne(el, asAncestor) {
+    if (!el || el.nodeType !== 1 || skip.has(el.tagName) || el === document.body || el === document.documentElement) return false;
+    if (el.closest && el.closest('head, script, style, template')) return false;
+    const cs = window.getComputedStyle(el);
+    const hiddenByStyle = (
+      el.hidden ||
+      cs.display === 'none' ||
+      cs.visibility === 'hidden' ||
+      parseFloat(cs.opacity || '1') === 0 ||
+      (cs.overflow === 'hidden' && (parseFloat(cs.height || '1') === 0 || parseFloat(cs.width || '1') === 0))
+    );
+    if (!hiddenByStyle) return false;
+    saveOrig(el);
+    el.dataset[asAncestor ? 'goodetcXrayAncestor' : 'goodetcXray'] = '1';
+    if (el.hidden) el.hidden = false;
+    if (el.getAttribute('aria-hidden') === 'true') el.setAttribute('aria-hidden', 'false');
+    if (cs.display === 'none') {
+      const inlineTags = new Set(['BUTTON','A','INPUT','SELECT','SPAN','LABEL']);
+      el.style.setProperty('display', inlineTags.has(el.tagName) ? 'inline-flex' : 'block', 'important');
+    }
+    if (cs.overflow === 'hidden' && parseFloat(cs.height || '1') === 0) {
+      el.style.setProperty('height', 'auto', 'important');
+      el.style.setProperty('min-height', '24px', 'important');
+    }
+    if (cs.overflow === 'hidden' && parseFloat(cs.width || '1') === 0) {
+      el.style.setProperty('width', 'auto', 'important');
+      el.style.setProperty('min-width', '24px', 'important');
+    }
+    return true;
+  }
+
+  function scanRoot(root) {
+    let count = 0;
+    if (!root || !root.querySelectorAll) return 0;
+    const nodes = root.querySelectorAll(interactiveSel + ', [hidden], .hidden, .d-none, [aria-hidden="true"]');
+    nodes.forEach((el) => {
+      if (revealOne(el, false)) {
+        count += 1;
+        let p = el.parentElement;
+        while (p && p !== document.body && p !== document.documentElement) {
+          revealOne(p, true);
+          p = p.parentElement;
+        }
+      } else if (el.matches && el.matches(interactiveSel)) {
+        // Also reveal hidden ancestor chain if an interactive control is inside a JS-hidden container
+        let p = el.parentElement;
+        let ancRevealed = false;
+        while (p && p !== document.body && p !== document.documentElement) {
+          if (revealOne(p, true)) ancRevealed = true;
+          p = p.parentElement;
+        }
+        if (ancRevealed) {
+          saveOrig(el);
+          el.dataset.goodetcXray = '1';
+          count += 1;
+        }
+      }
+      if ('disabled' in el && el.disabled && !el.dataset.goodetcXrayDisabled) {
+        saveOrig(el);
+        el.dataset.goodetcXrayDisabled = '1';
+        count += 1;
+      }
+    });
+    // Traverse open Shadow DOMs
+    root.querySelectorAll('*').forEach((el) => {
+      if (el.shadowRoot) count += scanRoot(el.shadowRoot);
+    });
+    return count;
+  }
+
+  const total = scanRoot(document);
+  if (!window.__goodetcXrayObserver && document.body) {
+    let timer = null;
+    window.__goodetcXrayObserver = new MutationObserver(() => {
+      if (timer) return;
+      timer = setTimeout(() => { timer = null; scanRoot(document); }, 180);
+    });
+    window.__goodetcXrayObserver.observe(document.body, {
+      attributes: true,
+      subtree: true,
+      childList: true,
+      attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'disabled']
+    });
+  }
+  return total;
+})()
+"""
+                try:
+                    task = tab.core.ExecuteScriptAsync(js)
+                    awaiter = task.GetAwaiter()
+
+                    def _on_done() -> None:
+                        try:
+                            raw = str(awaiter.GetResult() or "0")
+                            cnt = int(json.loads(raw)) if raw else 0
+                        except Exception:
+                            cnt = 0
+                        self._show_toast(
+                            f"👁 숨김/비활성 UI 요소 {cnt}개 표시됨 (JS 동적 감시 ON · 다시 누르면 원복)",
+                            3.2,
+                        )
+
+                    awaiter.OnCompleted(System.Action(_on_done))
+                except Exception:
+                    pass
+            else:
+                js = r"""
+(() => {
+  if (window.__goodetcXrayObserver) {
+    try { window.__goodetcXrayObserver.disconnect(); } catch (_e) {}
+    window.__goodetcXrayObserver = null;
+  }
+  const st = document.getElementById('__goodetc_xray_css');
+  if (st) st.remove();
+  function restoreRoot(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('[data-goodetc-orig-saved="1"]').forEach((el) => {
+      const prevStyle = el.dataset.goodetcPrevStyle || '';
+      if (prevStyle) el.setAttribute('style', prevStyle);
+      else el.removeAttribute('style');
+      if (el.dataset.goodetcPrevHidden === '1') el.hidden = true;
+      if (el.dataset.goodetcPrevAria !== undefined) {
+        el.setAttribute('aria-hidden', el.dataset.goodetcPrevAria);
+      }
+      if (el.dataset.goodetcPrevDisabled === '1' && 'disabled' in el) {
+        el.disabled = true;
+      }
+      delete el.dataset.goodetcOrigSaved;
+      delete el.dataset.goodetcXray;
+      delete el.dataset.goodetcXrayAncestor;
+      delete el.dataset.goodetcXrayDisabled;
+      delete el.dataset.goodetcPrevStyle;
+      delete el.dataset.goodetcPrevHidden;
+      delete el.dataset.goodetcPrevAria;
+      delete el.dataset.goodetcPrevDisabled;
+    });
+    root.querySelectorAll('*').forEach((el) => {
+      if (el.shadowRoot) restoreRoot(el.shadowRoot);
+    });
+  }
+  restoreRoot(document);
+})()
+"""
+                try:
+                    tab.core.ExecuteScriptAsync(js)
+                except Exception:
+                    pass
+                self._show_toast("👁 숨김 UI 요소 표시 해제 (원복 완료)")
+            self._sync_nav_buttons()
+
         def _set_tab_auto_refresh(self, tab_id: int, seconds: int) -> None:
             tab = self._find_tab(tab_id)
             if not tab or tab.pinned:
@@ -3691,7 +4030,15 @@ def run_browser_host(
             studio_active = bool(
                 self._always_on_top
                 or self._opacity_pct < 100
-                or (tab and (tab.force_dark or tab.copy_unlocked or tab.auto_refresh_sec > 0))
+                or (
+                    tab
+                    and (
+                        tab.force_dark
+                        or tab.copy_unlocked
+                        or tab.reveal_hidden_ui
+                        or tab.auto_refresh_sec > 0
+                    )
+                )
             )
             self._btn_studio.set_state(
                 label="📌" if self._always_on_top else "⚡",
