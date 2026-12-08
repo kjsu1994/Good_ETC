@@ -1,0 +1,929 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Good ETC Scenario &amp; API Inspector</title>
+<style>
+  :root {
+    --bg: #0b1222;
+    --surface: #111a2e;
+    --surface-2: #17233d;
+    --surface-hover: #1e2d4d;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(148, 163, 184, 0.28);
+    --text: #f1f5f9;
+    --text-muted: #94a3b8;
+    --text-dim: #64748b;
+    --accent: #34d399;
+    --accent-soft: rgba(52, 211, 153, 0.14);
+    --accent-text: #06281e;
+    --sky: #38bdf8;
+    --sky-soft: rgba(56, 189, 248, 0.14);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, 0.15);
+    --rose: #fb7185;
+    --rose-soft: rgba(251, 113, 133, 0.15);
+    --violet: #c084fc;
+    --mono: "Cascadia Code", "Consolas", "D2Coding", monospace;
+    --sans: "Pretendard", "Segoe UI", "Malgun Gothic", sans-serif;
+  }
+  [data-theme="light"] {
+    --bg: #eef2f9;
+    --surface: #ffffff;
+    --surface-2: #f6f8fc;
+    --surface-hover: #edf2fa;
+    --border: rgba(15, 23, 42, 0.10);
+    --border-strong: rgba(15, 23, 42, 0.20);
+    --text: #0f172a;
+    --text-muted: #475569;
+    --text-dim: #94a3b8;
+    --accent: #10b981;
+    --accent-soft: rgba(16, 185, 129, 0.12);
+    --accent-text: #ffffff;
+    --sky: #0284c7;
+    --sky-soft: rgba(2, 132, 199, 0.12);
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.12);
+    --rose: #e11d48;
+    --rose-soft: rgba(225, 29, 72, 0.12);
+    --violet: #7c3aed;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  /* Top Toolbar */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font: 600 12px/1 var(--sans);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+  .pill-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .pill-btn.is-primary {
+    background: var(--accent);
+    color: var(--accent-text);
+    border-color: transparent;
+  }
+  .pill-btn.is-primary:hover { filter: brightness(1.06); }
+  .pill-btn.is-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: rgba(52, 211, 153, 0.4);
+  }
+  .pill-btn.is-warn {
+    background: var(--amber-soft);
+    color: var(--amber);
+    border-color: rgba(251, 191, 36, 0.4);
+  }
+  .rec-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #ef4444;
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);
+    animation: pulse 1.6s infinite;
+  }
+  .pill-btn.is-paused .rec-dot { background: var(--text-dim); animation: none; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.65); }
+    70% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+  }
+  .seg {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px;
+  }
+  .seg button {
+    height: 24px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    font: 600 11.5px/1 var(--sans);
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .seg button.active {
+    background: var(--surface-2);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  }
+  .search-wrap {
+    flex: 1;
+    min-width: 150px;
+    max-width: 280px;
+    position: relative;
+  }
+  .search-wrap input {
+    width: 100%;
+    height: 30px;
+    padding: 0 12px 0 28px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: 12px var(--sans);
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  .search-wrap input:focus { border-color: var(--accent); }
+  .search-wrap::before {
+    content: "⌕";
+    position: absolute;
+    left: 10px;
+    top: 5px;
+    color: var(--text-dim);
+    font-size: 14px;
+    pointer-events: none;
+  }
+  .spacer { flex: 1; }
+
+  /* Main Split Workspace */
+  .main {
+    display: grid;
+    grid-template-columns: minmax(320px, 41%) 1fr;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .pane-left {
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+    min-height: 0;
+    overflow: hidden;
+  }
+  .pane-left-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .timeline {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .empty-state {
+    margin: auto;
+    text-align: center;
+    color: var(--text-muted);
+    padding: 28px 20px;
+    line-height: 1.65;
+  }
+  .empty-state .ic { font-size: 28px; margin-bottom: 8px; opacity: 0.75; }
+
+  /* Scenario Step Group Card */
+  .step-card {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .step-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    user-select: none;
+  }
+  .step-head:hover { background: var(--surface-hover); }
+  .step-title {
+    flex: 1;
+    font-weight: 700;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .step-meta {
+    font-size: 11px;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .step-items { display: flex; flex-direction: column; }
+  .step-card.collapsed .step-items { display: none; }
+
+  /* Request Row */
+  .req-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .req-row:last-child { border-bottom: none; }
+  .req-row:hover { background: var(--surface-hover); }
+  .req-row.selected {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  input[type="checkbox"] {
+    accent-color: var(--accent);
+    width: 14px; height: 14px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .m-badge {
+    font: 700 10px/1 var(--mono);
+    padding: 3px 6px;
+    border-radius: 6px;
+    min-width: 44px;
+    text-align: center;
+    flex-shrink: 0;
+  }
+  .m-GET { background: var(--accent-soft); color: var(--accent); }
+  .m-POST { background: var(--sky-soft); color: var(--sky); }
+  .m-PUT, .m-PATCH { background: var(--amber-soft); color: var(--amber); }
+  .m-DELETE { background: var(--rose-soft); color: var(--rose); }
+  .m-OTHER { background: var(--surface-2); color: var(--text-muted); }
+
+  .req-path {
+    flex: 1;
+    font: 500 12px/1.25 var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .s-badge {
+    font: 700 10.5px/1 var(--mono);
+    padding: 3px 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .s-2xx { background: var(--accent-soft); color: var(--accent); }
+  .s-3xx { background: var(--sky-soft); color: var(--sky); }
+  .s-4xx { background: var(--amber-soft); color: var(--amber); }
+  .s-5xx { background: var(--rose-soft); color: var(--rose); }
+  .s-0 { background: var(--surface-2); color: var(--text-dim); }
+
+  /* Right Detail Pane */
+  .pane-right {
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    min-height: 0;
+  }
+  .detail-head {
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .detail-url-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .detail-url {
+    flex: 1;
+    font: 600 12.5px/1.35 var(--mono);
+    word-break: break-all;
+    user-select: text;
+    color: var(--text);
+  }
+  .detail-sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .detail-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 14px 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .d-tab {
+    padding: 7px 13px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font: 600 12px/1 var(--sans);
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    transition: all 0.14s;
+  }
+  .d-tab:hover { color: var(--text); }
+  .d-tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+  .detail-body {
+    flex: 1;
+    overflow: auto;
+    padding: 14px 16px;
+    background: var(--bg);
+    user-select: text;
+  }
+  .kv-section { margin-bottom: 16px; }
+  .kv-title {
+    font: 700 11.5px/1 var(--sans);
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 8px;
+  }
+  .kv-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .kv-table td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    font: 12px/1.4 var(--mono);
+    vertical-align: top;
+    word-break: break-all;
+  }
+  .kv-table tr:last-child td { border-bottom: none; }
+  .kv-table td.k {
+    width: 32%;
+    color: var(--sky);
+    font-weight: 600;
+    background: var(--surface-2);
+  }
+  .code-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font: 12px/1.55 var(--mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+  .j-key { color: var(--sky); }
+  .j-str { color: var(--accent); }
+  .j-num { color: var(--amber); }
+  .j-bool { color: var(--violet); }
+  .j-null { color: var(--rose); }
+
+  /* Bottom Action Bar */
+  .detail-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    flex-wrap: wrap;
+  }
+  .toast {
+    position: fixed;
+    right: 16px;
+    bottom: 58px;
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1px solid var(--accent);
+    padding: 8px 14px;
+    border-radius: 10px;
+    font: 600 12px var(--sans);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    opacity: 0;
+    transform: translateY(8px);
+    transition: all 0.2s ease;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.45); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <button id="btn-rec" class="pill-btn is-active" title="시나리오 기록 일시정지/재개">
+      <span class="rec-dot"></span><span id="rec-txt">기록 중</span>
+    </button>
+    <button id="btn-step" class="pill-btn" title="수동으로 새 시나리오 스텝 구분선 추가">+ 스텝 구분</button>
+    <div class="seg" id="filter-seg">
+      <button data-mode="api" class="active">API/XHR</button>
+      <button data-mode="all">전체</button>
+      <button data-mode="err">오류</button>
+    </div>
+    <div class="search-wrap">
+      <input id="search-input" type="text" placeholder="URL · 메서드 · 동작 검색..." />
+    </div>
+    <button id="btn-mask" class="pill-btn is-active" title="Cookie/Authorization 등 민감 헤더 마스킹 토글">🛡 헤더 보호 ON</button>
+    <button id="btn-clear" class="pill-btn">🗑 비우기</button>
+    <div class="spacer"></div>
+    <button id="btn-export-md" class="pill-btn" title="선택된 시나리오를 Markdown API 명세서로 복사">📝 API 명세</button>
+    <button id="btn-export-mcurl" class="pill-btn" title="선택된 시나리오 전체를 멀티 cURL 스크립트로 복사">📋 멀티 cURL</button>
+    <button id="btn-export-pm" class="pill-btn is-primary" title="선택된 시나리오를 동작별 폴더 구조의 Postman v2.1 JSON으로 저장">📦 Postman (<span id="sel-cnt">0</span>)</button>
+  </div>
+
+  <div class="main">
+    <div class="pane-left">
+      <div class="pane-left-head">
+        <span id="left-stats">시나리오 0스텝 · 요청 0건</span>
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+          <input type="checkbox" id="chk-all" checked /> 전체 선택
+        </label>
+      </div>
+      <div class="timeline" id="timeline">
+        <div class="empty-state">
+          <div class="ic">✦</div>
+          <div><b>브라우저에서 버튼이나 메뉴를 클릭해 보세요.</b></div>
+          <div>클릭한 화면 동작별로 연쇄 API 요청이 1:1 타임라인으로 자동 묶입니다.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane-right">
+      <div class="detail-head" id="detail-head">
+        <div class="detail-url-row">
+          <span class="m-badge m-OTHER" id="d-method">READY</span>
+          <span class="detail-url" id="d-url">왼쪽 타임라인에서 요청을 선택하세요</span>
+          <span class="s-badge s-0" id="d-status">-</span>
+        </div>
+        <div class="detail-sub" id="d-sub">
+          <span>동작·헤더·요청 바디·응답 JSON을 그대로 확인하고 복사할 수 있습니다.</span>
+        </div>
+      </div>
+      <div class="detail-tabs" id="detail-tabs">
+        <button class="d-tab active" data-tab="summary">요약</button>
+        <button class="d-tab" data-tab="headers">헤더</button>
+        <button class="d-tab" data-tab="reqbody">요청 바디</button>
+        <button class="d-tab" data-tab="respbody">응답 바디</button>
+        <button class="d-tab" data-tab="curl">cURL</button>
+      </div>
+      <div class="detail-body" id="detail-body">
+        <div class="empty-state">
+          <div class="ic">🔍</div>
+          <div>요청을 클릭하면 상세 정보가 여기에 표시됩니다.</div>
+        </div>
+      </div>
+      <div class="detail-foot">
+        <button id="btn-replay" class="pill-btn is-primary" title="파이썬 로컬 HTTP 클라이언트로 이 요청을 즉시 재실행해 응답 검증">▶ 즉시 재실행</button>
+        <button id="btn-copy-tab" class="pill-btn">📋 현재 탭 복사</button>
+        <button id="btn-copy-all" class="pill-btn">📋 전체 복사</button>
+        <button id="btn-send-api" class="pill-btn">🚀 API 스튜디오</button>
+        <button id="btn-ai-explain" class="pill-btn is-active" title="Good ETC AI 어시스턴트가 초보자도 이해하기 쉽게 이 API를 설명합니다">✨ AI 쉬운 설명</button>
+        <div class="spacer"></div>
+        <button id="btn-f12" class="pill-btn">⚙ F12</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const S = {
+    recording: true,
+    mask: true,
+    filter: "api",
+    search: "",
+    activeTab: "summary",
+    requests: [],
+    selectedId: "",
+    unchecked: new Set(),
+    collapsedSteps: new Set(),
+    lastTabCopyText: "",
+  };
+
+  function postHost(payload) {
+    try {
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage(JSON.stringify(payload));
+      }
+    } catch (_e) {}
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+  }
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function highlightJson(raw) {
+    const t = String(raw || "").trim();
+    if (!t) return '<span style="color:var(--text-dim)">(내용 없음)</span>';
+    let pretty = t;
+    if (t.startsWith("{") || t.startsWith("[")) {
+      try { pretty = JSON.stringify(JSON.parse(t), null, 2); } catch (_e) {}
+    } else {
+      return esc(t);
+    }
+    return esc(pretty).replace(
+      /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+      (m) => {
+        if (/^"/.test(m)) {
+          return /:$/.test(m) ? `<span class="j-key">${m}</span>` : `<span class="j-str">${m}</span>`;
+        }
+        if (/true|false/.test(m)) return `<span class="j-bool">${m}</span>`;
+        if (/null/.test(m)) return `<span class="j-null">${m}</span>`;
+        return `<span class="j-num">${m}</span>`;
+      }
+    );
+  }
+
+  function methodClass(m) {
+    const u = String(m || "GET").toUpperCase();
+    return ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(u) ? "m-" + u : "m-OTHER";
+  }
+
+  function statusClass(st) {
+    const n = Number(st || 0);
+    if (n >= 500) return "s-5xx";
+    if (n >= 400) return "s-4xx";
+    if (n >= 300) return "s-3xx";
+    if (n >= 200) return "s-2xx";
+    return "s-0";
+  }
+
+  function getFiltered() {
+    const q = S.search.trim().toLowerCase();
+    return S.requests.filter((r) => {
+      if (S.filter === "api" && !r.is_api) return false;
+      if (S.filter === "err" && Number(r.status || 0) < 400) return false;
+      if (q) {
+        const hay = `${r.method} ${r.url} ${r.action_label || ""} ${r.status}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function getCheckedIds() {
+    return getFiltered()
+      .filter((r) => !S.unchecked.has(r.request_id))
+      .map((r) => r.request_id);
+  }
+
+  function renderTimeline() {
+    const list = getFiltered();
+    const wrap = document.getElementById("timeline");
+    const checkedIds = getCheckedIds();
+    document.getElementById("sel-cnt").textContent = String(checkedIds.length);
+    document.getElementById("chk-all").checked = list.length > 0 && checkedIds.length === list.length;
+
+    if (!list.length) {
+      document.getElementById("left-stats").textContent = "시나리오 0스텝 · 요청 0건";
+      wrap.innerHTML = `
+        <div class="empty-state">
+          <div class="ic">✦</div>
+          <div><b>브라우저에서 버튼이나 메뉴를 클릭해 보세요.</b></div>
+          <div>클릭한 화면 동작별로 연쇄 API 요청이 1:1 타임라인으로 자동 묶입니다.</div>
+        </div>`;
+      return;
+    }
+
+    // Group by action_id preserving order
+    const groups = [];
+    const byKey = new Map();
+    for (const r of list) {
+      const key = String(r.action_id || "init");
+      if (!byKey.has(key)) {
+        const g = {
+          key,
+          label: r.action_label || "초기 페이지 로드",
+          ts: r.action_ts || r.ts || "",
+          items: [],
+        };
+        byKey.set(key, g);
+        groups.push(g);
+      }
+      byKey.get(key).items.push(r);
+    }
+
+    document.getElementById("left-stats").textContent =
+      `시나리오 ${groups.length}스텝 · 요청 ${list.length}건`;
+
+    const prevScroll = wrap.scrollTop;
+    wrap.innerHTML = groups.map((g, gi) => {
+      const allChecked = g.items.every((it) => !S.unchecked.has(it.request_id));
+      const collapsed = S.collapsedSteps.has(g.key);
+      const rows = g.items.map((r) => {
+        let shortPath = r.url;
+        try {
+          const u = new URL(r.url);
+          shortPath = (u.pathname || "/") + (u.search ? u.search.slice(0, 32) : "");
+        } catch (_e) {}
+        const isSel = r.request_id === S.selectedId;
+        const isChk = !S.unchecked.has(r.request_id);
+        return `
+          <div class="req-row ${isSel ? "selected" : ""}" data-req-id="${esc(r.request_id)}">
+            <input type="checkbox" class="req-chk" data-req-id="${esc(r.request_id)}" ${isChk ? "checked" : ""} />
+            <span class="m-badge ${methodClass(r.method)}">${esc(r.method)}</span>
+            <span class="req-path" title="${esc(r.url)}">${esc(shortPath)}</span>
+            <span class="s-badge ${statusClass(r.status)}">${r.status || "..."}</span>
+          </div>`;
+      }).join("");
+
+      return `
+        <div class="step-card ${collapsed ? "collapsed" : ""}" data-step-key="${esc(g.key)}">
+          <div class="step-head" data-toggle-step="${esc(g.key)}">
+            <input type="checkbox" class="step-chk" data-step-key="${esc(g.key)}" ${allChecked ? "checked" : ""} />
+            <span style="color:var(--accent);font-weight:800;font-size:11px;">#${gi + 1}</span>
+            <span class="step-title" title="${esc(g.label)}">${esc(g.label)}</span>
+            <span class="step-meta">${g.items.length} APIs · ${esc(String(g.ts).slice(-8))}</span>
+          </div>
+          <div class="step-items">${rows}</div>
+        </div>`;
+    }).join("");
+    wrap.scrollTop = prevScroll;
+  }
+
+  function renderDetail() {
+    const entry = S.requests.find((r) => r.request_id === S.selectedId);
+    const bodyEl = document.getElementById("detail-body");
+    if (!entry) return;
+
+    const mEl = document.getElementById("d-method");
+    mEl.textContent = entry.method;
+    mEl.className = "m-badge " + methodClass(entry.method);
+    document.getElementById("d-url").textContent = entry.url;
+    const sEl = document.getElementById("d-status");
+    sEl.textContent = entry.status ? String(entry.status) : "...";
+    sEl.className = "s-badge " + statusClass(entry.status);
+    document.getElementById("d-sub").innerHTML = `
+      <span><b>동작:</b> ${esc(entry.action_label || "초기 로드")}</span>
+      <span><b>화면:</b> ${esc(entry.page_url || "-")}</span>
+      <span><b>시각:</b> ${esc(entry.ts || "-")}</span>
+      <span><b>MIME:</b> ${esc(entry.mime_type || "-")}</span>
+    `;
+
+    const headers = entry.request_headers || {};
+    const respHeaders = entry.response_headers || {};
+    const queries = entry.query_pairs || [];
+
+    if (S.activeTab === "summary") {
+      S.lastTabCopyText = entry.full_text || "";
+      const qRows = queries.length
+        ? queries.map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")
+        : `<tr><td colspan="2" style="color:var(--text-dim)">Query 파라미터 없음</td></tr>`;
+      bodyEl.innerHTML = `
+        <div class="kv-section">
+          <div class="kv-title">요청 기본 정보</div>
+          <table class="kv-table">
+            <tr><td class="k">Action Step</td><td>${esc(entry.action_label || "초기 로드")}</td></tr>
+            <tr><td class="k">Method / Status</td><td>${esc(entry.method)} / ${entry.status || "대기 중"}</td></tr>
+            <tr><td class="k">Request URL</td><td>${esc(entry.url)}</td></tr>
+            <tr><td class="k">Page URL</td><td>${esc(entry.page_url || "-")}</td></tr>
+            <tr><td class="k">Timestamp</td><td>${esc(entry.ts || "-")}</td></tr>
+          </table>
+        </div>
+        <div class="kv-section">
+          <div class="kv-title">Query Parameters (${queries.length})</div>
+          <table class="kv-table">${qRows}</table>
+        </div>`;
+    } else if (S.activeTab === "headers") {
+      const hEntries = Object.entries(headers);
+      const rEntries = Object.entries(respHeaders);
+      S.lastTabCopyText = hEntries.map(([k, v]) => `${k}: ${v}`).join("\n");
+      const hRows = hEntries.length
+        ? hEntries.map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")
+        : `<tr><td colspan="2" style="color:var(--text-dim)">헤더 없음</td></tr>`;
+      const rRows = rEntries.length
+        ? rEntries.map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")
+        : `<tr><td colspan="2" style="color:var(--text-dim)">응답 헤더 없음</td></tr>`;
+      bodyEl.innerHTML = `
+        <div class="kv-section">
+          <div class="kv-title">Request Headers (${S.mask ? "민감 헤더 보호 ON" : "원본 표시 중"})</div>
+          <table class="kv-table">${hRows}</table>
+        </div>
+        <div class="kv-section">
+          <div class="kv-title">Response Headers</div>
+          <table class="kv-table">${rRows}</table>
+        </div>`;
+    } else if (S.activeTab === "reqbody") {
+      S.lastTabCopyText = entry.request_body || "";
+      bodyEl.innerHTML = `<div class="code-box">${highlightJson(entry.request_body)}</div>`;
+    } else if (S.activeTab === "respbody") {
+      S.lastTabCopyText = entry.response_body || "";
+      bodyEl.innerHTML = `<div class="code-box">${highlightJson(entry.response_body)}</div>`;
+    } else if (S.activeTab === "curl") {
+      S.lastTabCopyText = entry.curl || "";
+      bodyEl.innerHTML = `<div class="code-box">${esc(entry.curl || "")}</div>`;
+    }
+  }
+
+  // Host -> WebView updates
+  window.__inspectorReceive = function(msg) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.theme) {
+      document.documentElement.setAttribute("data-theme", msg.theme === "light" ? "light" : "dark");
+    }
+    if (typeof msg.recording === "boolean") {
+      S.recording = msg.recording;
+      const btn = document.getElementById("btn-rec");
+      btn.classList.toggle("is-active", S.recording);
+      btn.classList.toggle("is-paused", !S.recording);
+      document.getElementById("rec-txt").textContent = S.recording ? "기록 중" : "일시정지";
+    }
+    if (typeof msg.mask === "boolean") {
+      S.mask = msg.mask;
+      const b = document.getElementById("btn-mask");
+      b.textContent = S.mask ? "🛡 헤더 보호 ON" : "🔓 헤더 원본 표시";
+      b.classList.toggle("is-active", S.mask);
+      b.classList.toggle("is-warn", !S.mask);
+    }
+    if (Array.isArray(msg.requests)) {
+      S.requests = msg.requests;
+      renderTimeline();
+      if (S.selectedId) renderDetail();
+    }
+    if (msg.replayResult && S.selectedId === msg.replayResult.request_id) {
+      S.activeTab = "respbody";
+      document.querySelectorAll("#detail-tabs .d-tab").forEach((x) =>
+        x.classList.toggle("active", x.dataset.tab === "respbody")
+      );
+      const r = msg.replayResult;
+      const bodyEl = document.getElementById("detail-body");
+      S.lastTabCopyText = r.body || "";
+      bodyEl.innerHTML = `
+        <div class="kv-section">
+          <div class="kv-title">▶ 로컬 HTTP 재실행 결과 — HTTP ${esc(r.status)} (${esc(r.elapsed_ms)}ms)</div>
+          <div class="code-box">${highlightJson(r.body)}</div>
+        </div>`;
+    }
+    if (msg.toast) showToast(msg.toast);
+  };
+
+  // UI Event Bindings
+  document.getElementById("btn-rec").onclick = () => postHost({ type: "toggle-rec" });
+  document.getElementById("btn-step").onclick = () => {
+    const name = prompt("새 시나리오 스텝 이름을 입력하세요:", "수동 체크포인트");
+    if (name && name.trim()) postHost({ type: "add-step", label: name.trim() });
+  };
+  document.getElementById("btn-mask").onclick = () => postHost({ type: "toggle-mask" });
+  document.getElementById("btn-clear").onclick = () => {
+    S.selectedId = "";
+    S.unchecked.clear();
+    postHost({ type: "clear" });
+  };
+  document.getElementById("search-input").oninput = (e) => {
+    S.search = e.target.value || "";
+    renderTimeline();
+  };
+  document.getElementById("filter-seg").onclick = (e) => {
+    const b = e.target.closest("button[data-mode]");
+    if (!b) return;
+    S.filter = b.dataset.mode;
+    document.querySelectorAll("#filter-seg button").forEach((x) => x.classList.toggle("active", x === b));
+    renderTimeline();
+  };
+  document.getElementById("chk-all").onchange = (e) => {
+    const list = getFiltered();
+    if (e.target.checked) list.forEach((r) => S.unchecked.delete(r.request_id));
+    else list.forEach((r) => S.unchecked.add(r.request_id));
+    renderTimeline();
+  };
+  document.getElementById("timeline").onclick = (e) => {
+    const reqChk = e.target.closest(".req-chk");
+    if (reqChk) {
+      e.stopPropagation();
+      const id = reqChk.dataset.reqId;
+      if (reqChk.checked) S.unchecked.delete(id); else S.unchecked.add(id);
+      renderTimeline();
+      return;
+    }
+    const stepChk = e.target.closest(".step-chk");
+    if (stepChk) {
+      e.stopPropagation();
+      const key = stepChk.dataset.stepKey;
+      const items = getFiltered().filter((r) => String(r.action_id || "init") === key);
+      if (stepChk.checked) items.forEach((r) => S.unchecked.delete(r.request_id));
+      else items.forEach((r) => S.unchecked.add(r.request_id));
+      renderTimeline();
+      return;
+    }
+    const stepHead = e.target.closest("[data-toggle-step]");
+    if (stepHead) {
+      const key = stepHead.dataset.toggleStep;
+      if (S.collapsedSteps.has(key)) S.collapsedSteps.delete(key); else S.collapsedSteps.add(key);
+      renderTimeline();
+      return;
+    }
+    const row = e.target.closest(".req-row");
+    if (row) {
+      S.selectedId = row.dataset.reqId;
+      renderTimeline();
+      renderDetail();
+      postHost({ type: "select-req", request_id: S.selectedId });
+    }
+  };
+  document.getElementById("detail-tabs").onclick = (e) => {
+    const b = e.target.closest(".d-tab");
+    if (!b) return;
+    S.activeTab = b.dataset.tab;
+    document.querySelectorAll("#detail-tabs .d-tab").forEach((x) => x.classList.toggle("active", x === b));
+    renderDetail();
+  };
+  document.getElementById("btn-replay").onclick = () => {
+    if (!S.selectedId) { showToast("재실행할 요청을 선택하세요"); return; }
+    showToast("▶ 로컬 HTTP 클라이언트로 요청 재실행 중...");
+    postHost({ type: "replay-req", request_id: S.selectedId });
+  };
+  document.getElementById("btn-copy-tab").onclick = () => {
+    if (!S.lastTabCopyText) { showToast("복사할 내용이 없습니다"); return; }
+    postHost({ type: "copy-text", text: S.lastTabCopyText, msg: "현재 탭 내용을 복사했습니다" });
+  };
+  document.getElementById("btn-copy-all").onclick = () => {
+    if (!S.selectedId) return;
+    postHost({ type: "copy-all", request_id: S.selectedId });
+  };
+  document.getElementById("btn-send-api").onclick = () => {
+    if (!S.selectedId) return;
+    postHost({ type: "send-api", request_id: S.selectedId });
+  };
+  document.getElementById("btn-ai-explain").onclick = () => {
+    if (!S.selectedId) { showToast("설명할 요청을 먼저 선택하세요"); return; }
+    postHost({ type: "ai-explain", request_id: S.selectedId });
+  };
+  document.getElementById("btn-f12").onclick = () => postHost({ type: "open-f12" });
+  document.getElementById("btn-export-pm").onclick = () => {
+    const ids = getCheckedIds();
+    if (!ids.length) { showToast("내보낼 요청을 선택하세요"); return; }
+    postHost({ type: "export-postman", ids });
+  };
+  document.getElementById("btn-export-mcurl").onclick = () => {
+    const ids = getCheckedIds();
+    if (!ids.length) { showToast("복사할 요청을 선택하세요"); return; }
+    postHost({ type: "copy-multi-curl", ids });
+  };
+  document.getElementById("btn-export-md").onclick = () => {
+    const ids = getCheckedIds();
+    if (!ids.length) { showToast("복사할 요청을 선택하세요"); return; }
+    postHost({ type: "copy-api-md", ids });
+  };
+
+  postHost({ type: "ready" });
+})();
+</script>
+</body>
+</html>

@@ -79,6 +79,26 @@
     return tokens;
   }
 
+  function parseKeyValuePairs(text) {
+    const pairs = [];
+    String(text || "")
+      .split(/\r?\n/)
+      .forEach((line) => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) return;
+        const eq = trimmed.indexOf("=");
+        const colon = trimmed.indexOf(":");
+        let idx = -1;
+        if (eq > 0 && (colon < 0 || eq < colon)) idx = eq;
+        else if (colon > 0) idx = colon;
+        if (idx <= 0) return;
+        const k = trimmed.slice(0, idx).trim();
+        const v = trimmed.slice(idx + 1).trim();
+        if (k) pairs.push([k, v]);
+      });
+    return pairs;
+  }
+
   function parseCurlCommand(raw) {
     const tokens = tokenizeShell(raw);
     if (!tokens.length) throw new Error("cURL 명령어가 비어 있습니다.");
@@ -109,17 +129,27 @@
             headers[k] = v;
           }
         }
+      } else if (tok === "--data-urlencode" && tokens[i + 1]) {
+        const rawPart = tokens[++i];
+        const eq = rawPart.indexOf("=");
+        if (eq > 0) {
+          const k = rawPart.slice(0, eq);
+          const v = rawPart.slice(eq + 1);
+          dataParts.push({
+            raw: `${encodeURIComponent(k)}=${encodeURIComponent(v)}`,
+            isUrlEncoded: true,
+          });
+        } else {
+          dataParts.push({
+            raw: encodeURIComponent(rawPart),
+            isUrlEncoded: true,
+          });
+        }
       } else if (
-        [
-          "-d",
-          "--data",
-          "--data-raw",
-          "--data-binary",
-          "--data-urlencode",
-        ].includes(tok) &&
+        ["-d", "--data", "--data-raw", "--data-binary"].includes(tok) &&
         tokens[i + 1]
       ) {
-        dataParts.push(tokens[++i]);
+        dataParts.push({ raw: tokens[++i], isUrlEncoded: false });
       } else if ((tok === "-u" || tok === "--user") && tokens[i + 1]) {
         const pair = tokens[++i];
         const idx = pair.indexOf(":");
@@ -138,7 +168,16 @@
     }
 
     if (!url) throw new Error("cURL 명령어에서 요청 URL을 찾지 못했습니다.");
-    const body = dataParts.join("&");
+    const hasJsonPart = dataParts.some((p) => {
+      const t = p.raw.trim();
+      return t.startsWith("{") || t.startsWith("[");
+    });
+    const body =
+      dataParts.length === 1
+        ? dataParts[0].raw
+        : hasJsonPart
+          ? dataParts.map((p) => p.raw).join("\n")
+          : dataParts.map((p) => p.raw).join("&");
     if (!method) method = body ? "POST" : "GET";
 
     let cleanUrl = url;
@@ -169,7 +208,19 @@
 
   function buildCurlCommand(req) {
     const esc = (s) => String(s || "").replace(/'/g, "'\\''");
-    const parts = [`curl -X ${req.method || "GET"} '${esc(req.url)}'`];
+    let finalUrl = String(req.url || "");
+    if (req.query && String(req.query).trim()) {
+      try {
+        const u = new URL(App.normalizeUrl(finalUrl));
+        parseKeyValuePairs(req.query).forEach(([k, v]) =>
+          u.searchParams.append(k, v),
+        );
+        finalUrl = u.toString();
+      } catch (_err) {
+        // keep original URL
+      }
+    }
+    const parts = [`curl -X ${req.method || "GET"} '${esc(finalUrl)}'`];
     Object.entries(req.headers || {}).forEach(([k, v]) => {
       parts.push(`  -H '${esc(`${k}: ${v}`)}'`);
     });
@@ -479,6 +530,8 @@
           headers: apiHistorySafeHeaders(parseKeyValueLines(headersEl.value)),
           bodyType: bodyTypeEl.value,
           body: bodyEl.value,
+          authType: authTypeEl.value,
+          basicUser: authTypeEl.value === "basic" ? basicUserEl.value : "",
         });
         saveCollections(list.slice(0, 30));
         renderCollections();
@@ -520,8 +573,20 @@
             headersEl.value = Object.entries(item.headers || {})
               .map(([k, v]) => `${k}: ${v}`)
               .join("\n");
+            authTypeEl.value = item.authType || "none";
+            bearerEl.value = "";
+            basicUserEl.value = item.basicUser || "";
+            basicPassEl.value = "";
+            syncAuthVisibility();
             UI.flashElement(urlEl);
-            UI.showToast(`'${item.name}' 프리셋을 불러왔습니다.`, "info");
+            const authHint =
+              authTypeEl.value !== "none"
+                ? " (보안상 토큰/비밀번호는 다시 입력해 주세요)"
+                : "";
+            UI.showToast(
+              `'${item.name}' 프리셋을 불러왔습니다.${authHint}`,
+              "info",
+            );
           };
         });
         colListEl.querySelectorAll("[data-col-del]").forEach((btn) => {
@@ -580,8 +645,9 @@
         const rawUrl = urlEl.value.trim();
         if (!rawUrl) throw new Error("요청 URL을 입력해주세요.");
         const url = new URL(App.normalizeUrl(rawUrl));
-        const qObj = parseKeyValueLines(queryEl.value);
-        Object.entries(qObj).forEach(([k, v]) => url.searchParams.set(k, v));
+        parseKeyValuePairs(queryEl.value).forEach(([k, v]) =>
+          url.searchParams.append(k, v),
+        );
 
         const headers = parseKeyValueLines(headersEl.value);
         if (authTypeEl.value === "bearer" && bearerEl.value.trim()) {

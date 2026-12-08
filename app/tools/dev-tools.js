@@ -78,11 +78,12 @@
       });
       if (diff <= 0) {
         isExpired = true;
-        expStatus = `만료됨 (${expDate})`;
+        expStatus = `만료됨 (${expDate}, exp=${payload.exp})`;
       } else {
         const hrs = Math.floor(diff / 3600);
         const mins = Math.floor((diff % 3600) / 60);
-        expStatus = `유효 · ${hrs}시간 ${mins}분 남음 (${expDate})`;
+        const secs = diff % 60;
+        expStatus = `유효 · ${hrs}시간 ${mins}분 ${secs}초 남음 (${expDate}, exp=${payload.exp})`;
       }
     }
     return {
@@ -839,13 +840,16 @@
       // Hash & UUID
       const hashIn = root.querySelector("#hash-input");
       const hashOutputs = root.querySelector("#hash-outputs");
+      let hashSeq = 0;
       async function runHashes() {
+        const seq = ++hashSeq;
         const txt = hashIn.value;
         const algos = ["SHA-256", "SHA-512", "SHA-1"];
         try {
           const rows = await Promise.all(
             algos.map(async (a) => [a, await computeHashHex(a, txt)]),
           );
+          if (seq !== hashSeq) return;
           hashOutputs.innerHTML = rows
             .map(
               ([algo, hex]) => `
@@ -867,7 +871,12 @@
           hashOutputs.innerHTML = `<div class="badge badge-warn">${App.escapeHtml(err.message)}</div>`;
         }
       }
-      hashIn.addEventListener("input", App.debounce(runHashes, 120));
+      hashIn.addEventListener(
+        "input",
+        App.debounce(() => {
+          runHashes().catch(() => {});
+        }, 120),
+      );
       runHashes();
 
       const uuidCount = root.querySelector("#uuid-count");

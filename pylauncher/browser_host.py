@@ -1062,13 +1062,14 @@ def build_postman_collection_v21(
     *,
     mask_sensitive: bool = True,
 ) -> dict[str, Any]:
-    """Export captured requests as a standard Postman Collection v2.1 JSON dict."""
-    items: list[dict[str, Any]] = []
-    for idx, entry in enumerate(entries, 1):
+    """Export captured requests as a standard Postman Collection v2.1 JSON dict.
+    Groups requests into folders by action_label when scenario steps are present.
+    """
+    def _build_item(idx: int, entry: dict[str, Any]) -> Optional[dict[str, Any]]:
         method = str(entry.get("method") or "GET").upper()
         url = str(entry.get("url") or "")
         if not url.startswith(("http://", "https://")):
-            continue
+            return None
         parsed = urlparse(url)
         host_parts = [p for p in (parsed.hostname or "").split(".") if p]
         path_parts = [p for p in (parsed.path or "").split("/") if p]
@@ -1119,20 +1120,143 @@ def build_postman_collection_v21(
                     "mode": "raw",
                     "raw": body,
                     "options": {
-                        "raw": {"language": "json" if "json" in ct or body.strip().startswith(("{", "[")) else "text"}
+                        "raw": {
+                            "language": "json"
+                            if "json" in ct or body.strip().startswith(("{", "["))
+                            else "text"
+                        }
                     },
                 }
 
         short_path = parsed.path or "/"
-        items.append({"name": f"{idx}. [{method}] {short_path}", "request": req_obj})
+        return {"name": f"{idx}. [{method}] {short_path}", "request": req_obj}
+
+    has_actions = any(str(e.get("action_label") or "").strip() for e in entries)
+    if not has_actions:
+        flat_items = [
+            it for idx, e in enumerate(entries, 1) if (it := _build_item(idx, e)) is not None
+        ]
+        return {
+            "info": {
+                "name": name,
+                "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+            },
+            "item": flat_items,
+        }
+
+    folders: list[dict[str, Any]] = []
+    by_key: dict[str, dict[str, Any]] = {}
+    for e in entries:
+        key = str(e.get("action_id") or "init")
+        label = str(e.get("action_label") or "초기 페이지 로드").strip()
+        if key not in by_key:
+            folder = {"name": f"{len(folders) + 1}. {label}", "item": []}
+            by_key[key] = folder
+            folders.append(folder)
+        it = _build_item(len(by_key[key]["item"]) + 1, e)
+        if it is not None:
+            by_key[key]["item"].append(it)
 
     return {
         "info": {
             "name": name,
             "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
         },
-        "item": items,
+        "item": [f for f in folders if f["item"]],
     }
+
+
+def build_multi_curl_script(
+    entries: list[dict[str, Any]], *, mask_sensitive: bool = True
+) -> str:
+    """Build a multi-step commented cURL script grouped by scenario action steps."""
+    lines = ["# Good ETC Scenario cURL Script", ""]
+    last_key: Optional[str] = None
+    step_no = 0
+    for entry in entries:
+        key = str(entry.get("action_id") or "init")
+        if key != last_key:
+            step_no += 1
+            label = str(entry.get("action_label") or "초기 페이지 로드")
+            lines.append(f"# === Step {step_no}: {label} ===")
+            last_key = key
+        lines.append(build_curl_command(entry, mask_sensitive=mask_sensitive))
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def build_api_spec_markdown(
+    entries: list[dict[str, Any]], *, mask_sensitive: bool = True
+) -> str:
+    """Build a concise Markdown API specification grouped by user action steps."""
+    lines = ["# Good ETC API 시나리오 명세", ""]
+    last_key: Optional[str] = None
+    step_no = 0
+    for entry in entries:
+        key = str(entry.get("action_id") or "init")
+        if key != last_key:
+            step_no += 1
+            label = str(entry.get("action_label") or "초기 페이지 로드")
+            lines.append(f"## Step {step_no}. {label}")
+            lines.append("")
+            last_key = key
+        method = str(entry.get("method") or "GET").upper()
+        url = str(entry.get("url") or "")
+        status = entry.get("status") or "-"
+        lines.append(f"### `{method}` `{url}` (HTTP {status})")
+        req_body = pretty_format_body(str(entry.get("request_body") or ""))
+        if req_body:
+            lines.append("- **Request Body**:")
+            lines.append("```json")
+            lines.append(req_body[:2000])
+            lines.append("```")
+        resp_body = pretty_format_body(str(entry.get("response_body") or ""))
+        if resp_body:
+            lines.append("- **Response Preview**:")
+            lines.append("```json")
+            lines.append(resp_body[:2000])
+            lines.append("```")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+ACTION_TRACKER_JS = r"""
+(() => {
+  if (window.__GOOD_ETC_ACTION_TRACKER__) return;
+  window.__GOOD_ETC_ACTION_TRACKER__ = true;
+
+  function describeEl(el) {
+    if (!el) return '';
+    const txt = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || el.id || '').trim();
+    return txt.replace(/\s+/g, ' ').slice(0, 36);
+  }
+
+  function postAction(kind, el) {
+    try {
+      const label = describeEl(el) || (el && el.tagName ? el.tagName.toLowerCase() : 'element');
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({
+          type: 'goodetc:dev-action',
+          label: `${kind} "${label}"`,
+          page_url: window.location.href,
+          ts: new Date().toTimeString().slice(0, 8),
+        }));
+      }
+    } catch (_e) {}
+  }
+
+  document.addEventListener('click', (ev) => {
+    const target = ev.target && ev.target.closest
+      ? ev.target.closest('button, a, input[type="submit"], input[type="button"], [role="button"], [role="tab"], [role="menuitem"], [ng-click], [onclick]')
+      : null;
+    if (target) postAction('🖱 클릭:', target);
+  }, true);
+
+  document.addEventListener('submit', (ev) => {
+    postAction('⌨ 폼 제출:', ev.target);
+  }, true);
+})();
+"""
 
 
 # =========================================================================
@@ -1209,6 +1333,10 @@ class BrowserTab:
     dev_cdp_enabled: bool = False
     dev_requests: list[dict[str, Any]] = field(default_factory=list)
     dev_req_by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
+    dev_action_seq: int = 0
+    dev_cur_action_id: str = "init"
+    dev_cur_action_label: str = "초기 페이지 로드"
+    dev_cur_action_ts: str = ""
 
 
 def run_browser_host(
@@ -3033,12 +3161,21 @@ def run_browser_host(
             )
 
         def _on_web_tab_message(self, tab: BrowserTab, ev: Any) -> None:
-            if tab.incognito:
-                return
             try:
                 raw = str(ev.TryGetWebMessageAsString() or "")
                 msg = json.loads(raw)
-                if not isinstance(msg, dict) or msg.get("type") != "goodetc:cred-submit":
+                if not isinstance(msg, dict):
+                    return
+                mtype = msg.get("type")
+                if mtype == "goodetc:dev-action":
+                    label = str(msg.get("label") or "").strip()
+                    if label:
+                        tab.dev_action_seq += 1
+                        tab.dev_cur_action_id = f"act_{tab.dev_action_seq}"
+                        tab.dev_cur_action_label = label[:60]
+                        tab.dev_cur_action_ts = str(msg.get("ts") or time.strftime("%H:%M:%S"))
+                    return
+                if tab.incognito or mtype != "goodetc:cred-submit":
                     return
                 origin = normalize_credential_origin(str(msg.get("origin") or tab.url))
                 username = str(msg.get("username") or "").strip()
@@ -3817,9 +3954,18 @@ def run_browser_host(
 
             menu.Items.Add(ToolStripSeparator())
 
-            mi_dev = ToolStripMenuItem("🛠 개발자 네트워크 인스펙터 (Ctrl+Shift+D)")
+            mi_dev = ToolStripMenuItem("🛠 개발자 시나리오 · API 인스펙터 (Ctrl+Shift+D)")
             mi_dev.Click += lambda _s, _e: self._open_dev_inspector()
             menu.Items.Add(mi_dev)
+
+            mi_wall = ToolStripMenuItem("🖥 멀티 관제 보드 (독립 WebView2 그리드)")
+            mi_w2 = ToolStripMenuItem("2분할 관제 보드 (좌 / 우)")
+            mi_w2.Click += lambda _s, _e: self._open_monitor_wall(2, 1)
+            mi_w4 = ToolStripMenuItem("4분할 관제 보드 (2 × 2)")
+            mi_w4.Click += lambda _s, _e: self._open_monitor_wall(2, 2)
+            mi_wall.DropDownItems.Add(mi_w2)
+            mi_wall.DropDownItems.Add(mi_w4)
+            menu.Items.Add(mi_wall)
 
             mi_f12 = ToolStripMenuItem("⚙ Chromium 기본 DevTools 열기 (F12)")
             mi_f12.Enabled = bool(tab and tab.core)
@@ -4348,6 +4494,11 @@ def run_browser_host(
             tab.dev_cdp_enabled = True
             try:
                 tab.core.CallDevToolsProtocolMethodAsync("Network.enable", "{}")
+                try:
+                    tab.core.AddScriptToExecuteOnDocumentCreatedAsync(ACTION_TRACKER_JS)
+                    tab.core.ExecuteScriptAsync(ACTION_TRACKER_JS)
+                except Exception:
+                    pass
 
                 rx_req = tab.core.GetDevToolsProtocolEventReceiver("Network.requestWillBeSent")
 
@@ -4373,6 +4524,9 @@ def run_browser_host(
                             "response_body": "",
                             "body_loaded": False,
                             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "action_id": _t.dev_cur_action_id or "init",
+                            "action_label": _t.dev_cur_action_label or "초기 페이지 로드",
+                            "action_ts": _t.dev_cur_action_ts or time.strftime("%H:%M:%S"),
                         }
                         _t.dev_req_by_id[req_id] = entry
                         _t.dev_requests.append(entry)
@@ -4449,6 +4603,17 @@ def run_browser_host(
             except Exception:
                 tab.dev_cdp_enabled = False
 
+        def _resolve_inspector_html(self) -> str:
+            candidates = []
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(Path(meipass) / "pylauncher" / "assets" / "inspector.html")
+            candidates.append(Path(__file__).resolve().parent / "assets" / "inspector.html")
+            for cand in candidates:
+                if cand.is_file():
+                    return cand.read_text(encoding="utf-8")
+            return "<html><body style='background:#0b1222;color:#f1f5f9;font-family:sans-serif;padding:24px'>inspector.html not found</body></html>"
+
         def _open_dev_inspector(self) -> None:
             tab = self._active_tab()
             if not tab or not tab.core:
@@ -4457,403 +4622,486 @@ def run_browser_host(
             self._enable_dev_network_capture(tab)
 
             dlg = Form()
-            dlg.Text = f"Good ETC 개발자 네트워크 인스펙터 — {tab.title or tab.url}"
-            dlg.Width = 960
-            dlg.Height = 640
-            dlg.MinimumSize = Size(780, 500)
+            dlg.Text = f"Good ETC 시나리오 · API 인스펙터 — {tab.title or tab.url}"
+            dlg.Width = 1080
+            dlg.Height = 680
+            dlg.MinimumSize = Size(820, 520)
             dlg.StartPosition = FormStartPosition.CenterParent
-            dlg.BackColor = rgb("nav_bg", self._theme)
-            dlg.ForeColor = rgb("text", self._theme)
+            dlg.BackColor = rgb("strip_bg", self._theme)
+            try:
+                if self.Icon is not None:
+                    dlg.Icon = self.Icon
+            except Exception:
+                pass
             _apply_windows_dark_titlebar(_hwnd_int(dlg), self._theme == "dark")
+
+            wv = WebView2()
+            wv.Dock = DockStyle.Fill
+            dlg.Controls.Add(wv)
 
             state: dict[str, Any] = {
                 "recording": True,
                 "mask_sensitive": True,
-                "filter_mode": "api",
-                "search": "",
-                "filtered": [],
-                "selected_id": "",
-                "last_count": -1,
+                "ready": False,
+                "last_sig": None,
             }
 
-            # Top toolbar inside popup
-            btn_rec = Button()
-            btn_rec.Text = "● 기록 중"
-            btn_rec.Location = Point(12, 10)
-            btn_rec.Size = Size(86, 28)
-            btn_rec.Font = self._font_small
-            btn_rec.BackColor = rgb("accent", self._theme)
-            btn_rec.ForeColor = Color.FromArgb(11, 18, 34)
-            btn_rec.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
-            dlg.Controls.Add(btn_rec)
+            def _serialize_requests(cur_tab: BrowserTab) -> list[dict[str, Any]]:
+                mask = bool(state["mask_sensitive"])
+                out: list[dict[str, Any]] = []
+                for e in list(cur_tab.dev_requests):
+                    parsed = urlparse(str(e.get("url") or ""))
+                    out.append(
+                        {
+                            "request_id": str(e.get("request_id") or ""),
+                            "method": str(e.get("method") or "GET"),
+                            "url": str(e.get("url") or ""),
+                            "page_url": str(e.get("page_url") or ""),
+                            "status": int(e.get("status") or 0),
+                            "mime_type": str(e.get("mime_type") or ""),
+                            "ts": str(e.get("ts") or ""),
+                            "action_id": str(e.get("action_id") or "init"),
+                            "action_label": str(e.get("action_label") or "초기 페이지 로드"),
+                            "action_ts": str(e.get("action_ts") or ""),
+                            "is_api": is_relevant_dev_request(
+                                str(e.get("url") or ""),
+                                str(e.get("resource_type") or ""),
+                                str(e.get("mime_type") or ""),
+                            ),
+                            "query_pairs": list(parse_qsl(parsed.query, keep_blank_values=True)),
+                            "request_headers": sanitize_headers_for_export(
+                                e.get("request_headers"), mask_sensitive=mask
+                            ),
+                            "response_headers": sanitize_headers_for_export(
+                                e.get("response_headers"), mask_sensitive=mask
+                            ),
+                            "request_body": pretty_format_body(str(e.get("request_body") or "")),
+                            "response_body": pretty_format_body(str(e.get("response_body") or "")),
+                            "curl": build_curl_command(e, mask_sensitive=mask),
+                            "full_text": format_request_detail_text(e, mask_sensitive=mask),
+                        }
+                    )
+                return out
 
-            cmb_filter = ComboBox()
-            cmb_filter.DropDownStyle = ComboBoxStyle.DropDownList
-            cmb_filter.Location = Point(106, 12)
-            cmb_filter.Size = Size(134, 26)
-            cmb_filter.Font = self._font_small
-            for opt in ("API / XHR만", "전체 요청", "오류 (4xx/5xx)"):
-                cmb_filter.Items.Add(opt)
-            cmb_filter.SelectedIndex = 0
-            dlg.Controls.Add(cmb_filter)
-
-            txt_search = TextBox()
-            txt_search.Location = Point(248, 12)
-            txt_search.Size = Size(300, 24)
-            txt_search.Font = self._font_small
-            txt_search.BackColor = rgb("omni_bg", self._theme)
-            txt_search.ForeColor = rgb("text", self._theme)
-            dlg.Controls.Add(txt_search)
-
-            btn_clear = Button()
-            btn_clear.Text = "목록 비우기"
-            btn_clear.Location = Point(556, 10)
-            btn_clear.Size = Size(90, 28)
-            btn_clear.Font = self._font_small
-            btn_clear.BackColor = rgb("tab_active", self._theme)
-            btn_clear.ForeColor = rgb("text", self._theme)
-            btn_clear.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
-            dlg.Controls.Add(btn_clear)
-
-            btn_mask = Button()
-            btn_mask.Text = "🛡 헤더 보호 ON"
-            btn_mask.Location = Point(652, 10)
-            btn_mask.Size = Size(124, 28)
-            btn_mask.Font = self._font_small
-            btn_mask.BackColor = rgb("accent_soft", self._theme)
-            btn_mask.ForeColor = rgb("accent", self._theme)
-            btn_mask.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
-            dlg.Controls.Add(btn_mask)
-
-            lbl_hint = Label()
-            lbl_hint.Text = "HTTP/HTTPS 실시간 기록"
-            lbl_hint.Location = Point(784, 15)
-            lbl_hint.Size = Size(156, 20)
-            lbl_hint.Font = self._font_small
-            lbl_hint.ForeColor = rgb("text_muted", self._theme)
-            dlg.Controls.Add(lbl_hint)
-
-            # Left: Live request list
-            lb = ListBox()
-            lb.Location = Point(12, 46)
-            lb.Size = Size(350, 495)
-            lb.Font = self._font_small
-            lb.BackColor = rgb("omni_bg", self._theme)
-            lb.ForeColor = rgb("text", self._theme)
-            lb.BorderStyle = BorderStyle.FixedSingle
-            dlg.Controls.Add(lb)
-
-            # Right: Selectable, copyable full detail panel
-            txt_detail = TextBox()
-            txt_detail.Multiline = True
-            txt_detail.ReadOnly = True
-            txt_detail.WordWrap = False
-            txt_detail.ScrollBars = ScrollBars.Both
-            txt_detail.Location = Point(372, 46)
-            txt_detail.Size = Size(560, 495)
-            txt_detail.Font = Font("Consolas", 9.0, FontStyle.Regular)
-            txt_detail.BackColor = rgb("omni_bg", self._theme)
-            txt_detail.ForeColor = rgb("text", self._theme)
-            txt_detail.BorderStyle = BorderStyle.FixedSingle
-            txt_detail.Text = (
-                "왼쪽 목록에서 요청을 선택하면 URL · Query · 헤더 · 요청 바디 · 응답 바디가 여기에 그대로 표시됩니다.\r\n"
-                "필요한 부분을 드래그해 Ctrl+C로 바로 복사하거나, 아래 버튼으로 한 번에 복사/내보내기 할 수 있습니다."
-            )
-            dlg.Controls.Add(txt_detail)
-
-            def _get_selected() -> Optional[dict[str, Any]]:
-                idx = lb.SelectedIndex
-                if 0 <= idx < len(state["filtered"]):
-                    return state["filtered"][idx]
-                return None
-
-            def _render_detail(entry: Optional[dict[str, Any]]) -> None:
-                if not entry:
+            def _push_ui(payload: dict[str, Any]) -> None:
+                if not state["ready"] or dlg.IsDisposed or not wv.CoreWebView2:
                     return
-                txt_detail.Text = format_request_detail_text(
-                    entry, mask_sensitive=bool(state["mask_sensitive"])
-                )
-                if not entry.get("body_loaded") and tab.core:
-                    entry["body_loaded"] = True
-                    req_id = str(entry.get("request_id") or "")
-                    if req_id:
-                        try:
-                            task = tab.core.CallDevToolsProtocolMethodAsync(
-                                "Network.getResponseBody",
-                                json.dumps({"requestId": req_id}),
-                            )
-                            awaiter = task.GetAwaiter()
+                js = f"window.__inspectorReceive && window.__inspectorReceive({json.dumps(payload, ensure_ascii=False)});"
+                try:
+                    wv.CoreWebView2.ExecuteScriptAsync(js)
+                except Exception:
+                    pass
 
-                            def _on_body() -> None:
-                                try:
-                                    res = json.loads(str(awaiter.GetResult() or "{}"))
-                                    body_str = str(res.get("body") or "")
-                                    if res.get("base64Encoded"):
-                                        body_str = "(바이너리 Base64 응답)"
-                                    elif len(body_str) > 80000:
-                                        body_str = body_str[:80000] + "\n... (80KB 초과 생략)"
-                                    entry["response_body"] = body_str
-                                    if (
-                                        not dlg.IsDisposed
-                                        and state["selected_id"] == req_id
-                                    ):
-                                        dlg.BeginInvoke(
-                                            System.Action(
-                                                lambda: setattr(
-                                                    txt_detail,
-                                                    "Text",
-                                                    format_request_detail_text(
-                                                        entry,
-                                                        mask_sensitive=bool(
-                                                            state["mask_sensitive"]
-                                                        ),
-                                                    ),
-                                                )
-                                            )
-                                        )
-                                except Exception:
-                                    pass
-
-                            awaiter.OnCompleted(System.Action(_on_body))
-                        except Exception:
-                            pass
-
-            def _refresh_list(force: bool = False) -> None:
+            def _sync_requests(force: bool = False) -> None:
+                if not state["ready"] or dlg.IsDisposed:
+                    return
                 if not state["recording"] and not force:
                     return
                 cur_tab = self._active_tab() or tab
                 if cur_tab and cur_tab.core and not cur_tab.dev_cdp_enabled:
                     self._enable_dev_network_capture(cur_tab)
-                src = list(cur_tab.dev_requests if cur_tab else [])
-                q = str(txt_search.Text or "").strip().lower()
-                mode_idx = cmb_filter.SelectedIndex
-                filtered: list[dict[str, Any]] = []
-                for item in src:
-                    if mode_idx == 0 and not is_relevant_dev_request(
-                        item.get("url", ""),
-                        item.get("resource_type", ""),
-                        item.get("mime_type", ""),
-                    ):
-                        continue
-                    if mode_idx == 2 and int(item.get("status") or 0) < 400:
-                        continue
-                    if q and q not in str(item.get("url") or "").lower() and q not in str(item.get("method") or "").lower():
-                        continue
-                    filtered.append(item)
-
-                sig = (len(filtered), filtered[-1]["request_id"] if filtered else "", filtered[-1]["status"] if filtered else 0)
-                if not force and sig == state["last_count"]:
-                    return
-                state["last_count"] = sig
-                state["filtered"] = filtered
-                prev_id = state["selected_id"]
-                lb.BeginUpdate()
-                lb.Items.Clear()
-                sel_idx = -1
-                for idx, item in enumerate(filtered):
-                    st = item.get("status") or "..."
-                    p_obj = urlparse(str(item.get("url") or ""))
-                    short = (p_obj.path or "/") + (f"?{p_obj.query[:24]}" if p_obj.query else "")
-                    lb.Items.Add(f"[{st}] {item['method']:<4} {short}")
-                    if item.get("request_id") == prev_id:
-                        sel_idx = idx
-                if sel_idx >= 0:
-                    lb.SelectedIndex = sel_idx
-                lb.EndUpdate()
-
-            def _on_sel_changed(_s: Any, _e: Any) -> None:
-                entry = _get_selected()
-                if entry:
-                    state["selected_id"] = str(entry.get("request_id") or "")
-                    _render_detail(entry)
-
-            lb.SelectedIndexChanged += _on_sel_changed
-
-            def _toggle_rec(_s: Any, _e: Any) -> None:
-                state["recording"] = not state["recording"]
-                btn_rec.Text = "● 기록 중" if state["recording"] else "⏸ 일시정지"
-                btn_rec.BackColor = (
-                    rgb("accent", self._theme)
-                    if state["recording"]
-                    else rgb("tab_active", self._theme)
+                reqs = list(cur_tab.dev_requests if cur_tab else [])
+                sig = (
+                    len(reqs),
+                    reqs[-1]["request_id"] if reqs else "",
+                    reqs[-1]["status"] if reqs else 0,
+                    len(reqs[-1].get("response_body") or "") if reqs else 0,
+                    state["mask_sensitive"],
+                    state["recording"],
                 )
-                btn_rec.ForeColor = (
-                    Color.FromArgb(11, 18, 34)
-                    if state["recording"]
-                    else rgb("text", self._theme)
-                )
-
-            btn_rec.Click += _toggle_rec
-            cmb_filter.SelectedIndexChanged += lambda _s, _e: _refresh_list(force=True)
-            txt_search.TextChanged += lambda _s, _e: _refresh_list(force=True)
-
-            def _do_clear(_s: Any, _e: Any) -> None:
-                cur_tab = self._active_tab() or tab
-                if cur_tab:
-                    cur_tab.dev_requests.clear()
-                    cur_tab.dev_req_by_id.clear()
-                state["selected_id"] = ""
-                txt_detail.Text = ""
-                _refresh_list(force=True)
-
-            btn_clear.Click += _do_clear
-
-            def _toggle_mask(_s: Any, _e: Any) -> None:
-                state["mask_sensitive"] = not state["mask_sensitive"]
-                if state["mask_sensitive"]:
-                    btn_mask.Text = "🛡 헤더 보호 ON"
-                    btn_mask.BackColor = rgb("accent_soft", self._theme)
-                    btn_mask.ForeColor = rgb("accent", self._theme)
-                else:
-                    btn_mask.Text = "🔓 헤더 원본 표시"
-                    btn_mask.BackColor = rgb("tab_active", self._theme)
-                    btn_mask.ForeColor = rgb("text", self._theme)
-                entry = _get_selected()
-                if entry:
-                    txt_detail.Text = format_request_detail_text(
-                        entry, mask_sensitive=bool(state["mask_sensitive"])
-                    )
-
-            btn_mask.Click += _toggle_mask
-
-            # Bottom general-purpose copy & export action bar
-            def _copy_all(_s: Any, _e: Any) -> None:
-                entry = _get_selected()
-                if not entry:
+                if not force and sig == state["last_sig"]:
                     return
-                Clipboard.SetText(
-                    format_request_detail_text(
-                        entry, mask_sensitive=bool(state["mask_sensitive"])
-                    )
-                )
-                self._show_toast("📋 요청/응답 전체 정보를 클립보드에 복사했습니다")
-
-            def _copy_req_body(_s: Any, _e: Any) -> None:
-                entry = _get_selected()
-                if not entry:
-                    return
-                body = pretty_format_body(str(entry.get("request_body") or ""))
-                if not body:
-                    self._show_toast("복사할 요청 바디가 없습니다")
-                    return
-                Clipboard.SetText(body)
-                self._show_toast("📋 요청 바디를 클립보드에 복사했습니다")
-
-            def _copy_resp_body(_s: Any, _e: Any) -> None:
-                entry = _get_selected()
-                if not entry:
-                    return
-                body = pretty_format_body(str(entry.get("response_body") or ""))
-                if not body:
-                    self._show_toast("복사할 응답 바디가 없습니다")
-                    return
-                Clipboard.SetText(body)
-                self._show_toast("📋 응답 바디를 클립보드에 복사했습니다")
-
-            def _copy_curl(_s: Any, _e: Any) -> None:
-                entry = _get_selected()
-                if not entry:
-                    return
-                Clipboard.SetText(
-                    build_curl_command(
-                        entry, mask_sensitive=bool(state["mask_sensitive"])
-                    )
-                )
-                self._show_toast("📋 cURL 명령어를 클립보드에 복사했습니다")
-
-            def _export_postman(_s: Any, _e: Any) -> None:
-                sel = _get_selected()
-                targets = [sel] if sel else list(state["filtered"])
-                if not targets:
-                    self._show_toast("내보낼 요청이 없습니다")
-                    return
-                col = build_postman_collection_v21(
-                    targets,
-                    name=f"GoodETC_{time.strftime('%Y%m%d_%H%M%S')}",
-                    mask_sensitive=bool(state["mask_sensitive"]),
-                )
-                fname = f"goodetc_capture_{time.strftime('%Y%m%d_%H%M%S')}.postman_collection.json"
-                out_path = self._get_download_dir() / fname
-                out_path.write_text(
-                    json.dumps(col, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
-                self._show_toast(f"📦 Postman JSON 저장 완료: {fname}", 3.5)
-
-            def _send_to_api_studio(_s: Any, _e: Any) -> None:
-                entry = _get_selected()
-                if not entry:
-                    return
-                headers = sanitize_headers_for_export(
-                    entry.get("request_headers"),
-                    mask_sensitive=bool(state["mask_sensitive"]),
-                )
-                header_lines = "\n".join(
-                    f"{k}: {v}"
-                    for k, v in headers.items()
-                    if k.lower() not in ("content-length", "host")
-                )
-                self._dispatch_home_event(
-                    "goodetc:browser-send-api",
+                state["last_sig"] = sig
+                _push_ui(
                     {
-                        "method": entry.get("method", "GET"),
-                        "url": entry.get("url", ""),
-                        "headers": header_lines,
-                        "body": pretty_format_body(str(entry.get("request_body") or "")),
-                    },
+                        "theme": self._theme,
+                        "recording": state["recording"],
+                        "mask": state["mask_sensitive"],
+                        "requests": _serialize_requests(cur_tab) if cur_tab else [],
+                    }
                 )
-                self._focus_home_tab()
-                self._show_toast("🚀 Good ETC API 스튜디오로 요청을 전송했습니다")
 
-            bottom_specs = [
-                ("전체 정보 복사", 12, 114, _copy_all, True),
-                ("요청 바디 복사", 132, 110, _copy_req_body, False),
-                ("응답 바디 복사", 248, 110, _copy_resp_body, False),
-                ("cURL 복사", 364, 88, _copy_curl, False),
-                ("Postman JSON 저장", 458, 134, _export_postman, False),
-                ("Good ETC API 스튜디오", 598, 152, _send_to_api_studio, False),
-                ("F12 DevTools", 756, 108, lambda _s, _e: self._open_builtin_devtools(), False),
-            ]
-            bottom_btns = []
-            for lbl_txt, bx, bw, handler, is_primary in bottom_specs:
-                b = Button()
-                b.Text = lbl_txt
-                b.Location = Point(bx, 554)
-                b.Size = Size(bw, 32)
-                b.Font = self._font_small
-                if is_primary:
-                    b.BackColor = rgb("accent", self._theme)
-                    b.ForeColor = Color.FromArgb(11, 18, 34)
-                else:
-                    b.BackColor = rgb("tab_active", self._theme)
-                    b.ForeColor = rgb("text", self._theme)
-                b.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
-                b.Click += handler
-                dlg.Controls.Add(b)
-                bottom_btns.append(b)
+            def _find_entry(req_id: str) -> Optional[dict[str, Any]]:
+                cur_tab = self._active_tab() or tab
+                if not cur_tab:
+                    return None
+                return cur_tab.dev_req_by_id.get(req_id)
 
-            def _on_resize(_s: Any, _e: Any) -> None:
-                cw = max(760, dlg.ClientSize.Width)
-                ch = max(460, dlg.ClientSize.Height)
-                list_w = max(260, int(cw * 0.37))
-                body_h = max(200, ch - 102)
-                lb.Size = Size(list_w, body_h)
-                txt_detail.Location = Point(list_w + 22, 46)
-                txt_detail.Size = Size(max(260, cw - list_w - 34), body_h)
-                btn_y = ch - 44
-                for b in bottom_btns:
-                    b.Location = Point(b.Location.X, btn_y)
+            def _load_resp_body(req_id: str) -> None:
+                cur_tab = self._active_tab() or tab
+                entry = _find_entry(req_id)
+                if not entry or entry.get("body_loaded") or not cur_tab or not cur_tab.core:
+                    return
+                entry["body_loaded"] = True
+                try:
+                    t_body = cur_tab.core.CallDevToolsProtocolMethodAsync(
+                        "Network.getResponseBody",
+                        json.dumps({"requestId": req_id}),
+                    )
+                    aw = t_body.GetAwaiter()
 
-            dlg.Resize += _on_resize
+                    def _on_done() -> None:
+                        try:
+                            res = json.loads(str(aw.GetResult() or "{}"))
+                            body_str = str(res.get("body") or "")
+                            if res.get("base64Encoded"):
+                                body_str = "(바이너리 Base64 응답)"
+                            elif len(body_str) > 80000:
+                                body_str = body_str[:80000] + "\n... (80KB 초과 생략)"
+                            entry["response_body"] = body_str
+                            if not dlg.IsDisposed:
+                                dlg.BeginInvoke(System.Action(lambda: _sync_requests(force=True)))
+                        except Exception:
+                            pass
+
+                    aw.OnCompleted(System.Action(_on_done))
+                except Exception:
+                    pass
+
+            def _replay_entry(req_id: str) -> None:
+                entry = _find_entry(req_id)
+                if not entry:
+                    return
+                mask = bool(state["mask_sensitive"])
+                url = str(entry.get("url") or "")
+                method = str(entry.get("method") or "GET").upper()
+                headers = sanitize_headers_for_export(
+                    entry.get("request_headers"), mask_sensitive=mask
+                )
+                body_str = str(entry.get("request_body") or "")
+
+                def _worker() -> None:
+                    from urllib.error import HTTPError
+                    from urllib.request import Request, urlopen
+
+                    t0 = time.monotonic()
+                    status_code = 0
+                    resp_text = ""
+                    try:
+                        send_hdrs = {
+                            k: v
+                            for k, v in headers.items()
+                            if k.lower() not in ("host", "content-length", "accept-encoding", "connection")
+                        }
+                        data_bytes = body_str.encode("utf-8") if body_str else None
+                        req = Request(url, data=data_bytes, headers=send_hdrs, method=method)
+                        with urlopen(req, timeout=20) as resp:
+                            status_code = int(getattr(resp, "status", 200) or 200)
+                            resp_text = resp.read(131072).decode("utf-8", errors="replace")
+                    except HTTPError as he:
+                        status_code = int(he.code or 0)
+                        try:
+                            resp_text = he.read(131072).decode("utf-8", errors="replace")
+                        except Exception:
+                            resp_text = str(he)
+                    except Exception as exc:
+                        resp_text = f"로컬 HTTP 재실행 오류: {exc}"
+                    elapsed = int((time.monotonic() - t0) * 1000)
+                    if not dlg.IsDisposed:
+                        dlg.BeginInvoke(
+                            System.Action(
+                                lambda: _push_ui(
+                                    {
+                                        "replayResult": {
+                                            "request_id": req_id,
+                                            "status": status_code,
+                                            "elapsed_ms": elapsed,
+                                            "body": resp_text,
+                                        },
+                                        "toast": f"▶ 재실행 완료: HTTP {status_code} ({elapsed}ms)",
+                                    }
+                                )
+                            )
+                        )
+
+                threading.Thread(target=_worker, daemon=True).start()
+
+            def _on_ui_msg(_s: Any, ev: Any) -> None:
+                try:
+                    msg = json.loads(str(ev.TryGetWebMessageAsString() or "{}"))
+                    mtype = msg.get("type")
+                    cur_tab = self._active_tab() or tab
+                    if mtype == "ready":
+                        state["ready"] = True
+                        _sync_requests(force=True)
+                    elif mtype == "toggle-rec":
+                        state["recording"] = not state["recording"]
+                        _sync_requests(force=True)
+                    elif mtype == "toggle-mask":
+                        state["mask_sensitive"] = not state["mask_sensitive"]
+                        _sync_requests(force=True)
+                    elif mtype == "add-step" and cur_tab:
+                        lbl = str(msg.get("label") or "수동 스텝").strip()
+                        cur_tab.dev_action_seq += 1
+                        cur_tab.dev_cur_action_id = f"act_{cur_tab.dev_action_seq}"
+                        cur_tab.dev_cur_action_label = f"📌 {lbl[:50]}"
+                        cur_tab.dev_cur_action_ts = time.strftime("%H:%M:%S")
+                        _push_ui({"toast": f"새 시나리오 스텝 추가: {lbl}"})
+                    elif mtype == "clear" and cur_tab:
+                        cur_tab.dev_requests.clear()
+                        cur_tab.dev_req_by_id.clear()
+                        _sync_requests(force=True)
+                    elif mtype == "select-req":
+                        _load_resp_body(str(msg.get("request_id") or ""))
+                    elif mtype == "replay-req":
+                        _replay_entry(str(msg.get("request_id") or ""))
+                    elif mtype == "copy-text":
+                        Clipboard.SetText(str(msg.get("text") or ""))
+                        _push_ui({"toast": f"📋 {msg.get('msg') or '복사 완료'}"})
+                    elif mtype == "copy-all":
+                        ent = _find_entry(str(msg.get("request_id") or ""))
+                        if ent:
+                            Clipboard.SetText(
+                                format_request_detail_text(
+                                    ent, mask_sensitive=bool(state["mask_sensitive"])
+                                )
+                            )
+                            _push_ui({"toast": "📋 요청/응답 전체 정보를 복사했습니다"})
+                    elif mtype == "send-api":
+                        ent = _find_entry(str(msg.get("request_id") or ""))
+                        if ent:
+                            hdrs = sanitize_headers_for_export(
+                                ent.get("request_headers"),
+                                mask_sensitive=bool(state["mask_sensitive"]),
+                            )
+                            header_lines = "\n".join(
+                                f"{k}: {v}"
+                                for k, v in hdrs.items()
+                                if k.lower() not in ("content-length", "host")
+                            )
+                            self._dispatch_home_event(
+                                "goodetc:browser-send-api",
+                                {
+                                    "method": ent.get("method", "GET"),
+                                    "url": ent.get("url", ""),
+                                    "headers": header_lines,
+                                    "body": pretty_format_body(str(ent.get("request_body") or "")),
+                                },
+                            )
+                            self._focus_home_tab()
+                            try:
+                                self.Activate()
+                                self.BringToFront()
+                            except Exception:
+                                pass
+                            _push_ui({"toast": "🚀 Good ETC API 스튜디오로 이동 및 입력 완료"})
+                    elif mtype == "ai-explain":
+                        ent = _find_entry(str(msg.get("request_id") or ""))
+                        if ent:
+                            # Always mask sensitive headers before sending to AI
+                            safe_text = format_request_detail_text(ent, mask_sensitive=True)
+                            self._dispatch_home_event(
+                                "goodetc:browser-ai-explain-api",
+                                {
+                                    "action": ent.get("action_label", ""),
+                                    "method": ent.get("method", "GET"),
+                                    "url": ent.get("url", ""),
+                                    "status": ent.get("status", 0),
+                                    "detail": safe_text[:4500],
+                                },
+                            )
+                            self._focus_home_tab()
+                            try:
+                                self.Activate()
+                                self.BringToFront()
+                            except Exception:
+                                pass
+                            _push_ui({"toast": "✨ AI 어시스턴트에서 쉬운 설명을 생성합니다"})
+                    elif mtype == "open-f12":
+                        self._open_builtin_devtools()
+                    elif mtype in ("export-postman", "copy-multi-curl", "copy-api-md") and cur_tab:
+                        id_set = set(str(x) for x in (msg.get("ids") or []))
+                        selected = [r for r in cur_tab.dev_requests if str(r.get("request_id") or "") in id_set]
+                        if not selected:
+                            _push_ui({"toast": "선택된 요청이 없습니다"})
+                            return
+                        mask = bool(state["mask_sensitive"])
+                        if mtype == "export-postman":
+                            col = build_postman_collection_v21(
+                                selected,
+                                name=f"GoodETC_Scenario_{time.strftime('%Y%m%d_%H%M%S')}",
+                                mask_sensitive=mask,
+                            )
+                            fname = f"goodetc_scenario_{time.strftime('%Y%m%d_%H%M%S')}.postman_collection.json"
+                            out_path = self._get_download_dir() / fname
+                            out_path.write_text(
+                                json.dumps(col, ensure_ascii=False, indent=2), encoding="utf-8"
+                            )
+                            _push_ui({"toast": f"📦 Postman 폴더형 JSON 저장: {fname}"})
+                        elif mtype == "copy-multi-curl":
+                            Clipboard.SetText(build_multi_curl_script(selected, mask_sensitive=mask))
+                            _push_ui({"toast": f"📋 {len(selected)}개 요청 멀티 cURL 복사 완료"})
+                        elif mtype == "copy-api-md":
+                            Clipboard.SetText(build_api_spec_markdown(selected, mask_sensitive=mask))
+                            _push_ui({"toast": f"📝 {len(selected)}개 요청 API 명세 Markdown 복사 완료"})
+                except Exception:
+                    pass
+
+            if self._env:
+                init_task = wv.EnsureCoreWebView2Async(self._env)
+                init_aw = init_task.GetAwaiter()
+
+                def _on_wv_ready() -> None:
+                    try:
+                        init_aw.GetResult()
+                        if not wv.CoreWebView2:
+                            return
+                        wv.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+                        wv.CoreWebView2.WebMessageReceived += _on_ui_msg
+                        wv.CoreWebView2.NavigateToString(self._resolve_inspector_html())
+                    except Exception:
+                        pass
+
+                init_aw.OnCompleted(System.Action(_on_wv_ready))
 
             poll_timer = WinTimer()
             poll_timer.Interval = 500
-            poll_timer.Tick += lambda _s, _e: _refresh_list(force=False)
+            poll_timer.Tick += lambda _s, _e: _sync_requests(force=False)
             poll_timer.Start()
-            dlg.FormClosing += lambda _s, _e: poll_timer.Stop()
-
-            _refresh_list(force=True)
-            _on_resize(None, None)
+            dlg.FormClosing += lambda _s, _e: (poll_timer.Stop(), wv.Dispose())
             dlg.Show(self)
+
+        def _open_monitor_wall(self, cols: int = 2, rows: int = 1) -> None:
+            """Open a native multi-WebView2 Monitoring Wall (no iframes, no security-header bypass)."""
+            if not self._env:
+                self._show_toast("브라우저 엔진 초기화 후 다시 시도해 주세요.")
+                return
+            total = cols * rows
+            saved_urls: list[str] = []
+            try:
+                p = self._prefs_path()
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8")) or {}
+                    saved_urls = list(data.get(f"monitor_urls_{total}") or [])
+            except Exception:
+                saved_urls = []
+            defaults = [
+                self._custom_home_url or "https://www.google.com",
+                home_url,
+                "https://github.com",
+                "https://www.naver.com",
+            ]
+            while len(saved_urls) < total:
+                saved_urls.append(defaults[len(saved_urls) % len(defaults)])
+
+            wall = Form()
+            wall.Text = f"Good ETC 멀티 관제 보드 ({cols}×{rows} 독립 WebView2)"
+            wall.Width = 1400
+            wall.Height = 860
+            wall.StartPosition = FormStartPosition.CenterScreen
+            wall.BackColor = rgb("strip_bg", self._theme)
+            try:
+                if self.Icon is not None:
+                    wall.Icon = self.Icon
+            except Exception:
+                pass
+            _apply_windows_dark_titlebar(_hwnd_int(wall), self._theme == "dark")
+
+            panes: list[dict[str, Any]] = []
+
+            def _save_wall_urls() -> None:
+                try:
+                    p = self._prefs_path()
+                    data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+                    data[f"monitor_urls_{total}"] = [str(item["input"].Text or "") for item in panes]
+                    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+
+            for idx in range(total):
+                cell = Panel()
+                cell.BackColor = rgb("nav_bg", self._theme)
+                bar = Panel()
+                bar.Dock = DockStyle.Top
+                bar.Height = 32
+                bar.BackColor = rgb("strip_bg", self._theme)
+
+                txt_u = TextBox()
+                txt_u.Location = Point(8, 5)
+                txt_u.Height = 22
+                txt_u.Font = self._font_small
+                txt_u.BackColor = rgb("omni_bg", self._theme)
+                txt_u.ForeColor = rgb("text", self._theme)
+                txt_u.Text = saved_urls[idx]
+
+                btn_go = Button()
+                btn_go.Text = "이동"
+                btn_go.Size = Size(48, 22)
+                btn_go.Font = self._font_small
+                btn_go.BackColor = rgb("accent", self._theme)
+                btn_go.ForeColor = Color.FromArgb(11, 18, 34)
+                btn_go.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+
+                btn_rel = Button()
+                btn_rel.Text = "↻"
+                btn_rel.Size = Size(28, 22)
+                btn_rel.Font = self._font_small
+                btn_rel.BackColor = rgb("tab_active", self._theme)
+                btn_rel.ForeColor = rgb("text", self._theme)
+                btn_rel.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+
+                bar.Controls.Add(txt_u)
+                bar.Controls.Add(btn_go)
+                bar.Controls.Add(btn_rel)
+
+                wv_cell = WebView2()
+                wv_cell.Dock = DockStyle.Fill
+                cell.Controls.Add(wv_cell)
+                cell.Controls.Add(bar)
+                wall.Controls.Add(cell)
+
+                item = {"cell": cell, "bar": bar, "input": txt_u, "go": btn_go, "rel": btn_rel, "wv": wv_cell}
+                panes.append(item)
+
+                def _nav(_it: dict[str, Any] = item) -> None:
+                    u = normalize_navigation_input(str(_it["input"].Text or ""))
+                    if u and _it["wv"].CoreWebView2:
+                        _it["wv"].CoreWebView2.Navigate(u)
+                        _save_wall_urls()
+
+                btn_go.Click += lambda _s, _e, _fn=_nav: _fn()
+                btn_rel.Click += lambda _s, _e, _w=wv_cell: (_w.CoreWebView2.Reload() if _w.CoreWebView2 else None)
+
+                def _on_u_key(_s: Any, ev: Any, _fn=_nav) -> None:
+                    if ev.KeyCode == Keys.Enter:
+                        ev.SuppressKeyPress = True
+                        _fn()
+
+                txt_u.KeyDown += _on_u_key
+
+                t_init = wv_cell.EnsureCoreWebView2Async(self._env)
+                aw = t_init.GetAwaiter()
+
+                def _on_ready(_aw: Any = aw, _w: Any = wv_cell, _u: str = saved_urls[idx]) -> None:
+                    try:
+                        _aw.GetResult()
+                        if _w.CoreWebView2:
+                            _w.CoreWebView2.Navigate(normalize_navigation_input(_u))
+                    except Exception:
+                        pass
+
+                aw.OnCompleted(System.Action(_on_ready))
+
+            def _layout_wall(_s: Any = None, _e: Any = None) -> None:
+                cw = max(400, wall.ClientSize.Width)
+                ch = max(300, wall.ClientSize.Height)
+                gap = 4
+                cell_w = (cw - gap * (cols + 1)) // cols
+                cell_h = (ch - gap * (rows + 1)) // rows
+                for idx, it in enumerate(panes):
+                    r = idx // cols
+                    c = idx % cols
+                    it["cell"].Location = Point(gap + c * (cell_w + gap), gap + r * (cell_h + gap))
+                    it["cell"].Size = Size(cell_w, cell_h)
+                    bw = max(120, cell_w - 94)
+                    it["input"].Size = Size(bw, 22)
+                    it["go"].Location = Point(bw + 14, 5)
+                    it["rel"].Location = Point(bw + 66, 5)
+
+            wall.Resize += _layout_wall
+            wall.FormClosing += lambda _s, _e: (_save_wall_urls(), [it["wv"].Dispose() for it in panes])
+            _layout_wall()
+            wall.Show(self)
 
         def _open_media_downloader(self) -> None:
             tab = self._active_tab()

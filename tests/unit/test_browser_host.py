@@ -10,7 +10,9 @@ if str(ROOT) not in sys.path:
 
 from pylauncher.browser_host import (
     PasswordVault,
+    build_api_spec_markdown,
     build_curl_command,
+    build_multi_curl_script,
     build_postman_collection_v21,
     classify_credential_change,
     dpapi_decrypt,
@@ -219,6 +221,38 @@ class BrowserHostHelpersTest(unittest.TestCase):
         self.assertEqual(req["method"], "POST")
         self.assertEqual(req["url"]["query"][0]["key"], "page")
         self.assertEqual(req["body"]["mode"], "raw")
+
+        # Scenario foldered Postman v2.1 + multi-cURL + API spec Markdown
+        step_entries = [
+            {**entry, "action_id": "act_1", "action_label": '🖱 클릭: "검색"'},
+            {
+                **entry,
+                "method": "GET",
+                "url": "https://api.example.com/v1/count",
+                "action_id": "act_1",
+                "action_label": '🖱 클릭: "검색"',
+            },
+            {
+                **entry,
+                "method": "PUT",
+                "url": "https://api.example.com/v1/items/1",
+                "action_id": "act_2",
+                "action_label": '🖱 클릭: "저장"',
+            },
+        ]
+        foldered = build_postman_collection_v21(step_entries, name="ScenarioTest")
+        self.assertEqual(len(foldered["item"]), 2)
+        self.assertIn("검색", foldered["item"][0]["name"])
+        self.assertEqual(len(foldered["item"][0]["item"]), 2)
+        self.assertIn("저장", foldered["item"][1]["name"])
+
+        mcurl = build_multi_curl_script(step_entries)
+        self.assertIn("# === Step 1:", mcurl)
+        self.assertIn("# === Step 2:", mcurl)
+
+        md = build_api_spec_markdown(step_entries)
+        self.assertIn("## Step 1.", md)
+        self.assertIn("### `PUT`", md)
 
 
 if __name__ == "__main__":

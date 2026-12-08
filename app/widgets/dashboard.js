@@ -1062,8 +1062,11 @@
       const text = String(d.text || "")
         .trim()
         .slice(0, 4500);
-      const navBtn = document.querySelector('[data-view="ollama"]');
-      navBtn?.click();
+      if (typeof UI.openTool === "function") {
+        UI.openTool("ollama");
+      } else {
+        document.querySelector('[data-nav-tool="ollama"]')?.click();
+      }
       setTimeout(() => {
         const inputEl = document.getElementById("ai-input");
         const sendBtn = document.getElementById("btn-ai-send");
@@ -1071,35 +1074,134 @@
         inputEl.value = `다음 웹 페이지 내용을 한국어로 핵심 3줄 요약하고 중요한 포인트가 있으면 불릿으로 정리해줘.\n\n제목: ${title}\nURL: ${url}\n\n내용:\n${text}`;
         inputEl.dispatchEvent(new Event("input", { bubbles: true }));
         sendBtn?.click();
-      }, 180);
+      }, 220);
     });
 
     window.addEventListener("goodetc:browser-send-api", (ev) => {
       const d = ev.detail || {};
-      const navBtn = document.querySelector('[data-view="api"]');
-      navBtn?.click();
+      if (typeof UI.openTool === "function") {
+        UI.openTool("api");
+      } else {
+        document.querySelector('[data-nav-tool="api"]')?.click();
+      }
       setTimeout(() => {
         const methodEl = document.getElementById("api-method");
         const urlEl = document.getElementById("api-url");
+        const queryEl = document.getElementById("api-query");
         const headersEl = document.getElementById("api-headers");
+        const authTypeEl = document.getElementById("api-auth-type");
+        const bearerEl = document.getElementById("api-bearer-token");
+        const bodyTypeEl = document.getElementById("api-body-type");
         const bodyEl = document.getElementById("api-body");
+
+        const rawUrl = String(d.url || "").trim();
+        let cleanUrl = rawUrl;
+        const queryLines = [];
+        try {
+          const parsed = new URL(App.normalizeUrl(rawUrl));
+          parsed.searchParams.forEach((v, k) => queryLines.push(`${k}=${v}`));
+          if (queryLines.length) {
+            parsed.search = "";
+            cleanUrl = parsed.toString();
+          }
+        } catch (_err) {
+          // keep raw URL
+        }
+
         if (methodEl && d.method) {
           methodEl.value = String(d.method).toUpperCase();
         }
-        if (urlEl && d.url) {
-          urlEl.value = String(d.url);
+        if (urlEl && cleanUrl) {
+          urlEl.value = cleanUrl;
         }
-        if (headersEl && typeof d.headers === "string") {
-          headersEl.value = d.headers;
+        if (queryEl) {
+          queryEl.value = queryLines.join("\n");
+        }
+
+        const rawHdrLines = String(d.headers || "").split(/\r?\n/);
+        const keptHeaders = [];
+        let bearerToken = "";
+        let contentType = "";
+        for (const line of rawHdrLines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const colon = trimmed.indexOf(":");
+          if (colon > 0) {
+            const k = trimmed.slice(0, colon).trim();
+            const v = trimmed.slice(colon + 1).trim();
+            if (k.toLowerCase() === "content-type")
+              contentType = v.toLowerCase();
+            if (k.toLowerCase() === "authorization" && /^bearer\s+/i.test(v)) {
+              bearerToken = v.replace(/^bearer\s+/i, "").trim();
+              continue;
+            }
+          }
+          keptHeaders.push(trimmed);
+        }
+        if (headersEl) {
+          headersEl.value = keptHeaders.join("\n");
+        }
+        if (authTypeEl && bearerEl) {
+          if (bearerToken) {
+            authTypeEl.value = "bearer";
+            bearerEl.value = bearerToken;
+          } else {
+            authTypeEl.value = "none";
+            bearerEl.value = "";
+          }
+          authTypeEl.dispatchEvent(new Event("change", { bubbles: true }));
         }
         if (bodyEl && typeof d.body === "string") {
           bodyEl.value = d.body;
         }
+        if (bodyTypeEl) {
+          const bodyStr = String(d.body || "").trim();
+          if (contentType.includes("x-www-form-urlencoded")) {
+            bodyTypeEl.value = "form";
+          } else if (
+            contentType.includes("json") ||
+            bodyStr.startsWith("{") ||
+            bodyStr.startsWith("[")
+          ) {
+            bodyTypeEl.value = "json";
+          } else if (bodyStr) {
+            bodyTypeEl.value = "text";
+          }
+        }
+        UI.flashElement?.(urlEl);
         UI.showToast(
-          "개발자 인스펙터에서 요청을 API 스튜디오로 불러왔습니다.",
+          "개발자 인스펙터에서 API 스튜디오로 모든 요청 정보를 불러왔습니다.",
           "success",
         );
-      }, 180);
+      }, 220);
+    });
+
+    window.addEventListener("goodetc:browser-ai-explain-api", (ev) => {
+      const d = ev.detail || {};
+      if (typeof UI.openTool === "function") {
+        UI.openTool("ollama");
+      } else {
+        document.querySelector('[data-nav-tool="ollama"]')?.click();
+      }
+      setTimeout(() => {
+        const inputEl = document.getElementById("ai-input");
+        const sendBtn = document.getElementById("btn-ai-send");
+        if (!inputEl) return;
+        inputEl.value = [
+          "개발 초보자도 한눈에 이해할 수 있도록 아래 웹 API 요청과 응답을 쉬운 한국어로 설명해줘.",
+          "1) 이 API가 하는 일 한 줄 요약",
+          "2) 화면에서 보낸 요청 파라미터·바디 항목별 쉬운 풀이",
+          "3) 서버 응답 상태코드와 응답 데이터 해석",
+          "4) 오류가 있다면 초보자 눈높이 해결 방법",
+          "",
+          d.action ? `발생 동작: ${d.action}` : "",
+          String(d.detail || "").slice(0, 4200),
+        ]
+          .filter(Boolean)
+          .join("\n");
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        sendBtn?.click();
+      }, 220);
     });
 
     const wideBtn = document.getElementById("btn-memo-wide");
