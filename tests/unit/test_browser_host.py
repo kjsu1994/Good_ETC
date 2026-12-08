@@ -13,6 +13,7 @@ from pylauncher.browser_host import (
     classify_credential_change,
     dpapi_decrypt,
     dpapi_encrypt,
+    extract_media_kind,
     format_ram_mb,
     get_process_tree_ram_bytes,
     is_blocked_resource,
@@ -20,6 +21,9 @@ from pylauncher.browser_host import (
     is_suspicious_redirect,
     normalize_credential_origin,
     normalize_navigation_input,
+    parse_hls_master_best_variant,
+    parse_hls_segments,
+    suggest_media_filename,
     upsert_credential,
 )
 
@@ -127,6 +131,38 @@ class BrowserHostHelpersTest(unittest.TestCase):
             self.assertEqual(found[0]["password"], "pw2_new")
             reloaded.delete_credential("https://example.com", "alice")
             self.assertEqual(reloaded.find_for_origin("https://example.com"), [])
+
+    def test_media_sniffer_and_hls_parsers(self) -> None:
+        self.assertEqual(extract_media_kind("https://cdn.example.com/v/clip.mp4?token=1"), "VIDEO")
+        self.assertEqual(extract_media_kind("https://cdn.example.com/live/master.m3u8"), "HLS")
+        self.assertEqual(extract_media_kind("https://cdn.example.com/audio/bgm.mp3"), "AUDIO")
+        self.assertEqual(extract_media_kind("https://cdn.example.com/live/seg001.ts"), "")
+        self.assertEqual(extract_media_kind("blob:https://example.com/1234"), "")
+
+        fname = suggest_media_filename("https://cdn.example.com/movie.mp4", 'My:Clip/Test?', "VIDEO")
+        self.assertTrue(fname.endswith(".mp4"))
+        self.assertNotIn(":", fname)
+        self.assertNotIn("/", fname)
+
+        master = (
+            "#EXTM3U\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=800000\n"
+            "low/index.m3u8\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=4500000\n"
+            "hd/index.m3u8\n"
+        )
+        self.assertEqual(
+            parse_hls_master_best_variant(master, "https://cdn.example.com/live/master.m3u8"),
+            "https://cdn.example.com/live/hd/index.m3u8",
+        )
+        media_pl = "#EXTM3U\n#EXTINF:6.0,\nseg1.ts\n#EXTINF:6.0,\nseg2.ts\n"
+        self.assertEqual(
+            parse_hls_segments(media_pl, "https://cdn.example.com/live/hd/index.m3u8"),
+            [
+                "https://cdn.example.com/live/hd/seg1.ts",
+                "https://cdn.example.com/live/hd/seg2.ts",
+            ],
+        )
 
 
 if __name__ == "__main__":

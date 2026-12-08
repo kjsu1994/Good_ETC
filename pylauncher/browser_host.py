@@ -27,7 +27,7 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
 
 # =========================================================================
@@ -640,6 +640,239 @@ PASSWORD_BRIDGE_JS = r"""
 
 
 # =========================================================================
+# Web Page Media Sniffer & Video Downloader (Direct / HLS / yt-dlp)
+# =========================================================================
+
+MEDIA_VIDEO_EXTS = (".mp4", ".webm", ".m4v", ".mov", ".mkv", ".ogv")
+MEDIA_AUDIO_EXTS = (".mp3", ".m4a", ".ogg", ".wav", ".aac", ".flac")
+MEDIA_STREAM_EXTS = (".m3u8", ".mpd")
+YTDLP_RELEASE_URL = (
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+)
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+)
+
+DOM_MEDIA_SCAN_JS = r"""
+(() => {
+  const out = [];
+  const seen = new Set();
+  const add = (u, kind) => {
+    if (!u || typeof u !== 'string') return;
+    const clean = u.trim();
+    if (!clean || clean.startsWith('blob:') || clean.startsWith('data:') || seen.has(clean)) return;
+    seen.add(clean);
+    out.push({ url: clean, kind });
+  };
+  document.querySelectorAll('video').forEach((v) => {
+    add(v.currentSrc || v.src, 'VIDEO');
+    v.querySelectorAll('source').forEach((s) => add(s.src, 'VIDEO'));
+  });
+  document.querySelectorAll('audio').forEach((a) => {
+    add(a.currentSrc || a.src, 'AUDIO');
+    a.querySelectorAll('source').forEach((s) => add(s.src, 'AUDIO'));
+  });
+  return out;
+})();
+"""
+
+
+def extract_media_kind(url: str) -> str:
+    """Classify a URL as VIDEO, HLS, DASH, AUDIO, or '' if not a downloadable media stream."""
+    raw = (url or "").strip()
+    if not raw or raw.startswith(("blob:", "data:", "javascript:")):
+        return ""
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme not in ("http", "https"):
+            return ""
+        path_lower = (parsed.path or "").lower()
+    except Exception:
+        return ""
+
+    # Skip individual MPEG-TS chunks so the user sees the master/media .m3u8 cleanly
+    if path_lower.endswith(".ts") or path_lower.endswith(".m4s"):
+        return ""
+    if any(path_lower.endswith(ext) for ext in MEDIA_STREAM_EXTS):
+        return "HLS" if path_lower.endswith(".m3u8") else "DASH"
+    if any(path_lower.endswith(ext) for ext in MEDIA_VIDEO_EXTS):
+        return "VIDEO"
+    if any(path_lower.endswith(ext) for ext in MEDIA_AUDIO_EXTS):
+        return "AUDIO"
+    return ""
+
+
+def suggest_media_filename(url: str, page_title: str = "", kind: str = "VIDEO") -> str:
+    """Create a clean Windows-safe filename for a detected media item."""
+    parsed = urlparse(url or "")
+    raw_name = Path(parsed.path or "").name
+    ext = Path(raw_name).suffix.lower() if raw_name else ""
+    if kind == "HLS":
+        ext = ".ts"
+    elif not ext or len(ext) > 6:
+        ext = ".mp3" if kind == "AUDIO" else ".mp4"
+
+    stem_src = (page_title or Path(raw_name).stem or "video").strip()
+    safe_stem = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", stem_src).strip(" ._")
+    if not safe_stem:
+        safe_stem = "video"
+    safe_stem = safe_stem[:60]
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    return f"{safe_stem}_{stamp}{ext}"
+
+
+def parse_hls_master_best_variant(playlist_text: str, base_url: str) -> Optional[str]:
+    """If playlist_text is an HLS master playlist, return the highest-bandwidth variant URL."""
+    lines = [ln.strip() for ln in (playlist_text or "").splitlines() if ln.strip()]
+    best_bw = -1
+    best_url: Optional[str] = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("#EXT-X-STREAM-INF:"):
+            m = re.search(r"BANDWIDTH=(\d+)", line)
+            bw = int(m.group(1)) if m else 0
+            if i + 1 < len(lines) and not lines[i + 1].startswith("#"):
+                cand = urljoin(base_url, lines[i + 1])
+                if bw >= best_bw:
+                    best_bw = bw
+                    best_url = cand
+                i += 2
+                continue
+        i += 1
+    return best_url
+
+
+def parse_hls_segments(playlist_text: str, base_url: str) -> list[str]:
+    """Extract ordered segment URLs from an HLS media playlist."""
+    segments: list[str] = []
+    for raw in (playlist_text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        segments.append(urljoin(base_url, line))
+    return segments
+
+
+def _http_open_media(url: str, referer: str = "", timeout: int = 25) -> Any:
+    from urllib.request import Request, urlopen
+
+    headers = {"User-Agent": BROWSER_UA}
+    if referer:
+        headers["Referer"] = referer
+    return urlopen(Request(url, headers=headers), timeout=timeout)
+
+
+def download_direct_media(
+    url: str,
+    dest_path: Path,
+    *,
+    referer: str = "",
+    on_status: Optional[Callable[[str], None]] = None,
+) -> Path:
+    """Download a direct video/audio URL with Referer/User-Agent headers."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_path.with_suffix(dest_path.suffix + ".part")
+    with _http_open_media(url, referer=referer) as resp, tmp.open("wb") as out:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        last_report = 0.0
+        while True:
+            chunk = resp.read(131072)
+            if not chunk:
+                break
+            out.write(chunk)
+            done += len(chunk)
+            now = time.monotonic()
+            if on_status and (now - last_report) >= 0.25:
+                last_report = now
+                if total > 0:
+                    pct = min(100, int(done * 100 / total))
+                    on_status(f"다운로드 중... {pct}% ({done / (1024 * 1024):.1f} MB)")
+                else:
+                    on_status(f"다운로드 중... {done / (1024 * 1024):.1f} MB")
+    os.replace(tmp, dest_path)
+    return dest_path
+
+
+def download_hls_media(
+    m3u8_url: str,
+    dest_path: Path,
+    *,
+    referer: str = "",
+    on_status: Optional[Callable[[str], None]] = None,
+) -> Path:
+    """Download and merge an HLS (.m3u8) stream into a local video file (remuxing to .mp4 if ffmpeg exists)."""
+    import shutil
+    import subprocess
+
+    if on_status:
+        on_status("HLS 플레이리스트 분석 중...")
+    with _http_open_media(m3u8_url, referer=referer) as resp:
+        text = resp.read().decode("utf-8", errors="replace")
+
+    active_url = m3u8_url
+    variant = parse_hls_master_best_variant(text, m3u8_url)
+    if variant:
+        active_url = variant
+        with _http_open_media(active_url, referer=referer) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+
+    segments = parse_hls_segments(text, active_url)
+    if not segments:
+        raise ValueError("HLS 세그먼트를 찾을 수 없습니다.")
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_ts = dest_path.with_suffix(".ts.part")
+    total = len(segments)
+    with tmp_ts.open("wb") as out:
+        for idx, seg_url in enumerate(segments, 1):
+            if on_status and (idx == 1 or idx == total or idx % 3 == 0):
+                pct = int(idx * 100 / total)
+                on_status(f"HLS 세그먼트 병합 중... {pct}% ({idx}/{total})")
+            with _http_open_media(seg_url, referer=referer) as sresp:
+                out.write(sresp.read())
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        mp4_path = dest_path.with_suffix(".mp4")
+        if on_status:
+            on_status("ffmpeg로 MP4 무손실 변환 중...")
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-i", str(tmp_ts), "-c", "copy", str(mp4_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+        if proc.returncode == 0 and mp4_path.is_file():
+            try:
+                tmp_ts.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return mp4_path
+
+    os.replace(tmp_ts, dest_path)
+    return dest_path
+
+
+def ensure_ytdlp_binary(on_status: Optional[Callable[[str], None]] = None) -> Path:
+    """Locate system yt-dlp or download official yt-dlp.exe into %APPDATA%\\GoodETC\\bin."""
+    import shutil
+
+    sys_bin = shutil.which("yt-dlp")
+    if sys_bin:
+        return Path(sys_bin)
+    local_bin = _default_profile_dir().parent / "bin" / "yt-dlp.exe"
+    if local_bin.is_file() and local_bin.stat().st_size > 1_000_000:
+        return local_bin
+    if on_status:
+        on_status("최초 1회 yt-dlp 공식 엔진 준비 중...")
+    download_direct_media(YTDLP_RELEASE_URL, local_bin, on_status=on_status)
+    return local_bin
+
+
+# =========================================================================
 # Native WinForms + WebView2 Multi-Tab Browser Host
 # =========================================================================
 
@@ -704,6 +937,7 @@ class BrowserTab:
     rect_x: int = 0
     rect_w: int = 0
     close_x: int = 0
+    media_items: list[dict[str, str]] = field(default_factory=list)
 
 
 def run_browser_host(
@@ -733,12 +967,14 @@ def run_browser_host(
     import System  # type: ignore
     from System import Uri  # type: ignore
     from System.Drawing import (  # type: ignore
+        Bitmap,
         Brush,
         Color,
         Font,
         FontStyle,
         Graphics,
         Icon,
+        Image,
         Pen,
         Point,
         PointF,
@@ -988,6 +1224,8 @@ def run_browser_host(
             self._drag_start_x: int = 0
             self._dragging_bookmark: bool = False
             self._drag_drop_idx: int = -1
+            self._favicon_bitmaps: dict[str, Any] = {}
+            self._favicon_fetching: set[str] = set()
             self._download_dir: Path = self._load_download_dir()
             self._vault = PasswordVault()
             self._pending_cred: Optional[dict[str, str]] = None
@@ -1078,6 +1316,9 @@ def run_browser_host(
                 "🧹 ...", self._sweep_memory, width_px=86, pill=True, font_size=8.2
             )
             self._btn_incog = PillIconButton("🕵", self._open_incognito_tab, width_px=30)
+            self._btn_media = PillIconButton(
+                "🎬", self._open_media_downloader, width_px=42, pill=True, font_size=8.4
+            )
             self._btn_dl = PillIconButton("↓", self._open_downloads, width_px=30)
 
             self._tooltip.SetToolTip(self._btn_back, "뒤로 (Alt+←)")
@@ -1097,7 +1338,10 @@ def run_browser_host(
             self._tooltip.SetToolTip(
                 self._btn_incog, "시크릿 탭 열기 (Ctrl+Shift+N · 기록/쿠키 미저장)"
             )
-            self._tooltip.SetToolTip(self._btn_dl, "다운로드 목록 / 폴더 열기")
+            self._tooltip.SetToolTip(
+                self._btn_media, "페이지 영상 감지 및 다운로드 (MP4 · HLS · 유튜브/SNS)"
+            )
+            self._tooltip.SetToolTip(self._btn_dl, "다운로드 목록 / 저장 경로 변경")
 
             for ctrl in (
                 self._btn_back,
@@ -1110,6 +1354,7 @@ def run_browser_host(
                 self._btn_adblock,
                 self._btn_ram,
                 self._btn_incog,
+                self._btn_media,
                 self._btn_dl,
             ):
                 self._nav_bar.Controls.Add(ctrl)
@@ -1217,6 +1462,7 @@ def run_browser_host(
 
             right_btns = (
                 self._btn_dl,
+                self._btn_media,
                 self._btn_incog,
                 self._btn_ram,
                 self._btn_adblock,
@@ -1259,6 +1505,7 @@ def run_browser_host(
                 self._btn_adblock,
                 self._btn_ram,
                 self._btn_incog,
+                self._btn_media,
                 self._btn_dl,
                 self._cred_btn_accept,
                 self._cred_btn_dismiss,
@@ -1292,7 +1539,7 @@ def run_browser_host(
                 return
 
             avail = max(200, self._tab_strip.Width - 52)
-            pinned_w = 136
+            pinned_w = 46
             other_count = max(0, count - 1)
             other_w = (
                 min(206, max(92, (avail - pinned_w - 8) // max(1, other_count)))
@@ -1313,18 +1560,42 @@ def run_browser_host(
                     with top_rounded_path(rect, 8) as path:
                         g.FillPath(SolidBrush(rgb("tab_active", self._theme)), path)
                     accent_key = "incognito" if tab.incognito else "accent"
+                    bar_inset = 8 if tab.pinned else 10
+                    bar_w = max(14, (tw - 4) - bar_inset * 2)
                     g.FillRectangle(
                         SolidBrush(rgb(accent_key, self._theme)),
-                        Rectangle(x + 10, self._tab_strip.Height - 3, tw - 24, 2),
+                        Rectangle(x + bar_inset, self._tab_strip.Height - 3, bar_w, 2),
                     )
                 elif is_hover:
                     with top_rounded_path(rect, 8) as path:
                         g.FillPath(SolidBrush(rgb("tab_hover", self._theme)), path)
 
-                prefix = ""
                 if tab.pinned:
-                    prefix = "✦ "
-                elif tab.incognito:
+                    psf = StringFormat()
+                    psf.Alignment = StringAlignment.Center
+                    psf.LineAlignment = StringAlignment.Center
+                    g.DrawString(
+                        "✦",
+                        self._font_tab_bold,
+                        SolidBrush(
+                            rgb("accent", self._theme)
+                            if is_active
+                            else rgb("text_muted", self._theme)
+                        ),
+                        RectangleF(
+                            float(x),
+                            5.0,
+                            float(tw - 4),
+                            float(self._tab_strip.Height - 6),
+                        ),
+                        psf,
+                    )
+                    tab.close_x = -1
+                    x += tw
+                    continue
+
+                prefix = ""
+                if tab.incognito:
                     prefix = "◈ "
                 elif tab.suspended:
                     prefix = "☾ "
@@ -1673,11 +1944,32 @@ def run_browser_host(
             awaiter.OnCompleted(System.Action(_on_core_ready))
 
         # ---- WebView2 Event Handlers ----
-        def _on_web_resource_requested(self, tab: BrowserTab, ev: Any) -> None:
-            if not self._adblock_on or not self._env:
+        def _record_media_item(self, tab: BrowserTab, url: str, kind: str) -> None:
+            if not url or not kind:
                 return
+            if any(m.get("url") == url for m in tab.media_items):
+                return
+            if len(tab.media_items) >= 40:
+                return
+            tab.media_items.append(
+                {
+                    "url": url,
+                    "kind": kind,
+                    "referer": tab.url or "",
+                    "name": Path(urlparse(url).path or "").name or kind.lower(),
+                }
+            )
+            if tab.tab_id == self._active_tab_id:
+                self._sync_nav_buttons()
+
+        def _on_web_resource_requested(self, tab: BrowserTab, ev: Any) -> None:
             try:
                 req_url = str(ev.Request.Uri or "")
+                kind = extract_media_kind(req_url)
+                if kind:
+                    self._record_media_item(tab, req_url, kind)
+                if not self._adblock_on or not self._env:
+                    return
                 page_host = _extract_host(tab.url)
                 if is_blocked_resource(req_url, page_host):
                     ev.Response = self._env.CreateWebResourceResponse(
@@ -1703,6 +1995,8 @@ def run_browser_host(
                     self._show_toast("강제 리다이렉트 차단됨")
                     return
                 tab.loading = True
+                if normalize_credential_origin(uri) != normalize_credential_origin(tab.url):
+                    tab.media_items = []
                 if tab.tab_id == self._active_tab_id:
                     self._loading_progress = 0.18
                     self._sync_nav_buttons()
@@ -1814,6 +2108,91 @@ def run_browser_host(
         def _bookmarks_cache_path(self) -> Path:
             return _default_profile_dir().parent / "bookmarks_cache.json"
 
+        def _favicons_cache_dir(self) -> Path:
+            d = _default_profile_dir().parent / "favicons"
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+
+        def _decode_favicon_bytes(self, raw: bytes) -> Any:
+            if not raw or len(raw) < 32:
+                return None
+            # Try standard PNG/JPG/GIF/BMP via Image.FromStream first
+            try:
+                ms = MemoryStream(raw)
+                img = Image.FromStream(ms)
+                bmp = Bitmap(img, Size(16, 16))
+                img.Dispose()
+                ms.Dispose()
+                return bmp
+            except Exception:
+                pass
+            # Fallback for Windows .ico files via Icon(stream)
+            try:
+                ms = MemoryStream(raw)
+                ico = Icon(ms)
+                bmp = Bitmap(ico.ToBitmap(), Size(16, 16))
+                ico.Dispose()
+                ms.Dispose()
+                return bmp
+            except Exception:
+                return None
+
+        def _get_or_fetch_favicon(self, url: str) -> Any:
+            origin = normalize_credential_origin(url)
+            host = _extract_host(url)
+            if not host or not origin:
+                return None
+            if host in self._favicon_bitmaps:
+                return self._favicon_bitmaps[host]
+            if host in self._favicon_fetching:
+                return None
+            self._favicon_fetching.add(host)
+
+            safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", host)[:80]
+            cache_file = self._favicons_cache_dir() / f"{safe_name}.img"
+
+            def _fetch() -> None:
+                raw: bytes = b""
+                try:
+                    if cache_file.is_file() and cache_file.stat().st_size > 32:
+                        raw = cache_file.read_bytes()
+                except Exception:
+                    raw = b""
+
+                if not raw:
+                    candidates = [f"{origin}/favicon.ico"]
+                    if not is_local_or_private_host(host):
+                        candidates.append(
+                            f"https://www.google.com/s2/favicons?domain={quote_plus(host)}&sz=32"
+                        )
+                    for cand in candidates:
+                        try:
+                            with _http_open_media(cand, timeout=6) as resp:
+                                data = resp.read(262144)
+                            if data and len(data) >= 32:
+                                raw = data
+                                try:
+                                    cache_file.write_bytes(data)
+                                except Exception:
+                                    pass
+                                break
+                        except Exception:
+                            continue
+
+                bmp = self._decode_favicon_bytes(raw) if raw else None
+                self._favicon_bitmaps[host] = bmp
+                if bmp is not None:
+                    try:
+                        if not self.IsDisposed and self.IsHandleCreated:
+                            self.BeginInvoke(
+                                System.Action(lambda: self._bookmarks_bar.Invalidate())
+                            )
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_fetch, daemon=True).start()
+            return None
+
         def _load_cached_bookmarks(self) -> list[dict[str, str]]:
             try:
                 p = self._bookmarks_cache_path()
@@ -1893,22 +2272,29 @@ def run_browser_host(
                     with rounded_path(rect, 7) as path:
                         g.FillPath(SolidBrush(rgb("btn_hover", self._theme)), path)
 
-                # Small emerald star dot
-                dot_sf = StringFormat()
-                dot_sf.Alignment = StringAlignment.Center
-                dot_sf.LineAlignment = StringAlignment.Center
-                g.DrawString(
-                    "✦",
-                    self._font_small,
-                    SolidBrush(rgb("accent", self._theme)),
-                    RectangleF(float(x + 4), 3.0, 14.0, 23.0),
-                    dot_sf,
-                )
+                # Site favicon (real browser-like icon) with fallback to emerald star dot
+                fav_bmp = self._get_or_fetch_favicon(item["url"])
+                if fav_bmp is not None:
+                    try:
+                        g.DrawImage(fav_bmp, Rectangle(x + 5, 7, 15, 15))
+                    except Exception:
+                        fav_bmp = None
+                if fav_bmp is None:
+                    dot_sf = StringFormat()
+                    dot_sf.Alignment = StringAlignment.Center
+                    dot_sf.LineAlignment = StringAlignment.Center
+                    g.DrawString(
+                        "✦",
+                        self._font_small,
+                        SolidBrush(rgb("accent", self._theme)),
+                        RectangleF(float(x + 4), 3.0, 14.0, 23.0),
+                        dot_sf,
+                    )
                 g.DrawString(
                     title,
                     self._font_small,
                     SolidBrush(rgb("text", self._theme) if (idx == self._hover_bookmark_idx or is_drag_src) else rgb("text_muted", self._theme)),
-                    RectangleF(float(x + 19), 3.0, float(chip_w - 23), 23.0),
+                    RectangleF(float(x + 23), 3.0, float(chip_w - 27), 23.0),
                     sf,
                 )
                 x += chip_w + 4
@@ -2692,6 +3078,12 @@ def run_browser_host(
                 "즐겨찾기에 저장됨 (클릭하여 해제)" if is_saved else "Good ETC 즐겨찾기에 추가",
             )
             self._btn_adblock.set_state(active=self._adblock_on)
+            media_cnt = len(tab.media_items) if (tab and not tab.pinned) else 0
+            self._btn_media.set_state(
+                label=f"🎬{media_cnt}" if media_cnt > 0 else "🎬",
+                active=media_cnt > 0,
+                enabled=bool(tab and not tab.pinned),
+            )
             self._btn_ram.set_state(label=f"🧹 {self._ram_label}")
 
         def _sync_omnibox(self) -> None:
@@ -2744,6 +3136,260 @@ def run_browser_host(
                 activate=True,
             )
             self._focus_omnibox()
+
+        def _open_media_downloader(self) -> None:
+            tab = self._active_tab()
+            if not tab or tab.pinned:
+                self._show_toast("웹 페이지 탭에서 영상 다운로더를 실행해 주세요.")
+                return
+
+            dlg = Form()
+            dlg.Text = "Good ETC 웹 영상 감지기 & 다운로더"
+            dlg.Width = 640
+            dlg.Height = 450
+            dlg.StartPosition = FormStartPosition.CenterParent
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog
+            dlg.MaximizeBox = False
+            dlg.MinimizeBox = False
+            dlg.BackColor = rgb("nav_bg", self._theme)
+            dlg.ForeColor = rgb("text", self._theme)
+            _apply_windows_dark_titlebar(_hwnd_int(dlg), self._theme == "dark")
+
+            page_lbl = Label()
+            page_lbl.Text = f"현재 페이지: {tab.url or ''}"
+            page_lbl.Location = Point(16, 12)
+            page_lbl.Size = Size(595, 22)
+            page_lbl.Font = self._font_small
+            page_lbl.ForeColor = rgb("text_muted", self._theme)
+            dlg.Controls.Add(page_lbl)
+
+            lb = ListBox()
+            lb.Location = Point(16, 40)
+            lb.Size = Size(595, 240)
+            lb.Font = self._font_tab
+            lb.BackColor = rgb("omni_bg", self._theme)
+            lb.ForeColor = rgb("text", self._theme)
+            lb.BorderStyle = BorderStyle.FixedSingle
+            dlg.Controls.Add(lb)
+
+            status_lbl = Label()
+            status_lbl.Text = "감지된 영상을 선택해 다운로드하거나, 유튜브/SNS 페이지는 [페이지 영상 추출]을 누르세요."
+            status_lbl.Location = Point(16, 290)
+            status_lbl.Size = Size(595, 36)
+            status_lbl.Font = self._font_small
+            status_lbl.ForeColor = rgb("accent", self._theme)
+            dlg.Controls.Add(status_lbl)
+
+            state: dict[str, Any] = {"items": [], "busy": False}
+
+            def _set_status(msg: str) -> None:
+                def _apply() -> None:
+                    try:
+                        if not dlg.IsDisposed:
+                            status_lbl.Text = msg
+                    except Exception:
+                        pass
+
+                try:
+                    if not dlg.IsDisposed and dlg.IsHandleCreated:
+                        dlg.BeginInvoke(System.Action(_apply))
+                except Exception:
+                    pass
+
+            def _refresh_list() -> None:
+                lb.Items.Clear()
+                state["items"] = list(tab.media_items)
+                if not state["items"]:
+                    lb.Items.Add(
+                        "(자동 감지된 직접 영상이 없습니다 — 영상을 재생한 뒤 [새로 스캔] 또는 [페이지 영상 추출]을 사용하세요)"
+                    )
+                else:
+                    for item in state["items"]:
+                        short_u = item["url"]
+                        if len(short_u) > 74:
+                            short_u = short_u[:71] + "..."
+                        lb.Items.Add(f"[{item['kind']}]  {item.get('name', '')}  —  {short_u}")
+                self._sync_nav_buttons()
+
+            def _scan_dom(_s: Any = None, _e: Any = None) -> None:
+                if not tab.core:
+                    _refresh_list()
+                    return
+                try:
+                    task = tab.core.ExecuteScriptAsync(DOM_MEDIA_SCAN_JS)
+                    awaiter = task.GetAwaiter()
+
+                    def _on_done() -> None:
+                        try:
+                            raw_res = str(awaiter.GetResult() or "")
+                            parsed = json.loads(raw_res) if raw_res else []
+                            if isinstance(parsed, list):
+                                for entry in parsed:
+                                    if isinstance(entry, dict) and entry.get("url"):
+                                        u = str(entry["url"])
+                                        k = extract_media_kind(u) or str(entry.get("kind") or "VIDEO")
+                                        self._record_media_item(tab, u, k)
+                        except Exception:
+                            pass
+                        try:
+                            if not dlg.IsDisposed and dlg.IsHandleCreated:
+                                dlg.BeginInvoke(System.Action(_refresh_list))
+                        except Exception:
+                            pass
+
+                    awaiter.OnCompleted(System.Action(_on_done))
+                except Exception:
+                    _refresh_list()
+
+            def _selected() -> Optional[dict[str, str]]:
+                idx = lb.SelectedIndex
+                if 0 <= idx < len(state["items"]):
+                    return state["items"][idx]
+                return None
+
+            def _download_selected(_s: Any, _e: Any) -> None:
+                if state["busy"]:
+                    return
+                item = _selected()
+                if not item:
+                    _set_status("먼저 목록에서 다운로드할 영상을 선택해 주세요.")
+                    return
+                state["busy"] = True
+                dl_dir = self._get_download_dir()
+                fname = suggest_media_filename(item["url"], tab.title, item["kind"])
+                dest = dl_dir / fname
+
+                def _worker() -> None:
+                    try:
+                        if item["kind"] == "HLS":
+                            saved = download_hls_media(
+                                item["url"],
+                                dest,
+                                referer=item.get("referer") or tab.url or "",
+                                on_status=_set_status,
+                            )
+                        else:
+                            saved = download_direct_media(
+                                item["url"],
+                                dest,
+                                referer=item.get("referer") or tab.url or "",
+                                on_status=_set_status,
+                            )
+                        _set_status(f"완료! 저장 위치: {saved}")
+                        self.BeginInvoke(
+                            System.Action(
+                                lambda: self._show_toast(f"🎬 영상 저장 완료: {saved.name}", 3.5)
+                            )
+                        )
+                    except Exception as exc:
+                        _set_status(f"다운로드 실패: {exc}")
+                    finally:
+                        state["busy"] = False
+
+                threading.Thread(target=_worker, daemon=True).start()
+
+            def _download_via_ytdlp(_s: Any, _e: Any) -> None:
+                if state["busy"]:
+                    return
+                page_url = tab.url or ""
+                if not page_url.startswith(("http://", "https://")):
+                    _set_status("유효한 웹 페이지 주소가 아닙니다.")
+                    return
+                state["busy"] = True
+                dl_dir = self._get_download_dir()
+
+                def _worker() -> None:
+                    import subprocess
+
+                    try:
+                        ytdlp_bin = ensure_ytdlp_binary(on_status=_set_status)
+                        _set_status("페이지 영상 분석 및 최고 화질 다운로드 중... (yt-dlp)")
+                        out_tpl = str(dl_dir / "%(title).60s_%(id)s.%(ext)s")
+                        cmd = [
+                            str(ytdlp_bin),
+                            "--no-playlist",
+                            "-f",
+                            "best[ext=mp4]/best",
+                            "-o",
+                            out_tpl,
+                            page_url,
+                        ]
+                        proc = subprocess.Popen(
+                            cmd,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            creationflags=0x08000000 if os.name == "nt" else 0,
+                        )
+                        last_line = ""
+                        if proc.stdout:
+                            for line in proc.stdout:
+                                clean = line.strip()
+                                if clean:
+                                    last_line = clean
+                                    if "[download]" in clean or "[info]" in clean:
+                                        _set_status(clean[:95])
+                        rc = proc.wait()
+                        if rc == 0:
+                            _set_status(f"완료! 저장 폴더: {dl_dir}")
+                            self.BeginInvoke(
+                                System.Action(
+                                    lambda: self._show_toast("🎬 페이지 영상 다운로드 완료!", 3.5)
+                                )
+                            )
+                        else:
+                            _set_status(f"추출 실패: {last_line[:90] or f'exit {rc}'}")
+                    except Exception as exc:
+                        _set_status(f"yt-dlp 오류: {exc}")
+                    finally:
+                        state["busy"] = False
+
+                threading.Thread(target=_worker, daemon=True).start()
+
+            def _copy_media_url(_s: Any, _e: Any) -> None:
+                item = _selected()
+                target_u = item["url"] if item else (tab.url or "")
+                if target_u:
+                    try:
+                        Clipboard.SetText(target_u)
+                        _set_status("URL을 클립보드에 복사했습니다.")
+                    except Exception:
+                        pass
+
+            def _open_dl_folder(_s: Any, _e: Any) -> None:
+                try:
+                    os.startfile(str(self._get_download_dir()))
+                except Exception:
+                    pass
+
+            btn_specs = [
+                ("선택 영상 다운로드", 16, 134, _download_selected, True),
+                ("페이지 영상 추출 (유튜브/SNS)", 156, 194, _download_via_ytdlp, False),
+                ("새로 스캔", 356, 80, _scan_dom, False),
+                ("URL 복사", 442, 78, _copy_media_url, False),
+                ("폴더 열기", 526, 85, _open_dl_folder, False),
+            ]
+            for label_txt, bx, bw, handler, is_primary in btn_specs:
+                b = Button()
+                b.Text = label_txt
+                b.Location = Point(bx, 344)
+                b.Size = Size(bw, 34)
+                b.Font = self._font_small
+                if is_primary:
+                    b.BackColor = rgb("accent", self._theme)
+                    b.ForeColor = Color.FromArgb(11, 18, 34)
+                else:
+                    b.BackColor = rgb("tab_active", self._theme)
+                    b.ForeColor = rgb("text", self._theme)
+                b.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+                b.Click += handler
+                dlg.Controls.Add(b)
+
+            _refresh_list()
+            _scan_dom()
+            dlg.ShowDialog(self)
 
         def _open_downloads(self) -> None:
             dl_dir = self._get_download_dir()
