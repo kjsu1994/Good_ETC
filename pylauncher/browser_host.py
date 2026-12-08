@@ -4787,30 +4787,37 @@ def run_browser_host(
                     )
 
                 insert_at = 0
-                # Generic right-click video download (works across HTML5 <video>, Instagram, YouTube, X, TikTok, etc.)
-                target_kind_str = str(getattr(target, "Kind", "") or "")
-                target_src = str(getattr(target, "SourceUri", "") or "").strip()
-                target_link = str(getattr(target, "LinkUri", "") or "").strip()
-                is_video_ctx = (
-                    "video" in target_kind_str.lower()
-                    or bool(extract_media_kind(target_src))
-                    or bool(tab.media_items)
-                    or any(
-                        h in (_extract_host(tab.url) or "")
-                        for h in ("instagram.com", "youtube.com", "youtu.be", "tiktok.com", "x.com", "twitter.com", "facebook.com", "vimeo.com")
+                # Generic right-click video download (guarded so it can never disrupt existing menu items)
+                try:
+                    target_kind_str = str(getattr(target, "Kind", "") or "")
+                    target_src = ""
+                    if getattr(target, "HasSourceUri", False):
+                        target_src = str(getattr(target, "SourceUri", "") or "").strip()
+                    target_link = ""
+                    if getattr(target, "HasLinkUri", False):
+                        target_link = str(getattr(target, "LinkUri", "") or "").strip()
+                    is_video_ctx = (
+                        "video" in target_kind_str.lower()
+                        or bool(extract_media_kind(target_src))
+                        or bool(tab.media_items)
+                        or any(
+                            h in (_extract_host(tab.url) or "")
+                            for h in ("instagram.com", "youtube.com", "youtu.be", "tiktok.com", "x.com", "twitter.com", "facebook.com", "vimeo.com")
+                        )
                     )
-                )
-                if not tab.pinned and is_video_ctx:
-                    items.Insert(
-                        insert_at,
-                        _mk_cmd(
-                            "🎬 이 영상 다운로드 (미디어 스튜디오)",
-                            lambda _t=tab, _src=target_src, _lnk=target_link: self._download_context_video(_t, _src, _lnk),
-                        ),
-                    )
-                    insert_at += 1
-                    items.Insert(insert_at, _mk_sep())
-                    insert_at += 1
+                    if not tab.pinned and is_video_ctx:
+                        items.Insert(
+                            insert_at,
+                            _mk_cmd(
+                                "🎬 이 영상 다운로드 (미디어 스튜디오)",
+                                lambda _t=tab, _src=target_src, _lnk=target_link: self._download_context_video(_t, _src, _lnk),
+                            ),
+                        )
+                        insert_at += 1
+                        items.Insert(insert_at, _mk_sep())
+                        insert_at += 1
+                except Exception as ctx_exc:
+                    _append_launcher_log(f"video context menu check skipped: {ctx_exc}", error=True)
 
                 if sel_text:
                     items.Insert(
