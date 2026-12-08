@@ -342,21 +342,21 @@ test("shouldPreferProxy routes Cookie/Origin/Referer requests through Proxy and 
   );
 });
 
-test("parseCandidateValues deduplicates, trims, and enforces max 30 candidate limit", () => {
+test("parseCandidateValues deduplicates, trims, and enforces max 1000 candidate limit", () => {
   const { Api } = loadApiSandbox();
   const parsed = Api.parseCandidateValues(" 1, 2, 2,\n3\n, , 4 ");
   assert.deepEqual(Array.from(parsed.values), ["1", "2", "3", "4"]);
   assert.equal(parsed.truncatedCount, 0);
 
-  const many = Array.from({ length: 35 }, (_, i) => `val-${i + 1}`);
+  const many = Array.from({ length: 1005 }, (_, i) => `val-${i + 1}`);
   const capped = Api.parseCandidateValues(many);
-  assert.equal(capped.values.length, 30);
+  assert.equal(capped.values.length, 1000);
   assert.equal(capped.truncatedCount, 5);
   assert.equal(capped.values[0], "val-1");
-  assert.equal(capped.values[29], "val-30");
+  assert.equal(capped.values[999], "val-1000");
 });
 
-test("buildCandidateComparisonRequests generates path and query QA requests with default 10ms / min 1ms pacing", () => {
+test("buildCandidateComparisonRequests generates path and query QA requests with default/min 0ms pacing", () => {
   const { Api } = loadApiSandbox();
   const baseDraft = {
     method: "GET",
@@ -366,13 +366,13 @@ test("buildCandidateComparisonRequests generates path and query QA requests with
     includeAuth: true,
   };
 
-  // 1) Path segment substitution (omitted interval defaults to 10ms)
+  // 1) Path segment substitution (omitted interval defaults to 0ms)
   const pathPlan = Api.buildCandidateComparisonRequests(baseDraft, {
     targetType: "path",
     pathIndex: 2,
     values: "101, 102, 103",
   });
-  assert.equal(pathPlan.intervalMs, 10);
+  assert.equal(pathPlan.intervalMs, 0);
   assert.equal(pathPlan.items.length, 3);
   assert.equal(pathPlan.items[0].label, "경로[2]=101");
   assert.equal(
@@ -384,14 +384,14 @@ test("buildCandidateComparisonRequests generates path and query QA requests with
     "http://127.0.0.1:8080/api/orders/103?status=open&page=1&sort=desc",
   );
 
-  // 2) Query parameter substitution (clamps negative interval to min 1ms)
+  // 2) Query parameter substitution (clamps negative interval to min 0ms)
   const queryPlan = Api.buildCandidateComparisonRequests(baseDraft, {
     targetType: "query",
     queryKey: "status",
     values: ["pending", "closed"],
     intervalMs: -5,
   });
-  assert.equal(queryPlan.intervalMs, 1);
+  assert.equal(queryPlan.intervalMs, 0);
   assert.equal(queryPlan.items.length, 2);
   assert.equal(queryPlan.items[0].label, "status=pending");
   const u0 = new URL(queryPlan.items[0].request.url);
@@ -465,9 +465,8 @@ test("buildCompatibilityMatrixRequests combines methods, content-types, and auth
   assert.equal(optionsTextNoAuth.request.headers.Cookie, undefined);
   assert.equal(optionsTextNoAuth.request.body, undefined);
 
-  // Exceeding 30 combinations must cap at 30 and report truncatedCount
-  // 6 methods x 3 contentTypes x 2 authModes = 36 -> 30 + 6 truncated
-  const capped = Api.buildCompatibilityMatrixRequests(baseDraft, {
+  // 6 methods x 3 contentTypes x 2 authModes = 36 (within 1000 cap -> 0 truncated)
+  const matrix = Api.buildCompatibilityMatrixRequests(baseDraft, {
     methods: ["GET", "POST", "PUT", "PATCH", "HEAD", "OPTIONS"],
     contentTypes: [
       "application/json",
@@ -476,9 +475,9 @@ test("buildCompatibilityMatrixRequests combines methods, content-types, and auth
     ],
     authModes: [true, false],
   });
-  assert.equal(capped.totalCombinations, 36);
-  assert.equal(capped.items.length, 30);
-  assert.equal(capped.truncatedCount, 6);
+  assert.equal(matrix.totalCombinations, 36);
+  assert.equal(matrix.items.length, 36);
+  assert.equal(matrix.truncatedCount, 0);
 
   // No valid methods throws
   assert.throws(() => {
@@ -595,8 +594,8 @@ test("runQaTasks supports both sequential and bounded parallel execution", async
   let inFlight = 0;
   let peakInFlight = 0;
   const parRes = await Api.runQaTasks(
-    [1, 2, 3, 4, 5, 6, 7, 8],
-    { executionMode: "parallel", concurrency: 10 }, // must clamp to max 4
+    Array.from({ length: 16 }, (_, i) => i + 1),
+    { executionMode: "parallel", concurrency: 20 }, // must clamp to max 10
     async (n) => {
       inFlight += 1;
       peakInFlight = Math.max(peakInFlight, inFlight);
@@ -605,6 +604,9 @@ test("runQaTasks supports both sequential and bounded parallel execution", async
       return n * 2;
     },
   );
-  assert.ok(peakInFlight >= 2 && peakInFlight <= 4);
-  assert.deepEqual(Array.from(parRes), [2, 4, 6, 8, 10, 12, 14, 16]);
+  assert.ok(peakInFlight >= 2 && peakInFlight <= 10);
+  assert.deepEqual(
+    Array.from(parRes),
+    Array.from({ length: 16 }, (_, i) => (i + 1) * 2),
+  );
 });
