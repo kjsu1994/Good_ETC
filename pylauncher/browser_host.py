@@ -5489,7 +5489,19 @@ def run_browser_host(
                 "mask_sensitive": True,
                 "ready": False,
                 "last_sig": None,
+                "target_tab_id": tab.tab_id if tab else "",
             }
+
+            def _resolve_target_tab() -> Optional[BrowserTab]:
+                tid = str(state.get("target_tab_id") or "")
+                for t in self._tabs:
+                    if not t.pinned and t.tab_id == tid:
+                        return t
+                for t in self._tabs:
+                    if not t.pinned:
+                        state["target_tab_id"] = t.tab_id
+                        return t
+                return tab
 
             def _serialize_requests(cur_tab: BrowserTab) -> list[dict[str, Any]]:
                 mask = bool(state["mask_sensitive"])
@@ -5543,13 +5555,33 @@ def run_browser_host(
                     return
                 if not state["recording"] and not force:
                     return
-                cur_tab = self._active_tab() or tab
+                cur_tab = _resolve_target_tab()
                 if cur_tab and cur_tab.core and not cur_tab.dev_cdp_enabled:
                     self._enable_dev_network_capture(cur_tab)
                 reqs = list(cur_tab.dev_requests if cur_tab else [])
                 acts = list(cur_tab.dev_actions if cur_tab else [])
                 dom_f = list(cur_tab.dev_dom_findings if cur_tab else [])
+
+                web_tabs = [t for t in self._tabs if not t.pinned]
+                tabs_payload = [
+                    {
+                        "tab_id": t.tab_id,
+                        "title": (t.title or _extract_host(t.url) or "새 탭")[:32],
+                        "url": t.url or "",
+                        "req_count": len(t.dev_requests),
+                        "inspecting": bool(cur_tab and t.tab_id == cur_tab.tab_id),
+                        "active_in_browser": bool(t.tab_id == self._active_tab_id),
+                        "color_idx": idx % 6,
+                    }
+                    for idx, t in enumerate(web_tabs)
+                ]
+                tabs_sig = tuple(
+                    (x["tab_id"], x["title"], x["req_count"], x["inspecting"], x["active_in_browser"])
+                    for x in tabs_payload
+                )
                 sig = (
+                    cur_tab.tab_id if cur_tab else "",
+                    tabs_sig,
                     len(reqs),
                     len(acts),
                     len(dom_f),
@@ -5569,6 +5601,8 @@ def run_browser_host(
                         "theme": self._theme,
                         "recording": state["recording"],
                         "mask": state["mask_sensitive"],
+                        "target_tab_id": cur_tab.tab_id if cur_tab else "",
+                        "tabs": tabs_payload,
                         "page_url": cur_tab.url if cur_tab else "",
                         "actions": acts,
                         "requests": _serialize_requests(cur_tab) if cur_tab else [],
@@ -5577,13 +5611,13 @@ def run_browser_host(
                 )
 
             def _find_entry(req_id: str) -> Optional[dict[str, Any]]:
-                cur_tab = self._active_tab() or tab
+                cur_tab = _resolve_target_tab()
                 if not cur_tab:
                     return None
                 return cur_tab.dev_req_by_id.get(req_id)
 
             def _load_resp_body(req_id: str) -> None:
-                cur_tab = self._active_tab() or tab
+                cur_tab = _resolve_target_tab()
                 entry = _find_entry(req_id)
                 if not entry or entry.get("body_loaded") or not cur_tab or not cur_tab.core:
                     return
@@ -5675,10 +5709,24 @@ def run_browser_host(
                 try:
                     msg = json.loads(str(ev.TryGetWebMessageAsString() or "{}"))
                     mtype = msg.get("type")
-                    cur_tab = self._active_tab() or tab
+                    cur_tab = _resolve_target_tab()
                     if mtype == "ready":
                         state["ready"] = True
                         _sync_requests(force=True)
+                    elif mtype == "select-tab":
+                        new_tid = str(msg.get("tab_id") or "")
+                        if new_tid:
+                            state["target_tab_id"] = new_tid
+                            chosen = _resolve_target_tab()
+                            if chosen and chosen.core and not chosen.dev_cdp_enabled:
+                                self._enable_dev_network_capture(chosen)
+                            _sync_requests(force=True)
+                            if chosen:
+                                _push_ui(
+                                    {
+                                        "toast": f"🔍 인스펙터 대상 탭 전환: {(chosen.title or _extract_host(chosen.url) or '탭')[:28]}"
+                                    }
+                                )
                     elif mtype == "toggle-rec":
                         state["recording"] = not state["recording"]
                         _sync_requests(force=True)
@@ -5776,6 +5824,18 @@ def run_browser_host(
                             _push_ui({"toast": "✨ AI 어시스턴트에서 쉬운 설명을 생성합니다"})
                     elif mtype == "open-f12":
                         self._open_builtin_devtools()
+                    elif mtype == "toggle-topmost":
+                        dlg.TopMost = not bool(dlg.TopMost)
+                        _push_ui(
+                            {
+                                "topmost": bool(dlg.TopMost),
+                                "toast": (
+                                    "📌 인스펙터 창을 항상 위에 고정했습니다"
+                                    if dlg.TopMost
+                                    else "📌 인스펙터 항상 위 고정을 해제했습니다"
+                                ),
+                            }
+                        )
                     elif mtype == "run-security-scan" and cur_tab:
                         if cur_tab.core:
                             try:
@@ -5864,7 +5924,8 @@ def run_browser_host(
             poll_timer.Tick += lambda _s, _e: _sync_requests(force=False)
             poll_timer.Start()
             dlg.FormClosing += lambda _s, _e: (poll_timer.Stop(), wv.Dispose())
-            dlg.Show(self)
+            self._register_aux_window(dlg)
+            dlg.Show()
 
         def _open_monitor_wall(self, cols: int = 2, rows: int = 1) -> None:
             """Open a native multi-WebView2 Monitoring Wall (no iframes, no security-header bypass)."""
@@ -6006,7 +6067,8 @@ def run_browser_host(
             wall.Resize += _layout_wall
             wall.FormClosing += lambda _s, _e: (_save_wall_urls(), [it["wv"].Dispose() for it in panes])
             _layout_wall()
-            wall.Show(self)
+            self._register_aux_window(wall)
+            wall.Show()
 
         def _resolve_media_studio_html(self) -> str:
             candidates = []
@@ -6531,7 +6593,8 @@ def run_browser_host(
 
             init_aw.OnCompleted(System.Action(_on_wv_ready))
             dlg.FormClosing += lambda _s, _e: (sync_timer.Stop(), wv.Dispose())
-            dlg.Show(self)
+            self._register_aux_window(dlg)
+            dlg.Show()
 
         def _open_downloads(self) -> None:
             dl_dir = self._get_download_dir()
@@ -6837,10 +6900,39 @@ def run_browser_host(
             if self._toast_panel.Visible and time.monotonic() >= self._toast_until:
                 self._toast_panel.Visible = False
 
+        def _register_aux_window(self, win: Any) -> None:
+            """Show auxiliary tool windows independently (not pinned above main browser)."""
+            if not hasattr(self, "_aux_windows"):
+                self._aux_windows = []
+            try:
+                win.TopMost = False
+                win.ShowInTaskbar = True
+            except Exception:
+                pass
+            self._aux_windows.append(win)
+
+            def _cleanup(_s: Any, _e: Any) -> None:
+                try:
+                    if win in self._aux_windows:
+                        self._aux_windows.remove(win)
+                except Exception:
+                    pass
+
+            try:
+                win.FormClosed += _cleanup
+            except Exception:
+                pass
+
         def _on_form_closing(self, _s: Any, _e: Any) -> None:
             self._sleep_timer.Stop()
             self._ram_timer.Stop()
             self._anim_timer.Stop()
+            for aux in list(getattr(self, "_aux_windows", [])):
+                try:
+                    if aux and not aux.IsDisposed:
+                        aux.Close()
+                except Exception:
+                    pass
             for t in self._tabs:
                 if t.webview:
                     try:

@@ -225,6 +225,11 @@
     border: 1px solid var(--border);
     border-radius: 12px;
     overflow: hidden;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .step-card.has-active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25);
   }
   .step-head {
     display: flex;
@@ -235,6 +240,11 @@
     border-bottom: 1px solid var(--border);
     cursor: pointer;
     user-select: none;
+    transition: background 0.14s ease;
+  }
+  .step-card.has-active > .step-head {
+    background: rgba(16, 185, 129, 0.14);
+    border-bottom-color: rgba(16, 185, 129, 0.28);
   }
   .step-head:hover { background: var(--surface-hover); }
   .step-title {
@@ -261,13 +271,111 @@
     padding: 7px 10px;
     border-bottom: 1px solid var(--border);
     cursor: pointer;
-    transition: background 0.12s ease;
+    transition: background 0.14s ease, box-shadow 0.14s ease;
   }
   .req-row:last-child { border-bottom: none; }
   .req-row:hover { background: var(--surface-hover); }
+  .req-row.visited:not(.selected) {
+    background: rgba(56, 189, 248, 0.06);
+  }
   .req-row.selected {
-    background: var(--accent-soft);
-    box-shadow: inset 3px 0 0 var(--accent);
+    background: rgba(16, 185, 129, 0.22);
+    box-shadow: inset 4px 0 0 var(--accent);
+    font-weight: 700;
+  }
+  .req-row.selected .req-path {
+    color: var(--text);
+    font-weight: 700;
+  }
+  .req-seen-dot {
+    font-size: 10px;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+  .req-seen-dot.is-now { color: var(--accent); }
+  .req-seen-dot.is-visited { color: var(--sky); opacity: 0.85; }
+
+  /* Top Browser Tab Switcher Bar */
+  .browser-tabbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    flex-shrink: 0;
+  }
+  .btab-label {
+    font: 700 11px/1 var(--sans);
+    color: var(--text-dim);
+    white-space: nowrap;
+    margin-right: 2px;
+  }
+  .btab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    font: 600 11.5px/1.2 var(--sans);
+    cursor: pointer;
+    white-space: nowrap;
+    max-width: 220px;
+    transition: all 0.14s ease;
+  }
+  .btab:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .btab.inspecting {
+    color: var(--text);
+    font-weight: 700;
+    border-color: var(--tab-color, var(--accent));
+    background: color-mix(in srgb, var(--tab-color, var(--accent)) 16%, var(--surface));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--tab-color, var(--accent)) 35%, transparent);
+  }
+  .btab-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--tab-color, var(--accent));
+    flex-shrink: 0;
+  }
+  .btab-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .btab-cnt {
+    font: 700 10px/1 var(--mono);
+    padding: 2px 5px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-dim);
+    flex-shrink: 0;
+  }
+  .btab.inspecting .btab-cnt {
+    background: var(--tab-color, var(--accent));
+    color: #07111f;
+  }
+  .btab-live {
+    font: 700 9.5px/1 var(--sans);
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--sky);
+    flex-shrink: 0;
+  }
+  .btab-lock-hint {
+    margin-left: auto;
+    font: 600 11px/1 var(--sans);
+    color: var(--text-dim);
+    white-space: nowrap;
+    padding-left: 8px;
   }
   input[type="checkbox"] {
     accent-color: var(--accent);
@@ -551,6 +659,10 @@
 </head>
 <body>
 <div class="app">
+  <div class="browser-tabbar" id="browser-tabbar">
+    <span class="btab-label">브라우저 탭</span>
+    <span class="btab-lock-hint">🔒 선택한 탭 고정 (다른 탭 이동 시 유지)</span>
+  </div>
   <div class="topbar">
     <button id="btn-rec" class="pill-btn is-active" title="시나리오 기록 일시정지/재개">
       <span class="rec-dot"></span><span id="rec-txt">기록 중</span>
@@ -623,6 +735,7 @@
         <button id="btn-send-api" class="pill-btn">🚀 API 스튜디오</button>
         <button id="btn-ai-explain" class="pill-btn is-active" title="Good ETC AI 어시스턴트가 초보자도 이해하기 쉽게 이 API를 설명합니다">✨ AI 쉬운 설명</button>
         <div class="spacer"></div>
+        <button id="btn-topmost" class="pill-btn" title="필요할 때만 인스펙터 창을 항상 위에 고정">📌 항상 위</button>
         <button id="btn-f12" class="pill-btn">⚙ F12</button>
       </div>
     </div>
@@ -643,10 +756,40 @@
     pageUrl: "",
     securitySummary: null,
     selectedId: "",
+    targetTabId: "",
+    tabs: [],
+    visited: new Set(),
     unchecked: new Set(),
     collapsedSteps: new Set(),
     lastTabCopyText: "",
   };
+
+  const TAB_COLORS = ["#10b981", "#38bdf8", "#a78bfa", "#f59e0b", "#fb7185", "#2dd4bf"];
+
+  function renderBrowserTabBar() {
+    const bar = document.getElementById("browser-tabbar");
+    if (!bar) return;
+    if (!S.tabs.length) {
+      bar.innerHTML = `<span class="btab-label">브라우저 탭</span><span class="btab-lock-hint">🔒 선택한 탭 고정</span>`;
+      return;
+    }
+    const chips = S.tabs.map((t) => {
+      const col = TAB_COLORS[(t.color_idx || 0) % TAB_COLORS.length];
+      const cls = `btab${t.inspecting ? " inspecting" : ""}${t.active_in_browser ? " browser-active" : ""}`;
+      return `
+        <button type="button" class="${cls}" style="--tab-color:${col};" data-btab-id="${esc(t.tab_id)}" title="${esc(t.url || t.title)}">
+          <span class="btab-dot"></span>
+          <span class="btab-title">${esc(t.title || "탭")}</span>
+          <span class="btab-cnt">${t.req_count || 0}</span>
+          ${t.active_in_browser ? `<span class="btab-live">현재 창</span>` : ""}
+        </button>`;
+    }).join("");
+    bar.innerHTML = `
+      <span class="btab-label">대상 탭</span>
+      ${chips}
+      <span class="btab-lock-hint">🔒 탭 고정됨 (AI·다른 탭 이동 시 유지)</span>
+    `;
+  }
 
   function postHost(payload) {
     try {
@@ -797,6 +940,7 @@
           shortPath = (u.pathname || "/") + (u.search ? u.search.slice(0, 32) : "");
         } catch (_e) {}
         const isSel = r.request_id === S.selectedId;
+        const isVisited = S.visited.has(r.request_id);
         const isChk = !S.unchecked.has(r.request_id);
         const secCounts = (r.security && r.security.counts) || {};
         const secBadge = secCounts.high
@@ -804,18 +948,25 @@
           : secCounts.medium
             ? `<span class="sec-chip sec-medium" title="보안 주의(Medium) ${secCounts.medium}건">🟠${secCounts.medium}</span>`
             : "";
+        const seenMark = isSel
+          ? `<span class="req-seen-dot is-now" title="현재 보고 있는 요청">●</span>`
+          : isVisited
+            ? `<span class="req-seen-dot is-visited" title="확인한 요청">✓</span>`
+            : "";
         return `
-          <div class="req-row ${isSel ? "selected" : ""}" data-req-id="${esc(r.request_id)}">
+          <div class="req-row ${isSel ? "selected" : ""}${isVisited ? " visited" : ""}" data-req-id="${esc(r.request_id)}">
             <input type="checkbox" class="req-chk" data-req-id="${esc(r.request_id)}" ${isChk ? "checked" : ""} />
             <span class="m-badge ${methodClass(r.method)}">${esc(r.method)}</span>
             <span class="req-path" title="${esc(r.url)}">${esc(shortPath)}</span>
+            ${seenMark}
             ${secBadge}
             <span class="s-badge ${statusClass(r.status)}">${r.status || "..."}</span>
           </div>`;
       }).join("");
 
+      const hasActive = g.items.some((it) => it.request_id === S.selectedId);
       return `
-        <div class="step-card ${collapsed ? "collapsed" : ""}" data-step-key="${esc(g.key)}">
+        <div class="step-card ${collapsed ? "collapsed" : ""}${hasActive ? " has-active" : ""}" data-step-key="${esc(g.key)}">
           <div class="step-head" data-toggle-step="${esc(g.key)}">
             <input type="checkbox" class="step-chk" data-step-key="${esc(g.key)}" ${allChecked ? "checked" : ""} />
             <span style="color:var(--accent);font-weight:800;font-size:11px;">#${gi + 1}</span>
@@ -922,7 +1073,7 @@
     };
     btnUrlCopy.style.display = entry.url ? "inline-block" : "none";
     btnUrlCopy.onclick = () => {
-      post({ type: "copy-text", text: entry.url || "", label: "요청 URL" });
+      postHost({ type: "copy-text", text: entry.url || "", msg: "요청 URL을 복사했습니다" });
     };
     const sEl = document.getElementById("d-status");
     sEl.textContent = entry.status ? String(entry.status) : "...";
@@ -1008,6 +1159,17 @@
       b.textContent = S.mask ? "🛡 헤더 보호 ON" : "🔓 헤더 원본 표시";
       b.classList.toggle("is-active", S.mask);
       b.classList.toggle("is-warn", !S.mask);
+    }
+    if (typeof msg.topmost === "boolean") {
+      const btnTop = document.getElementById("btn-topmost");
+      if (btnTop) btnTop.classList.toggle("is-active", msg.topmost);
+    }
+    if (typeof msg.target_tab_id === "string") {
+      S.targetTabId = msg.target_tab_id;
+    }
+    if (Array.isArray(msg.tabs)) {
+      S.tabs = msg.tabs;
+      renderBrowserTabBar();
     }
     if (typeof msg.page_url === "string") {
       S.pageUrl = msg.page_url;
@@ -1104,10 +1266,22 @@
     const row = e.target.closest(".req-row");
     if (row) {
       S.selectedId = row.dataset.reqId;
+      S.visited.add(S.selectedId);
       renderTimeline();
       renderDetail();
       postHost({ type: "select-req", request_id: S.selectedId });
     }
+  };
+  document.getElementById("browser-tabbar").onclick = (e) => {
+    const b = e.target.closest("[data-btab-id]");
+    if (!b) return;
+    const tid = b.dataset.btabId;
+    if (!tid || tid === S.targetTabId) return;
+    S.selectedId = "";
+    S.visited.clear();
+    S.unchecked.clear();
+    S.collapsedSteps.clear();
+    postHost({ type: "select-tab", tab_id: tid });
   };
   document.getElementById("detail-tabs").onclick = (e) => {
     const b = e.target.closest(".d-tab");
@@ -1137,6 +1311,7 @@
     if (!S.selectedId) { showToast("설명할 요청을 먼저 선택하세요"); return; }
     postHost({ type: "ai-explain", request_id: S.selectedId });
   };
+  document.getElementById("btn-topmost").onclick = () => postHost({ type: "toggle-topmost" });
   document.getElementById("btn-f12").onclick = () => postHost({ type: "open-f12" });
   document.getElementById("btn-export-pm").onclick = () => {
     const ids = getCheckedIds();
