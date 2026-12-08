@@ -41,7 +41,7 @@
         const wantPaperSfx = Boolean(prefs.paperSfx);
         params.set("mute", wantNativePaperPiano || wantPaperSfx ? "0" : "1");
         params.set("sfx", wantPaperSfx ? "1" : "0");
-        params.set("v", "406");
+        params.set("v", "407");
         if (prefs.night) params.set("night", "1");
         if (seedOverride !== null && Number.isFinite(seedOverride)) {
           params.set("seed", String(seedOverride));
