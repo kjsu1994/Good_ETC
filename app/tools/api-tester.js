@@ -237,6 +237,426 @@
     return `${(b / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  const ALLOWED_REPLAY_METHODS = [
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "HEAD",
+    "OPTIONS",
+  ];
+
+  function cloneRequestDraft(draft = {}) {
+    const method = String(draft.method || "GET").toUpperCase();
+    return {
+      method: ALLOWED_REPLAY_METHODS.includes(method) ? method : "GET",
+      url: String(draft.url || ""),
+      query: String(draft.query || ""),
+      headers: String(draft.headers || ""),
+      contentType: String(draft.contentType || ""),
+      bodyType: String(draft.bodyType || "json"),
+      body: String(draft.body || ""),
+      authType: String(draft.authType || "none"),
+      bearerToken: String(draft.bearerToken || ""),
+      basicUser: String(draft.basicUser || ""),
+      basicPass: String(draft.basicPass || ""),
+    };
+  }
+
+  function composeSingleRequest(draft = {}, normalizeUrlFn) {
+    const rawUrl = String(draft.url || "").trim();
+    if (!rawUrl) throw new Error("요청 URL을 입력해주세요.");
+    const norm =
+      typeof normalizeUrlFn === "function"
+        ? normalizeUrlFn(rawUrl)
+        : /^https?:\/\//i.test(rawUrl)
+          ? rawUrl
+          : `https://${rawUrl}`;
+    const url = new URL(norm);
+    parseKeyValuePairs(draft.query || "").forEach(([k, v]) => {
+      url.searchParams.append(k, v);
+    });
+
+    const headers = parseKeyValueLines(draft.headers || "");
+    const ctOverride = String(draft.contentType || "").trim();
+    if (ctOverride) {
+      Object.keys(headers).forEach((k) => {
+        if (k.toLowerCase() === "content-type") delete headers[k];
+      });
+      headers["Content-Type"] = ctOverride;
+    }
+
+    if (draft.authType === "bearer" && String(draft.bearerToken || "").trim()) {
+      headers.Authorization = `Bearer ${String(draft.bearerToken).trim()}`;
+    } else if (draft.authType === "basic") {
+      const creds = `${draft.basicUser || ""}:${draft.basicPass || ""}`;
+      const encoded =
+        App && typeof App.encodeBase64Text === "function"
+          ? App.encodeBase64Text(creds)
+          : btoa(unescape(encodeURIComponent(creds)));
+      headers.Authorization = `Basic ${encoded}`;
+    }
+
+    const rawMethod = String(draft.method || "GET").toUpperCase();
+    const method = ALLOWED_REPLAY_METHODS.includes(rawMethod)
+      ? rawMethod
+      : "GET";
+    let body = undefined;
+    if (
+      !["GET", "HEAD", "OPTIONS"].includes(method) &&
+      String(draft.body || "").trim()
+    ) {
+      body = String(draft.body);
+      const hasCt = Object.keys(headers).some(
+        (k) => k.toLowerCase() === "content-type",
+      );
+      if (!hasCt) {
+        if (draft.bodyType === "form") {
+          headers["Content-Type"] = "application/x-www-form-urlencoded";
+        } else if (draft.bodyType === "text") {
+          headers["Content-Type"] = "text/plain";
+        } else {
+          headers["Content-Type"] = "application/json";
+        }
+      }
+    }
+    return { method, url: url.toString(), headers, body };
+  }
+
+  function tryPrettyBody(raw) {
+    const text = String(raw ?? "");
+    try {
+      const parsed = JSON.parse(text);
+      return { isJson: true, parsed, pretty: JSON.stringify(parsed, null, 2) };
+    } catch (_e) {
+      return { isJson: false, parsed: null, pretty: text };
+    }
+  }
+
+  function flattenJsonFields(obj, prefix = "", out = {}, depth = 0) {
+    if (depth > 6 || obj === null || typeof obj !== "object") {
+      if (prefix) out[prefix] = JSON.stringify(obj);
+      return out;
+    }
+    if (Array.isArray(obj)) {
+      out[prefix || "$"] = `[Array(${obj.length})]`;
+      obj.slice(0, 20).forEach((item, idx) => {
+        flattenJsonFields(item, `${prefix}[${idx}]`, out, depth + 1);
+      });
+      return out;
+    }
+    const keys = Object.keys(obj);
+    if (!keys.length && prefix) {
+      out[prefix] = "{}";
+      return out;
+    }
+    keys.forEach((k) => {
+      const nextKey = prefix ? `${prefix}.${k}` : k;
+      const val = obj[k];
+      if (val !== null && typeof val === "object") {
+        flattenJsonFields(val, nextKey, out, depth + 1);
+      } else {
+        out[nextKey] = JSON.stringify(val);
+      }
+    });
+    return out;
+  }
+
+  function formatSignedBytes(delta) {
+    if (delta === 0) return "0 B";
+    const sign = delta > 0 ? "+" : "-";
+    return `${sign}${formatBytes(Math.abs(delta))}`;
+  }
+
+  function compareApiResponses(baseline, current) {
+    const baseBody = String(baseline?.body ?? "");
+    const currBody = String(current?.body ?? "");
+    const enc = new TextEncoder();
+    const baselineBytes = enc.encode(baseBody).length;
+    const currentBytes = enc.encode(currBody).length;
+    const sizeDelta = currentBytes - baselineBytes;
+
+    const baseStatus = Number(baseline?.status ?? 0);
+    const currStatus = Number(current?.status ?? 0);
+    const statusChanged = baseStatus !== currStatus;
+
+    const baseFmt = tryPrettyBody(baseBody);
+    const currFmt = tryPrettyBody(currBody);
+    const jsonDiff = {
+      comparable: baseFmt.isJson && currFmt.isJson,
+      added: [],
+      removed: [],
+      changed: [],
+    };
+    if (jsonDiff.comparable) {
+      const baseMap = flattenJsonFields(baseFmt.parsed);
+      const currMap = flattenJsonFields(currFmt.parsed);
+      const allKeys = Array.from(
+        new Set([...Object.keys(baseMap), ...Object.keys(currMap)]),
+      ).sort();
+      allKeys.forEach((key) => {
+        const inBase = Object.prototype.hasOwnProperty.call(baseMap, key);
+        const inCurr = Object.prototype.hasOwnProperty.call(currMap, key);
+        if (!inBase && inCurr) {
+          jsonDiff.added.push({ key, current: currMap[key] });
+        } else if (inBase && !inCurr) {
+          jsonDiff.removed.push({ key, baseline: baseMap[key] });
+        } else if (baseMap[key] !== currMap[key]) {
+          jsonDiff.changed.push({
+            key,
+            baseline: baseMap[key],
+            current: currMap[key],
+          });
+        }
+      });
+    }
+
+    const baseLines = baseFmt.pretty.split(/\r?\n/);
+    const currLines = currFmt.pretty.split(/\r?\n/);
+    const maxLen = Math.max(baseLines.length, currLines.length);
+    let diffLineCount = 0;
+    const sideBySide = [];
+    for (let i = 0; i < Math.min(maxLen, 300); i += 1) {
+      const left = i < baseLines.length ? baseLines[i] : "";
+      const right = i < currLines.length ? currLines[i] : "";
+      const changed = left !== right;
+      if (changed) diffLineCount += 1;
+      sideBySide.push({ line: i + 1, left, right, changed });
+    }
+
+    const fieldChanges =
+      jsonDiff.added.length + jsonDiff.removed.length + jsonDiff.changed.length;
+    const summaryParts = [
+      `상태 ${baseStatus || "-"} → ${currStatus || "-"}`,
+      `크기 ${formatBytes(baselineBytes)} → ${formatBytes(currentBytes)} (${formatSignedBytes(sizeDelta)})`,
+    ];
+    if (jsonDiff.comparable) {
+      summaryParts.push(
+        fieldChanges > 0 ? `필드 차이 ${fieldChanges}건` : "JSON 필드 동일",
+      );
+    } else {
+      summaryParts.push(
+        diffLineCount > 0 ? `변경 줄 ${diffLineCount}줄` : "본문 동일",
+      );
+    }
+
+    return {
+      baselineStatus: baseStatus,
+      currentStatus: currStatus,
+      statusChanged,
+      baselineBytes,
+      currentBytes,
+      sizeDelta,
+      sizeDeltaLabel: formatSignedBytes(sizeDelta),
+      baselinePretty: baseFmt.pretty,
+      currentPretty: currFmt.pretty,
+      jsonDiff,
+      sideBySide,
+      diffLineCount,
+      identical: !statusChanged && baseBody === currBody,
+      summaryText: summaryParts.join(" · "),
+    };
+  }
+
+  function normalizeExternalRequest(d = {}, normalizeUrlFn) {
+    const rawMethod = String(d.method || "GET").trim().toUpperCase();
+    const method = ALLOWED_REPLAY_METHODS.includes(rawMethod)
+      ? rawMethod
+      : "GET";
+    const rawUrl = String(d.url || "").trim();
+    let cleanUrl = rawUrl;
+    const queryLines = [];
+    if (rawUrl) {
+      try {
+        const normalized =
+          typeof normalizeUrlFn === "function"
+            ? normalizeUrlFn(rawUrl)
+            : /^https?:\/\//i.test(rawUrl)
+              ? rawUrl
+              : `https://${rawUrl}`;
+        const parsed = new URL(normalized);
+        parsed.searchParams.forEach((v, k) => queryLines.push(`${k}=${v}`));
+        if (queryLines.length) {
+          parsed.search = "";
+          cleanUrl = parsed.toString();
+        }
+      } catch (_err) {
+        // keep raw URL
+      }
+    }
+
+    let rawHdrLines = [];
+    if (d.headers && typeof d.headers === "object" && !Array.isArray(d.headers)) {
+      rawHdrLines = Object.entries(d.headers).map(([k, v]) => `${k}: ${v}`);
+    } else {
+      rawHdrLines = String(d.headers || "").split(/\r?\n/);
+    }
+
+    const keptHeaders = [];
+    let authType = "none";
+    let bearer = "";
+    let basicUser = "";
+    let basicPass = "";
+    let contentType = "";
+    let hasMaskedHeader = Boolean(d.headers_masked);
+
+    for (const line of rawHdrLines) {
+      const trimmed = String(line || "").trim();
+      if (!trimmed) continue;
+      const colon = trimmed.indexOf(":");
+      if (colon > 0) {
+        const k = trimmed.slice(0, colon).trim();
+        const v = trimmed.slice(colon + 1).trim();
+        const lowK = k.toLowerCase();
+        if (lowK === "content-length" || lowK === "host") continue;
+        if (/\{\{[^}]+\}\}|\*\*\*MASKED\*\*\*/i.test(v)) {
+          hasMaskedHeader = true;
+        }
+        if (lowK === "content-type") contentType = v.toLowerCase();
+        if (lowK === "authorization" && /^bearer\s+/i.test(v)) {
+          authType = "bearer";
+          bearer = v.replace(/^bearer\s+/i, "").trim();
+          continue;
+        }
+        if (lowK === "authorization" && /^basic\s+/i.test(v)) {
+          const b64 = v.replace(/^basic\s+/i, "").trim();
+          try {
+            const decoded =
+              App && typeof App.decodeBase64Text === "function"
+                ? App.decodeBase64Text(b64)
+                : decodeURIComponent(escape(atob(b64)));
+            const idx = decoded.indexOf(":");
+            authType = "basic";
+            basicUser = idx >= 0 ? decoded.slice(0, idx) : decoded;
+            basicPass = idx >= 0 ? decoded.slice(idx + 1) : "";
+            continue;
+          } catch (_e) {
+            // keep raw Authorization header if not valid base64
+          }
+        }
+      }
+      keptHeaders.push(trimmed);
+    }
+
+    let bodyStr = "";
+    if (d.body !== null && d.body !== undefined) {
+      if (typeof d.body === "object") {
+        try {
+          bodyStr = JSON.stringify(d.body, null, 2);
+        } catch (_e) {
+          bodyStr = String(d.body);
+        }
+      } else {
+        bodyStr = String(d.body);
+      }
+    }
+    const trimmedBody = bodyStr.trim();
+    let bodyType = "json";
+    if (contentType.includes("x-www-form-urlencoded")) {
+      bodyType = "form";
+    } else if (
+      contentType.includes("json") ||
+      trimmedBody.startsWith("{") ||
+      trimmedBody.startsWith("[")
+    ) {
+      bodyType = "json";
+    } else if (trimmedBody) {
+      bodyType = "text";
+    }
+
+    return {
+      method,
+      url: cleanUrl,
+      query: queryLines.join("\n"),
+      headers: keptHeaders.join("\n"),
+      bodyType,
+      body: bodyStr,
+      authType,
+      bearer,
+      basicUser,
+      basicPass,
+      hasMaskedHeader,
+    };
+  }
+
+  function buildAiAnalysisPrompt({
+    req,
+    reqMeta,
+    result,
+    error,
+    formattedBody,
+    compareSummary,
+    fallbackMethod = "GET",
+    fallbackUrl = "",
+    fallbackMode = "auto",
+    fallbackAuth = "none",
+    fallbackBodyType = "json",
+  } = {}) {
+    const safeReqHeaders = req
+      ? apiHistorySafeHeaders(req.headers || {})
+      : {};
+    const reqHeaderLines = Object.entries(safeReqHeaders)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join("\n");
+
+    const reqBodyFormatted = req?.body ? tryPrettyBody(req.body).pretty : "";
+    const resText = error
+      ? `요청 실패: ${error}`
+      : String(formattedBody || result?.body || "");
+
+    const sections = [
+      "다음 API 요청과 응답 전체를 함께 분석해 주세요.",
+      "- 오류/실패가 있다면 요청(메서드, URL, 쿼리, 헤더, 인증, 바디)과 응답(상태 코드, 헤더, 본문)을 대조해 정확한 원인과 수정 방법을 알려주세요.",
+      "- 정상 응답이라면 요청 의도, 응답 데이터 구조 요약, 잠재적 개선 사항을 정리해 주세요.",
+      "",
+      "=== [요청 (Request)] ===",
+      `Method & URL: ${req ? `${req.method} ${req.url}` : `${fallbackMethod} ${fallbackUrl}`}`,
+      `Mode / Auth / BodyType: ${reqMeta?.mode || fallbackMode} / ${reqMeta?.authType || fallbackAuth} / ${reqMeta?.bodyType || fallbackBodyType}`,
+    ];
+    if (reqMeta?.query) {
+      sections.push(`[Query Params]\n${reqMeta.query}`);
+    }
+    sections.push(
+      `[Request Headers (민감 값 마스킹)]\n${reqHeaderLines || "(없음)"}`,
+    );
+    sections.push(
+      `[Request Body]\n${reqBodyFormatted ? reqBodyFormatted.slice(0, 4000) : "(없음)"}`,
+    );
+
+    sections.push("", "=== [응답 (Response)] ===");
+    if (result) {
+      sections.push(
+        `Status: HTTP ${result.status} ${result.statusText || ""} (${result.elapsed ?? 0}ms, ${result.via || "Direct"})`,
+      );
+      const safeResHeaders = apiHistorySafeHeaders(result.headers || {});
+      Object.keys(safeResHeaders).forEach((k) => {
+        if (/^set-cookie$/i.test(k)) safeResHeaders[k] = "***MASKED***";
+      });
+      const resHeaderLines = Object.entries(safeResHeaders)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join("\n");
+      sections.push(
+        `[Response Headers (민감 값 마스킹)]\n${resHeaderLines ? resHeaderLines.slice(0, 2000) : "(없음)"}`,
+      );
+      sections.push(
+        `[Response Body]\n${resText ? resText.slice(0, 5000) : "(빈 응답 본문)"}`,
+      );
+    } else if (error) {
+      sections.push("Status: 요청 실패 (네트워크/CORS/프록시 오류)");
+      sections.push(`[Error]\n${error}`);
+    } else if (resText.trim()) {
+      sections.push(`[Response Body]\n${resText.slice(0, 5000)}`);
+    } else {
+      sections.push("(아직 전송하지 않음 — 요청 구성 자체를 검토해 주세요)");
+    }
+
+    if (compareSummary) {
+      sections.push("", "=== [기준 응답과 비교 요약] ===", compareSummary);
+    }
+    return sections.join("\n");
+  }
+
   function isLocalHostName(host) {
     const h = String(host || "").toLowerCase();
     return (
@@ -540,10 +960,44 @@
             <span class="badge">${canProxy ? "Proxy(/api/http-request) 가능" : "Direct Fetch 모드"}</span>
           </div>
           <div class="bridge-bar">
+            <button type="button" class="btn btn-sm" id="btn-api-clone-toggle" title="현재 요청을 복제해 필드 수정 후 단건 재전송 및 기준 응답과 비교">${Icons.svg("diff", "svg-ic-sm")} 요청 복제 · 비교</button>
             <button type="button" class="btn btn-sm" id="btn-api-curl-toggle">${Icons.svg("terminal", "svg-ic-sm")} cURL 붙여넣기</button>
             <button type="button" class="btn btn-sm" id="btn-api-curl-copy">${Icons.svg("copy", "svg-ic-sm")} cURL 복사</button>
             <button type="button" class="btn btn-sm btn-bridge" id="btn-api-save-col">${Icons.svg("bookmark", "svg-ic-sm")} 요청 저장</button>
           </div>
+        </div>
+
+        <div id="api-clone-drawer" class="pane-box hidden anim-panel" style="padding:12px;display:flex;flex-direction:column;gap:10px;">
+          <div class="pane-head" style="flex-wrap:wrap;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>요청 복제 & 단건 재전송 비교</strong>
+              <span id="api-clone-base-badge" class="badge">기준 응답 미설정</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="btn-api-clone-pin" title="마지막 정상 응답을 기준 응답으로 고정">📌 현재 응답 기준 고정</button>
+              <button type="button" class="btn btn-sm" id="btn-api-clone-reset" title="편집 내용을 기준 요청으로 복원">↺ 기준 복원</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-api-clone-send" title="수정한 요청을 1회 전송하고 기준 응답과 비교">${Icons.svg("send", "svg-ic-sm")} 단건 재전송 & 비교</button>
+              <button type="button" class="btn btn-sm" id="btn-api-clone-close">닫기</button>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:110px 1fr 220px;gap:8px;">
+            <select id="api-clone-method" class="field" style="font-weight:800;">
+              <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+            </select>
+            <input id="api-clone-url" class="field is-mono" placeholder="복제된 URL 경로 또는 파라미터를 수정하세요" />
+            <input id="api-clone-ct" class="field is-mono" list="api-clone-ct-list" placeholder="Content-Type (비우면 원본)" />
+            <datalist id="api-clone-ct-list">
+              <option value="application/json"></option>
+              <option value="application/x-www-form-urlencoded"></option>
+              <option value="text/plain"></option>
+              <option value="application/xml"></option>
+            </datalist>
+          </div>
+          <div class="form-grid-2" style="gap:8px;">
+            <textarea id="api-clone-query" class="field is-mono" style="min-height:66px;" placeholder="Query (한 줄에 하나씩 key=value)"></textarea>
+            <textarea id="api-clone-headers" class="field is-mono" style="min-height:66px;" placeholder="Headers (Key: Value)"></textarea>
+          </div>
+          <textarea id="api-clone-body" class="field is-mono" style="min-height:68px;" placeholder="Body (GET/HEAD/OPTIONS 전송 시 자동 생략)"></textarea>
         </div>
 
         <div id="api-curl-drawer" class="pane-box hidden anim-panel" style="padding:12px;">
@@ -559,7 +1013,7 @@
 
         <div class="api-url-bar">
           <select id="api-method" class="field" style="font-weight:800;">
-            <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option>
+            <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
           </select>
           <input id="api-url" class="field is-mono" placeholder="https://jsonplaceholder.typicode.com/todos/1" value="https://jsonplaceholder.typicode.com/todos/1" />
           <select id="api-mode" class="field">
@@ -639,6 +1093,7 @@
               <div class="pill-tabs" id="api-res-tabs">
                 <button type="button" class="pill-tab is-active" data-restab="body">Body</button>
                 <button type="button" class="pill-tab" data-restab="headers">Headers</button>
+                <button type="button" class="pill-tab" data-restab="compare" id="tab-api-res-compare">기준 비교</button>
                 <button type="button" class="pill-tab" data-restab="security" id="tab-api-res-sec">보안 점검</button>
               </div>
               <div class="bridge-bar">
@@ -650,6 +1105,7 @@
             </div>
             <pre id="api-res-body" class="code-output"></pre>
             <pre id="api-res-headers" class="code-output hidden"></pre>
+            <div id="api-res-compare" class="code-output hidden" style="white-space:normal;font-family:inherit;"></div>
             <div id="api-res-security" class="code-output hidden" style="white-space:normal;font-family:inherit;"></div>
           </div>
         </div>
@@ -669,6 +1125,8 @@
       const bodyEl = root.querySelector("#api-body");
       const resBodyEl = root.querySelector("#api-res-body");
       const resHeadersEl = root.querySelector("#api-res-headers");
+      const resCompareEl = root.querySelector("#api-res-compare");
+      const resCompareTabBtn = root.querySelector("#tab-api-res-compare");
       const resSecurityEl = root.querySelector("#api-res-security");
       const resSecTabBtn = root.querySelector("#tab-api-res-sec");
       const statusBadge = root.querySelector("#api-status-badge");
@@ -677,6 +1135,15 @@
       const colListEl = root.querySelector("#api-col-list");
       const curlDrawer = root.querySelector("#api-curl-drawer");
       const curlInput = root.querySelector("#api-curl-input");
+      const cloneDrawer = root.querySelector("#api-clone-drawer");
+      const cloneBaseBadge = root.querySelector("#api-clone-base-badge");
+      const cloneMethodEl = root.querySelector("#api-clone-method");
+      const cloneUrlEl = root.querySelector("#api-clone-url");
+      const cloneCtEl = root.querySelector("#api-clone-ct");
+      const cloneQueryEl = root.querySelector("#api-clone-query");
+      const cloneHeadersEl = root.querySelector("#api-clone-headers");
+      const cloneBodyEl = root.querySelector("#api-clone-body");
+      const cloneSendBtn = root.querySelector("#btn-api-clone-send");
 
       const sendBtn = root.querySelector("#btn-api-send");
       const aiBtn = root.querySelector("#btn-api-to-ai");
@@ -686,6 +1153,8 @@
       const tabBodyBtn = root.querySelector('[data-rtab="body"]');
 
       let lastResponse = null;
+      let baselineSnapshot = null;
+      let lastCompareSummary = "";
       let activeController = null;
 
       function setAiBtnEmphasis(isError) {
@@ -861,17 +1330,243 @@
         btn.onclick = () => switchReqTab(btn.dataset.rtab);
       });
 
+      function switchResTab(target) {
+        root.querySelectorAll("[data-restab]").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.restab === target);
+        });
+        resBodyEl.classList.toggle("hidden", target !== "body");
+        resHeadersEl.classList.toggle("hidden", target !== "headers");
+        resCompareEl?.classList.toggle("hidden", target !== "compare");
+        resSecurityEl?.classList.toggle("hidden", target !== "security");
+      }
+
       root.querySelectorAll("[data-restab]").forEach((btn) => {
-        btn.onclick = () => {
-          const target = btn.dataset.restab;
-          root
-            .querySelectorAll("[data-restab]")
-            .forEach((b) => b.classList.toggle("is-active", b === btn));
-          resBodyEl.classList.toggle("hidden", target !== "body");
-          resHeadersEl.classList.toggle("hidden", target !== "headers");
-          resSecurityEl?.classList.toggle("hidden", target !== "security");
-        };
+        btn.onclick = () => switchResTab(btn.dataset.restab);
       });
+
+      function captureCurrentDraft() {
+        return cloneRequestDraft({
+          method: methodEl.value,
+          url: urlEl.value.trim(),
+          query: queryEl.value,
+          headers: headersEl.value,
+          contentType: "",
+          bodyType: bodyTypeEl.value,
+          body: bodyEl.value,
+          authType: authTypeEl.value,
+          bearerToken: bearerEl.value,
+          basicUser: basicUserEl.value,
+          basicPass: basicPassEl.value,
+        });
+      }
+
+      function populateCloneEditor(draft) {
+        const d = cloneRequestDraft(draft);
+        cloneMethodEl.value = d.method;
+        cloneUrlEl.value = d.url;
+        cloneCtEl.value = d.contentType || "";
+        cloneQueryEl.value = d.query;
+        cloneHeadersEl.value = d.headers;
+        cloneBodyEl.value = d.body;
+      }
+
+      function updateBaselineBadge() {
+        if (!cloneBaseBadge) return;
+        if (!baselineSnapshot) {
+          cloneBaseBadge.className = "badge";
+          cloneBaseBadge.textContent = "기준 응답 미설정";
+          return;
+        }
+        const st = baselineSnapshot.result?.status ?? "-";
+        const bytes = new TextEncoder().encode(
+          baselineSnapshot.result?.body || "",
+        ).length;
+        const ok = st >= 200 && st < 400;
+        cloneBaseBadge.className = `badge ${ok ? "badge-ok" : "badge-warn"}`;
+        cloneBaseBadge.textContent = `기준: ${baselineSnapshot.draft.method} · ${st} · ${formatBytes(bytes)}`;
+      }
+
+      function renderCompareView(baseSnap, currentReq, currentRes) {
+        if (!resCompareEl) return;
+        if (!baseSnap || !baseSnap.result) {
+          resCompareEl.innerHTML =
+            '<div class="muted" style="padding:12px;">먼저 요청을 1회 전송한 뒤 <strong>요청 복제 · 비교</strong>로 기준 응답을 고정해 주세요.</div>';
+          if (resCompareTabBtn) resCompareTabBtn.textContent = "기준 비교";
+          return;
+        }
+        if (!currentRes) {
+          resCompareEl.innerHTML = `<div class="muted" style="padding:12px;">기준 응답(<strong>${baseSnap.result.status}</strong>)이 고정되어 있습니다. 복제 편집기에서 값을 수정한 뒤 <strong>단건 재전송 & 비교</strong>를 눌러주세요.</div>`;
+          if (resCompareTabBtn) resCompareTabBtn.textContent = "기준 비교 (대기)";
+          return;
+        }
+
+        const cmp = compareApiResponses(baseSnap.result, currentRes);
+        lastCompareSummary = cmp.summaryText;
+        if (resCompareTabBtn) {
+          resCompareTabBtn.textContent = cmp.identical
+            ? "기준 비교 (동일)"
+            : "기준 비교 (차이)";
+        }
+
+        const statusBadgeCls = cmp.statusChanged ? "badge-warn" : "badge-ok";
+        const sizeBadgeCls = cmp.sizeDelta !== 0 ? "badge-warn" : "badge-ok";
+
+        let fieldHtml = "";
+        if (cmp.jsonDiff.comparable) {
+          const rows = [
+            ...cmp.jsonDiff.added.map((x) => ({
+              kind: "+",
+              cls: "badge-ok",
+              key: x.key,
+              before: "(없음)",
+              after: x.current,
+            })),
+            ...cmp.jsonDiff.removed.map((x) => ({
+              kind: "-",
+              cls: "badge-danger",
+              key: x.key,
+              before: x.baseline,
+              after: "(없음)",
+            })),
+            ...cmp.jsonDiff.changed.map((x) => ({
+              kind: "~",
+              cls: "badge-warn",
+              key: x.key,
+              before: x.baseline,
+              after: x.current,
+            })),
+          ];
+          if (rows.length) {
+            fieldHtml = `
+              <div style="margin-top:10px;border:1px solid var(--border);border-radius:8px;overflow:hidden;">
+                <div style="padding:6px 10px;font-size:12px;font-weight:700;background:var(--surface-2);border-bottom:1px solid var(--border);">JSON 필드 차이 (${rows.length}건)</div>
+                <div style="max-height:150px;overflow:auto;">
+                  <table style="width:100%;border-collapse:collapse;font-size:11.5px;font-family:var(--font-mono);">
+                    <thead>
+                      <tr style="text-align:left;border-bottom:1px solid var(--border);">
+                        <th style="padding:5px 8px;width:36px;">유형</th>
+                        <th style="padding:5px 8px;">필드 경로</th>
+                        <th style="padding:5px 8px;">기준 응답</th>
+                        <th style="padding:5px 8px;">재전송 응답</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${rows
+                        .slice(0, 40)
+                        .map(
+                          (r) => `
+                        <tr style="border-bottom:1px solid var(--border);">
+                          <td style="padding:4px 8px;"><span class="badge ${r.cls}">${r.kind}</span></td>
+                          <td style="padding:4px 8px;font-weight:700;">${App.escapeHtml(r.key)}</td>
+                          <td style="padding:4px 8px;color:var(--muted);word-break:break-all;">${App.escapeHtml(String(r.before).slice(0, 90))}</td>
+                          <td style="padding:4px 8px;word-break:break-all;">${App.escapeHtml(String(r.after).slice(0, 90))}</td>
+                        </tr>`,
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              </div>`;
+          }
+        }
+
+        const sideRows = cmp.sideBySide
+          .map(
+            (r) => `
+            <tr style="${r.changed ? "background:rgba(245,158,11,0.12);" : ""}">
+              <td style="padding:2px 6px;color:var(--muted);width:34px;text-align:right;user-select:none;border-right:1px solid var(--border);">${r.line}</td>
+              <td style="padding:2px 8px;width:50%;white-space:pre-wrap;word-break:break-all;border-right:1px solid var(--border);">${App.escapeHtml(r.left)}</td>
+              <td style="padding:2px 8px;width:50%;white-space:pre-wrap;word-break:break-all;">${App.escapeHtml(r.right)}</td>
+            </tr>`,
+          )
+          .join("");
+
+        resCompareEl.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <span class="badge ${statusBadgeCls}">상태 ${cmp.baselineStatus} → ${cmp.currentStatus}</span>
+              <span class="badge ${sizeBadgeCls}">크기 ${formatBytes(cmp.baselineBytes)} → ${formatBytes(cmp.currentBytes)} (${cmp.sizeDeltaLabel})</span>
+              <span class="badge">${App.escapeHtml(cmp.summaryText)}</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11.5px;color:var(--muted);">
+              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                <strong>기준:</strong> ${App.escapeHtml(baseSnap.req?.method || baseSnap.draft.method)} ${App.escapeHtml(baseSnap.req?.url || baseSnap.draft.url)}
+              </div>
+              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                <strong>재전송:</strong> ${App.escapeHtml(currentReq?.method || "")} ${App.escapeHtml(currentReq?.url || "")}
+              </div>
+            </div>
+            ${fieldHtml}
+            <div style="border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:240px;">
+              <table style="width:100%;border-collapse:collapse;font-size:11.5px;font-family:var(--font-mono);">
+                <thead>
+                  <tr style="background:var(--surface-2);border-bottom:1px solid var(--border);text-align:left;">
+                    <th style="padding:4px 6px;width:34px;">#</th>
+                    <th style="padding:4px 8px;width:50%;">기준 응답 본문</th>
+                    <th style="padding:4px 8px;width:50%;">재전송 응답 본문</th>
+                  </tr>
+                </thead>
+                <tbody>${sideRows}</tbody>
+              </table>
+            </div>
+          </div>`;
+      }
+
+      function pinLastAsBaseline({ openDrawer = false } = {}) {
+        const draft = captureCurrentDraft();
+        if (lastResponse && lastResponse.result) {
+          baselineSnapshot = {
+            draft,
+            req: lastResponse.req,
+            result: lastResponse.result,
+          };
+        } else {
+          baselineSnapshot = {
+            draft,
+            req: null,
+            result: null,
+          };
+        }
+        populateCloneEditor(draft);
+        updateBaselineBadge();
+        renderCompareView(baselineSnapshot, null, null);
+        if (openDrawer) {
+          cloneDrawer.classList.remove("hidden");
+        }
+      }
+
+      root.querySelector("#btn-api-clone-toggle").onclick = () => {
+        const willOpen = cloneDrawer.classList.contains("hidden");
+        if (willOpen) {
+          if (!baselineSnapshot || !baselineSnapshot.result) {
+            pinLastAsBaseline({ openDrawer: true });
+          } else {
+            cloneDrawer.classList.remove("hidden");
+          }
+          UI.flashElement(cloneUrlEl);
+        } else {
+          cloneDrawer.classList.add("hidden");
+        }
+      };
+      root.querySelector("#btn-api-clone-close").onclick = () => {
+        cloneDrawer.classList.add("hidden");
+      };
+      root.querySelector("#btn-api-clone-pin").onclick = () => {
+        if (!lastResponse || !lastResponse.result) {
+          UI.showToast("먼저 요청을 1회 전송해 기준 응답을 받아주세요.", "warn");
+          return;
+        }
+        pinLastAsBaseline({ openDrawer: true });
+        UI.showToast("현재 응답을 기준(Baseline)으로 고정했습니다.", "ok");
+      };
+      root.querySelector("#btn-api-clone-reset").onclick = () => {
+        if (baselineSnapshot) {
+          populateCloneEditor(baselineSnapshot.draft);
+        } else {
+          populateCloneEditor(captureCurrentDraft());
+        }
+        UI.showToast("복제 편집기를 기준 요청으로 복원했습니다.");
+      };
 
       function syncAuthVisibility() {
         root
@@ -1167,6 +1862,114 @@
           : `${Icons.svg("send", "svg-ic-sm")} 전송`;
       }
 
+      async function executeSingleRequest(req, signal) {
+        if (modeEl.value === "proxy") {
+          return apiProxyRequest(req, signal);
+        }
+        if (modeEl.value === "direct") {
+          return apiDirectRequest(req, signal);
+        }
+        try {
+          return await apiDirectRequest(req, signal);
+        } catch (directErr) {
+          if (signal.aborted) throw directErr;
+          if (canProxy) return apiProxyRequest(req, signal);
+          throw directErr;
+        }
+      }
+
+      if (cloneSendBtn) {
+        cloneSendBtn.onclick = async () => {
+          if (activeController) {
+            UI.showToast("이미 진행 중인 요청이 있습니다.", "warn");
+            return;
+          }
+          const controller = new AbortController();
+          activeController = controller;
+          cloneSendBtn.disabled = true;
+          try {
+            const baseAuth = baselineSnapshot?.draft || captureCurrentDraft();
+            const cloneDraft = cloneRequestDraft({
+              method: cloneMethodEl.value,
+              url: cloneUrlEl.value.trim(),
+              query: cloneQueryEl.value,
+              headers: cloneHeadersEl.value,
+              contentType: cloneCtEl.value.trim(),
+              bodyType: baseAuth.bodyType,
+              body: cloneBodyEl.value,
+              authType: baseAuth.authType,
+              bearerToken: baseAuth.bearerToken,
+              basicUser: baseAuth.basicUser,
+              basicPass: baseAuth.basicPass,
+            });
+            const req = composeSingleRequest(cloneDraft, App.normalizeUrl);
+            statusBadge.className = "badge badge-warn";
+            statusBadge.textContent = "단건 재전송 중...";
+            const result = await executeSingleRequest(req, controller.signal);
+
+            const ok = result.status >= 200 && result.status < 400;
+            statusBadge.className = `badge ${ok ? "badge-ok" : "badge-danger"}`;
+            statusBadge.textContent = `[비교] ${result.status} ${result.statusText} · ${result.elapsed}ms (${result.via})`;
+            const byteLen = new TextEncoder().encode(result.body || "").length;
+            sizeBadge.textContent = formatBytes(byteLen);
+            sizeBadge.classList.remove("hidden");
+
+            const formattedBody = tryPrettyBody(result.body).pretty;
+            resBodyEl.textContent = formattedBody || "(빈 응답 본문)";
+            resHeadersEl.textContent = Object.entries(result.headers || {})
+              .map(([k, v]) => `${k}: ${v}`)
+              .join("\n");
+            renderSecurityAudit(auditApiExchange(req, result));
+
+            if (!baselineSnapshot || !baselineSnapshot.result) {
+              if (lastResponse && lastResponse.result) {
+                baselineSnapshot = {
+                  draft: captureCurrentDraft(),
+                  req: lastResponse.req,
+                  result: lastResponse.result,
+                };
+                updateBaselineBadge();
+              }
+            }
+            lastResponse = {
+              req,
+              reqMeta: {
+                query: cloneQueryEl.value.trim(),
+                bodyType: baseAuth.bodyType,
+                authType: baseAuth.authType,
+                mode: modeEl.value,
+              },
+              result,
+              formattedBody,
+              error: null,
+            };
+            renderCompareView(baselineSnapshot, req, result);
+            switchResTab("compare");
+
+            const hist = loadHistory();
+            hist.unshift({
+              method: req.method,
+              url: req.url,
+              headers: apiHistorySafeHeaders(req.headers),
+              body: req.body || "",
+              at: Date.now(),
+            });
+            App.storage.setJson(App.STORAGE_KEYS.apiHistory, hist.slice(0, 20));
+            renderHistory();
+            UI.showToast("단건 재전송 완료 — 기준 응답과 비교 결과를 표시했습니다.", "ok");
+          } catch (err) {
+            statusBadge.className = "badge badge-danger";
+            statusBadge.textContent = "재전송 오류";
+            UI.showToast(`단건 재전송 실패: ${err.message}`, "error");
+          } finally {
+            if (activeController === controller) {
+              activeController = null;
+            }
+            cloneSendBtn.disabled = false;
+          }
+        };
+      }
+
       sendBtn.onclick = async () => {
         if (activeController) {
           activeController.abort();
@@ -1234,6 +2037,9 @@
             .map(([k, v]) => `${k}: ${v}`)
             .join("\n");
           renderSecurityAudit(auditApiExchange(req, result));
+          if (baselineSnapshot && baselineSnapshot.result) {
+            renderCompareView(baselineSnapshot, req, result);
+          }
 
           const hist = loadHistory();
           hist.unshift({
@@ -1283,9 +2089,9 @@
 
       // Cross-Tool Bridge Buttons
       root.querySelector("#btn-api-to-json").onclick = () => {
-        const text = lastResponse?.formattedBody || resBodyEl.textContent || "";
+        const text = lastResponse?.result ? lastResponse.formattedBody || "" : "";
         if (!text.trim()) {
-          UI.showToast("먼저 API 요청을 실행해 응답을 받아주세요.", "warn");
+          UI.showToast("먼저 API 요청을 실행해 응답 본문을 받아주세요.", "warn");
           return;
         }
         UI.sendToTool("dataStudio", {
@@ -1296,9 +2102,19 @@
       };
 
       root.querySelector("#btn-api-to-diff").onclick = () => {
-        const text = lastResponse?.formattedBody || resBodyEl.textContent || "";
+        const text = lastResponse?.result ? lastResponse.formattedBody || "" : "";
         if (!text.trim()) {
-          UI.showToast("먼저 API 요청을 실행해 응답을 받아주세요.", "warn");
+          UI.showToast("먼저 API 요청을 실행해 응답 본문을 받아주세요.", "warn");
+          return;
+        }
+        if (baselineSnapshot && baselineSnapshot.result) {
+          const basePretty = tryPrettyBody(baselineSnapshot.result.body).pretty;
+          UI.sendToTool("dataStudio", {
+            tab: "diff",
+            diffA: basePretty,
+            diffB: text,
+            toast: "기준 응답(A)과 현재 응답(B)을 스마트 Diff로 전달했습니다.",
+          });
           return;
         }
         UI.sendToTool("dataStudio", {
@@ -1325,81 +2141,28 @@
             req = null;
           }
         }
-        const resText = lastResponse?.error
-          ? `요청 실패: ${lastResponse.error}`
-          : lastResponse?.formattedBody || resBodyEl.textContent || "";
-
-        if (!req && !resText.trim()) {
+        if (!req && !lastResponse?.result && !lastResponse?.error) {
           UI.showToast("분석할 API 요청 또는 응답이 없습니다.", "warn");
           return;
         }
 
-        const safeReqHeaders = req
-          ? apiHistorySafeHeaders(req.headers || {})
-          : {};
-        const reqHeaderLines = Object.entries(safeReqHeaders)
-          .map(([k, v]) => `${k}: ${v}`)
-          .join("\n");
-
-        let reqBodyFormatted = req?.body ? String(req.body) : "";
-        if (reqBodyFormatted) {
-          try {
-            reqBodyFormatted = JSON.stringify(
-              JSON.parse(reqBodyFormatted),
-              null,
-              2,
-            );
-          } catch (_e) {
-            // keep raw request body
-          }
-        }
-
-        const sections = [
-          "다음 API 요청과 응답 전체를 함께 분석해 주세요.",
-          "- 오류/실패가 있다면 요청(메서드, URL, 쿼리, 헤더, 인증, 바디)과 응답(상태 코드, 헤더, 본문)을 대조해 정확한 원인과 수정 방법을 알려주세요.",
-          "- 정상 응답이라면 요청 의도, 응답 데이터 구조 요약, 잠재적 개선 사항을 정리해 주세요.",
-          "",
-          "=== [요청 (Request)] ===",
-          `Method & URL: ${req ? `${req.method} ${req.url}` : `${methodEl.value} ${urlEl.value}`}`,
-          `Mode / Auth / BodyType: ${reqMeta?.mode || modeEl.value} / ${reqMeta?.authType || authTypeEl.value} / ${reqMeta?.bodyType || bodyTypeEl.value}`,
-        ];
-        if (reqMeta?.query) {
-          sections.push(`[Query Params]\n${reqMeta.query}`);
-        }
-        sections.push(
-          `[Request Headers (민감 값 마스킹)]\n${reqHeaderLines || "(없음)"}`,
-        );
-        sections.push(
-          `[Request Body]\n${reqBodyFormatted ? reqBodyFormatted.slice(0, 4000) : "(없음)"}`,
-        );
-
-        sections.push("", "=== [응답 (Response)] ===");
-        if (lastResponse?.result) {
-          const r = lastResponse.result;
-          sections.push(
-            `Status: HTTP ${r.status} ${r.statusText || ""} (${r.elapsed}ms, ${r.via})`,
-          );
-          const resHeaderLines = Object.entries(r.headers || {})
-            .map(([k, v]) => `${k}: ${v}`)
-            .join("\n");
-          sections.push(
-            `[Response Headers]\n${resHeaderLines ? resHeaderLines.slice(0, 2000) : "(없음)"}`,
-          );
-          sections.push(
-            `[Response Body]\n${resText ? resText.slice(0, 5000) : "(빈 응답 본문)"}`,
-          );
-        } else if (lastResponse?.error) {
-          sections.push(`Status: 요청 실패 (네트워크/CORS/프록시 오류)`);
-          sections.push(`[Error]\n${lastResponse.error}`);
-        } else if (resText.trim()) {
-          sections.push(`[Response Body]\n${resText.slice(0, 5000)}`);
-        } else {
-          sections.push("(아직 전송하지 않음 — 요청 구성 자체를 검토해 주세요)");
-        }
+        const prompt = buildAiAnalysisPrompt({
+          req,
+          reqMeta,
+          result: lastResponse?.result || null,
+          error: lastResponse?.error || null,
+          formattedBody: lastResponse?.formattedBody || "",
+          compareSummary: lastCompareSummary || "",
+          fallbackMethod: methodEl.value,
+          fallbackUrl: urlEl.value,
+          fallbackMode: modeEl.value,
+          fallbackAuth: authTypeEl.value,
+          fallbackBodyType: bodyTypeEl.value,
+        });
 
         UI.sendToTool("ai", {
           role: "code",
-          prompt: sections.join("\n"),
+          prompt,
           autoSend: true,
           toast: "API 요청·응답 전체를 AI 어시스턴트로 전달해 분석을 시작합니다.",
         });
@@ -1426,70 +2189,9 @@
       };
 
       root._apiApplyExternalRequest = (d) => {
-        const rawUrl = String(d.url || "").trim();
-        let cleanUrl = rawUrl;
-        const queryLines = [];
-        try {
-          const parsed = new URL(App.normalizeUrl(rawUrl));
-          parsed.searchParams.forEach((v, k) => queryLines.push(`${k}=${v}`));
-          if (queryLines.length) {
-            parsed.search = "";
-            cleanUrl = parsed.toString();
-          }
-        } catch (_err) {
-          // keep raw URL
-        }
-
-        const rawHdrLines = String(d.headers || "").split(/\r?\n/);
-        const keptHeaders = [];
-        let bearerToken = "";
-        let contentType = "";
-        for (const line of rawHdrLines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          const colon = trimmed.indexOf(":");
-          if (colon > 0) {
-            const k = trimmed.slice(0, colon).trim();
-            const v = trimmed.slice(colon + 1).trim();
-            if (k.toLowerCase() === "content-type")
-              contentType = v.toLowerCase();
-            if (k.toLowerCase() === "authorization" && /^bearer\s+/i.test(v)) {
-              bearerToken = v.replace(/^bearer\s+/i, "").trim();
-              continue;
-            }
-          }
-          keptHeaders.push(trimmed);
-        }
-
-        const bodyStr = String(d.body || "").trim();
-        let bodyType = "json";
-        if (contentType.includes("x-www-form-urlencoded")) {
-          bodyType = "form";
-        } else if (
-          contentType.includes("json") ||
-          bodyStr.startsWith("{") ||
-          bodyStr.startsWith("[")
-        ) {
-          bodyType = "json";
-        } else if (bodyStr) {
-          bodyType = "text";
-        }
-
-        applyLoadedRequest(
-          {
-            method: d.method || "GET",
-            url: cleanUrl,
-            query: queryLines.join("\n"),
-            headers: keptHeaders.join("\n"),
-            bodyType,
-            body: typeof d.body === "string" ? d.body : "",
-            authType: bearerToken ? "bearer" : "none",
-            bearer: bearerToken,
-            basicUser: "",
-            basicPass: "",
-          },
-          { autoSwitchTab: true },
-        );
+        const normalized = normalizeExternalRequest(d, App.normalizeUrl);
+        lastCompareSummary = "";
+        applyLoadedRequest(normalized, { autoSwitchTab: true });
       };
 
       renderCollections();
@@ -1618,5 +2320,10 @@
     apiHistorySafeHeaders,
     parseCurlCommand,
     buildCurlCommand,
+    cloneRequestDraft,
+    composeSingleRequest,
+    compareApiResponses,
+    normalizeExternalRequest,
+    buildAiAnalysisPrompt,
   };
 })();

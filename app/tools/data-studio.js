@@ -835,7 +835,13 @@
           if (!opts) return;
           if (opts.tab === "diff") {
             switchMainTab("diff");
-            if (typeof opts.content === "string") {
+            if (typeof opts.diffA === "string" || typeof opts.diffB === "string") {
+              if (typeof opts.diffA === "string") aEl.value = opts.diffA;
+              if (typeof opts.diffB === "string") bEl.value = opts.diffB;
+              UI.flashElement(root.querySelector("#diff-pane-a"));
+              UI.flashElement(root.querySelector("#diff-pane-b"));
+              runDiff();
+            } else if (typeof opts.content === "string") {
               if (opts.diffTarget === "a") {
                 aEl.value = opts.content;
                 UI.flashElement(root.querySelector("#diff-pane-a"));

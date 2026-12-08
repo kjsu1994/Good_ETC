@@ -5741,6 +5741,8 @@ def run_browser_host(
                                     "url": ent.get("url", ""),
                                     "headers": header_lines,
                                     "body": pretty_format_body(str(ent.get("request_body") or "")),
+                                    "headers_masked": bool(state["mask_sensitive"]),
+                                    "source": "inspector",
                                 },
                             )
                             self._focus_home_tab()

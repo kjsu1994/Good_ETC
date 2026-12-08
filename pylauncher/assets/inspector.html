@@ -316,30 +316,77 @@
     min-height: 0;
   }
   .detail-head {
-    padding: 12px 16px 10px;
+    flex-shrink: 0;
+    padding: 10px 16px 9px;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     gap: 6px;
+    max-height: 156px;
+    overflow: hidden;
   }
   .detail-url-row {
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
   }
   .detail-url {
     flex: 1;
+    min-width: 0;
     font: 600 12.5px/1.35 var(--mono);
-    word-break: break-all;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     user-select: text;
     color: var(--text);
   }
+  .detail-url.is-expanded {
+    white-space: normal;
+    word-break: break-all;
+    max-height: 82px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .url-mini-btn {
+    flex-shrink: 0;
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-muted);
+    font: 600 11px/1.3 var(--sans);
+    cursor: pointer;
+  }
+  .url-mini-btn:hover {
+    color: var(--text);
+    border-color: var(--accent);
+  }
   .detail-sub {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    align-items: center;
     gap: 12px;
     font-size: 11.5px;
     color: var(--text-muted);
+    min-width: 0;
+    overflow: hidden;
+  }
+  .detail-sub span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .detail-sub .sub-page-url {
+    flex: 1 1 200px;
+    max-width: 380px;
+  }
+  .kv-val-scroll {
+    display: block;
+    max-height: 76px;
+    overflow-y: auto;
+    word-break: break-all;
   }
   .detail-tabs {
     display: flex;
@@ -547,6 +594,8 @@
         <div class="detail-url-row">
           <span class="m-badge m-OTHER" id="d-method">READY</span>
           <span class="detail-url" id="d-url">왼쪽 타임라인에서 요청을 선택하세요</span>
+          <button type="button" class="url-mini-btn" id="btn-url-expand" style="display:none;" title="긴 URL 펼치기/접기">펼치기</button>
+          <button type="button" class="url-mini-btn" id="btn-url-copy" style="display:none;" title="요청 URL 복사">복사</button>
           <span class="s-badge s-0" id="d-status">-</span>
         </div>
         <div class="detail-sub" id="d-sub">
@@ -858,13 +907,29 @@
     const mEl = document.getElementById("d-method");
     mEl.textContent = entry.method;
     mEl.className = "m-badge " + methodClass(entry.method);
-    document.getElementById("d-url").textContent = entry.url;
+    const urlEl = document.getElementById("d-url");
+    urlEl.textContent = entry.url;
+    urlEl.title = entry.url || "";
+    urlEl.classList.remove("is-expanded");
+    const btnUrlExpand = document.getElementById("btn-url-expand");
+    const btnUrlCopy = document.getElementById("btn-url-copy");
+    const isLongUrl = (entry.url || "").length > 100;
+    btnUrlExpand.style.display = isLongUrl ? "inline-block" : "none";
+    btnUrlExpand.textContent = "펼치기";
+    btnUrlExpand.onclick = () => {
+      const expanded = urlEl.classList.toggle("is-expanded");
+      btnUrlExpand.textContent = expanded ? "접기" : "펼치기";
+    };
+    btnUrlCopy.style.display = entry.url ? "inline-block" : "none";
+    btnUrlCopy.onclick = () => {
+      post({ type: "copy-text", text: entry.url || "", label: "요청 URL" });
+    };
     const sEl = document.getElementById("d-status");
     sEl.textContent = entry.status ? String(entry.status) : "...";
     sEl.className = "s-badge " + statusClass(entry.status);
     document.getElementById("d-sub").innerHTML = `
-      <span><b>동작:</b> ${esc(entry.action_label || "초기 로드")}</span>
-      <span><b>화면:</b> ${esc(entry.page_url || "-")}</span>
+      <span title="${esc(entry.action_label || "초기 로드")}"><b>동작:</b> ${esc(entry.action_label || "초기 로드")}</span>
+      <span class="sub-page-url" title="${esc(entry.page_url || "-")}"><b>화면:</b> ${esc(entry.page_url || "-")}</span>
       <span><b>시각:</b> ${esc(entry.ts || "-")}</span>
       <span><b>MIME:</b> ${esc(entry.mime_type || "-")}</span>
     `;
@@ -876,7 +941,7 @@
     if (S.activeTab === "summary") {
       S.lastTabCopyText = entry.full_text || "";
       const qRows = queries.length
-        ? queries.map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")
+        ? queries.map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td><span class="kv-val-scroll">${esc(v)}</span></td></tr>`).join("")
         : `<tr><td colspan="2" style="color:var(--text-dim)">Query 파라미터 없음</td></tr>`;
       bodyEl.innerHTML = `
         <div class="kv-section">
@@ -884,8 +949,8 @@
           <table class="kv-table">
             <tr><td class="k">Action Step</td><td>${esc(entry.action_label || "초기 로드")}</td></tr>
             <tr><td class="k">Method / Status</td><td>${esc(entry.method)} / ${entry.status || "대기 중"}</td></tr>
-            <tr><td class="k">Request URL</td><td>${esc(entry.url)}</td></tr>
-            <tr><td class="k">Page URL</td><td>${esc(entry.page_url || "-")}</td></tr>
+            <tr><td class="k">Request URL</td><td><span class="kv-val-scroll">${esc(entry.url)}</span></td></tr>
+            <tr><td class="k">Page URL</td><td><span class="kv-val-scroll">${esc(entry.page_url || "-")}</span></td></tr>
             <tr><td class="k">Timestamp</td><td>${esc(entry.ts || "-")}</td></tr>
           </table>
         </div>

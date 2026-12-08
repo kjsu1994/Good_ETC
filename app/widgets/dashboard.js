@@ -1085,7 +1085,9 @@
         document.querySelector('[data-nav-tool="api"]')?.click();
       }
       UI.showToast(
-        "개발자 인스펙터에서 API 스튜디오로 모든 요청 정보를 불러왔습니다.",
+        d.headers_masked
+          ? "인스펙터에서 요청을 불러왔습니다 (민감 헤더 마스킹 상태 — 필요 시 Auth/Headers를 확인하세요)."
+          : "개발자 인스펙터에서 API 스튜디오로 모든 요청 정보를 불러왔습니다.",
         "success",
       );
     });
