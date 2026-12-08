@@ -11,8 +11,6 @@
 
   const DEFAULT_FAVORITES = [
     ["groupware", "그룹웨어", "https://imtplus.hanbiro.net", "fa-home"],
-    ["ctfmon", "CTFMON", "https://ctfmon.shop", "fa-envelope"],
-    ["inflearn", "인프런", "https://www.inflearn.com/", "fa-user-graduate"],
     ["gemini", "Gemini", "https://gemini.google.com/app", "fa-robot"],
     ["git", "Git", "http://192.168.1.146/Git", "fa-code-branch"],
     [
@@ -21,7 +19,6 @@
       "http://192.168.1.74:8080/redmine/projects/satellite_division_mm/issues",
       "fa-file-invoice",
     ],
-    ["kcits", "정보원", "https://www.kcits.or.kr/", "fa-building"],
     [
       "erp",
       "SystemEver(erp)",
@@ -204,6 +201,30 @@
     App.storage.setJson(App.STORAGE_KEYS.favorites, list);
   }
 
+  function getFaviconCandidates(rawUrl) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return [];
+    }
+    try {
+      const normalized = App.normalizeUrl(rawUrl);
+      if (!normalized) return [];
+      const u = new URL(normalized);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return [];
+      const host = u.hostname;
+      if (!host) return [];
+      const direct = `${u.origin}/favicon.ico`;
+      if (App.isPrivateLanHost?.(host)) {
+        return [direct];
+      }
+      return [
+        `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`,
+        direct,
+      ];
+    } catch (_err) {
+      return [];
+    }
+  }
+
   function renderQuickLaunch() {
     const grid = document.getElementById("fav-grid");
     if (!grid) return;
@@ -234,15 +255,52 @@
     }
 
     grid.innerHTML = favs
-      .map(
-        (f) => `
+      .map((f) => {
+        const candidates = getFaviconCandidates(f.url);
+        const firstSrc = candidates[0] || "";
+        const secondSrc = candidates[1] || "";
+        const imgTag = firstSrc
+          ? `<img class="fav-card-favicon" src="${App.escapeHtml(firstSrc)}" data-fallback-src="${App.escapeHtml(secondSrc)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+          : "";
+        return `
       <a class="fav-card ${favMode ? "is-selecting" : ""}" draggable="${favMode ? "false" : "true"}" href="${App.escapeHtml(App.normalizeUrl(f.url))}" target="_blank" rel="noopener noreferrer" data-fav-id="${App.escapeHtml(f.id)}" title="${App.escapeHtml(f.title)} (${App.escapeHtml(f.url)})">
-        <span class="fav-card-ic">${Icons.svg(f.icon)}</span>
+        <span class="fav-card-ic">
+          <span class="fav-card-ic-fallback">${Icons.svg(f.icon)}</span>
+          ${imgTag}
+        </span>
         <span class="fav-card-name">${App.escapeHtml(f.title)}</span>
       </a>
-    `,
-      )
+    `;
+      })
       .join("");
+
+    grid.querySelectorAll(".fav-card-favicon").forEach((img) => {
+      const wrap = img.closest(".fav-card-ic");
+      const tryNextOrRemove = () => {
+        const nextSrc = img.dataset.fallbackSrc || "";
+        if (nextSrc) {
+          img.dataset.fallbackSrc = "";
+          img.src = nextSrc;
+          return;
+        }
+        wrap?.classList.remove("has-favicon");
+        img.remove();
+      };
+      const markLoaded = () => {
+        if (img.naturalWidth >= 12 && img.naturalHeight >= 12) {
+          img.classList.add("is-loaded");
+          wrap?.classList.add("has-favicon");
+        } else {
+          tryNextOrRemove();
+        }
+      };
+      img.addEventListener("load", markLoaded);
+      img.addEventListener("error", tryNextOrRemove);
+      if (img.complete) {
+        if (img.naturalWidth > 0) markLoaded();
+        else tryNextOrRemove();
+      }
+    });
 
     let dragFavId = "";
     grid.querySelectorAll("[data-fav-id]").forEach((card) => {

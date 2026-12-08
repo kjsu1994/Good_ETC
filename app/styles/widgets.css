@@ -212,6 +212,7 @@ body.memo-focus .app-stage {
 }
 
 .fav-card-ic {
+  position: relative;
   width: 34px;
   height: 34px;
   border-radius: 10px;
@@ -219,6 +220,34 @@ body.memo-focus .app-stage {
   place-items: center;
   background: var(--accent-soft);
   color: var(--accent);
+  overflow: hidden;
+}
+.fav-card-ic-fallback {
+  display: grid;
+  place-items: center;
+  transition: opacity 0.16s ease;
+}
+.fav-card-ic.has-favicon {
+  background: rgba(255, 255, 255, 0.06);
+}
+[data-theme="light"] .fav-card-ic.has-favicon {
+  background: rgba(15, 23, 42, 0.05);
+}
+.fav-card-ic.has-favicon .fav-card-ic-fallback {
+  opacity: 0;
+}
+.fav-card-favicon {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  border-radius: 5px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  pointer-events: none;
+}
+.fav-card-favicon.is-loaded {
+  opacity: 1;
 }
 
 .fav-card-name {
