@@ -1,3 +1,7 @@
+param(
+  [switch]$OneFile
+)
+
 $ErrorActionPreference = "Stop"
 
 $LauncherDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -7,14 +11,23 @@ $DistDir = Join-Path $LauncherDir "dist"
 $BuildDir = Join-Path $LauncherDir "build"
 $SpecDir = $LauncherDir
 $PythonCache = Join-Path $RootDir "game\__pycache__"
-$OutputExe = Join-Path $DistDir "GoodETC_Launcher.exe"
+$OldOneFileExe = Join-Path $DistDir "GoodETC_Launcher.exe"
+$OneDirFolder = Join-Path $DistDir "GoodETC_Launcher"
+$OutputExe = if ($OneFile) { $OldOneFileExe } else { Join-Path $OneDirFolder "GoodETC_Launcher.exe" }
+$PortableZip = Join-Path $DistDir "GoodETC_Launcher_Portable.zip"
 
 if (Test-Path $PythonCache) {
   Remove-Item -LiteralPath $PythonCache -Recurse -Force
 }
 
-if (Test-Path $OutputExe) {
-  Remove-Item -LiteralPath $OutputExe -Force
+if (Test-Path $OldOneFileExe) {
+  Remove-Item -LiteralPath $OldOneFileExe -Force
+}
+if (Test-Path $OneDirFolder) {
+  Remove-Item -LiteralPath $OneDirFolder -Recurse -Force
+}
+if (Test-Path $PortableZip) {
+  Remove-Item -LiteralPath $PortableZip -Force
 }
 
 $HomeData = "--add-data=$((Join-Path $RootDir 'index.html')):."
@@ -35,6 +48,7 @@ if (Test-Path $IconFile) {
   $IconArgs += "--icon"
   $IconArgs += $IconFile
 }
+$ModeArg = if ($OneFile) { "--onefile" } else { "--onedir" }
 
 $PythonExe = "py"
 $PythonArgs = @("-3")
@@ -52,7 +66,7 @@ if ($LASTEXITCODE -ne 0) {
 & $PythonExe @PythonArgs -m PyInstaller `
   --noconfirm `
   --clean `
-  --onefile `
+  $ModeArg `
   --windowed `
   --name GoodETC_Launcher `
   @IconArgs `
@@ -70,4 +84,19 @@ if ($LASTEXITCODE -ne 0) {
   throw "PyInstaller failed with exit code $LASTEXITCODE"
 }
 
-Write-Host "Built: $OutputExe"
+if (-not $OneFile -and (Test-Path $OneDirFolder)) {
+  for ($attempt = 1; $attempt -le 4; $attempt++) {
+    Start-Sleep -Seconds 2
+    try {
+      if (Test-Path $PortableZip) { Remove-Item -LiteralPath $PortableZip -Force }
+      Compress-Archive -Path $OneDirFolder -DestinationPath $PortableZip -CompressionLevel Optimal -Force
+      break
+    } catch {
+      if ($attempt -eq 4) { throw }
+    }
+  }
+  Write-Host "Built Portable EXE: $OutputExe"
+  Write-Host "Built Portable ZIP: $PortableZip"
+} else {
+  Write-Host "Built: $OutputExe"
+}
