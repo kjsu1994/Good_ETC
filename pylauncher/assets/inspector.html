@@ -1164,8 +1164,23 @@
       const btnTop = document.getElementById("btn-topmost");
       if (btnTop) btnTop.classList.toggle("is-active", msg.topmost);
     }
-    if (typeof msg.target_tab_id === "string") {
-      S.targetTabId = msg.target_tab_id;
+    if (msg.target_tab_id !== undefined && msg.target_tab_id !== null) {
+      const nextTid = String(msg.target_tab_id);
+      if (S.targetTabId && S.targetTabId !== nextTid) {
+        S.selectedId = "";
+        S.visited.clear();
+        document.getElementById("d-method").textContent = "READY";
+        document.getElementById("d-method").className = "m-badge m-OTHER";
+        document.getElementById("d-url").textContent = "왼쪽 타임라인에서 요청을 선택하세요";
+        document.getElementById("d-status").textContent = "-";
+        document.getElementById("d-status").className = "s-badge s-0";
+        document.getElementById("detail-body").innerHTML = `
+          <div class="empty-state">
+            <div class="ic">🔍</div>
+            <div>선택한 탭의 요청을 클릭하면 상세 정보가 여기에 표시됩니다.</div>
+          </div>`;
+      }
+      S.targetTabId = nextTid;
     }
     if (Array.isArray(msg.tabs)) {
       S.tabs = msg.tabs;

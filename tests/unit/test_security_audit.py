@@ -129,6 +129,28 @@ class SecurityAuditTest(unittest.TestCase):
         self.assertIn("Good ETC 패시브 웹 보안 진단 리포트", md)
         self.assertIn("HTTPS 페이지 내 HTTP 리소스 혼용", md)
 
+    def test_false_positive_reduction_for_csrf_cookie_and_pagination_tokens(self) -> None:
+        res = audit_http_entry(
+            {
+                "url": "https://app.example.com/api/list?nextPageToken=abc123&pageToken=xyz&password=",
+                "status": 200,
+                "mime_type": "application/json",
+                "response_headers": {
+                    "Strict-Transport-Security": "max-age=31536000",
+                    "X-Content-Type-Options": "nosniff",
+                    "Set-Cookie": "XSRF-TOKEN=abc; Path=/; Secure; SameSite=Lax\ntheme=dark; Path=/; Secure; SameSite=Lax",
+                },
+            }
+        )
+        ids = {f["id"]: f["severity"] for f in res["findings"]}
+        # Pagination cursor tokens and empty query values must not trigger sensitive-query HIGH
+        self.assertNotIn("query_sensitive_param", ids)
+        # Double-submit CSRF cookie intentionally readable by JS must not be flagged missing HttpOnly
+        self.assertNotIn("cookie_no_httponly_xsrf-token", ids)
+        # Non-session UI cookie missing HttpOnly should only be info, not medium/high
+        self.assertEqual(ids.get("cookie_no_httponly_theme"), "info")
+        self.assertEqual(res["grade"], "A")
+
 
 if __name__ == "__main__":
     unittest.main()

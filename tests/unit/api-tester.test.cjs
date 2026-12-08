@@ -217,3 +217,47 @@ test("buildAiAnalysisPrompt masks sensitive request/response headers and include
   assert.ok(prompt.includes("기준 응답과 비교 요약"));
   assert.ok(prompt.includes("JSON 필드 동일"));
 });
+
+test("quick path segment/JSON field helpers and includeAuth toggle work safely", () => {
+  const { Api } = loadApiSandbox();
+
+  const segs = Array.from(
+    Api.extractUrlPathSegments("http://127.0.0.1:8080/api/orders/1042?lang=ko"),
+  );
+  assert.deepEqual(segs, ["api", "orders", "1042"]);
+
+  const replaced = Api.replaceUrlPathSegment(
+    "http://127.0.0.1:8080/api/orders/1042?lang=ko",
+    2,
+    "1043",
+  );
+  assert.equal(replaced, "http://127.0.0.1:8080/api/orders/1043?lang=ko");
+
+  const updatedJson = Api.setJsonBodyField('{"limit": 10, "active": true}', "limit", "25");
+  assert.equal(JSON.parse(updatedJson).limit, 25);
+  assert.equal(JSON.parse(updatedJson).active, true);
+
+  const reqWithAuth = Api.composeSingleRequest({
+    method: "GET",
+    url: "http://127.0.0.1:8080/api/me",
+    headers: "X-Api-Key: k1\nAccept: application/json",
+    authType: "bearer",
+    bearerToken: "tok123",
+    includeAuth: true,
+  });
+  assert.equal(reqWithAuth.headers.Authorization, "Bearer tok123");
+  assert.equal(reqWithAuth.headers["X-Api-Key"], "k1");
+
+  const reqWithoutAuth = Api.composeSingleRequest({
+    method: "GET",
+    url: "http://127.0.0.1:8080/api/me",
+    headers: "X-Api-Key: k1\nCookie: sid=abc\nAccept: application/json",
+    authType: "bearer",
+    bearerToken: "tok123",
+    includeAuth: false,
+  });
+  assert.equal(reqWithoutAuth.headers.Authorization, undefined);
+  assert.equal(reqWithoutAuth.headers["X-Api-Key"], undefined);
+  assert.equal(reqWithoutAuth.headers.Cookie, undefined);
+  assert.equal(reqWithoutAuth.headers.Accept, "application/json");
+});

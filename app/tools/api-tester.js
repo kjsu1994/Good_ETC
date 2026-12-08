@@ -261,7 +261,64 @@
       bearerToken: String(draft.bearerToken || ""),
       basicUser: String(draft.basicUser || ""),
       basicPass: String(draft.basicPass || ""),
+      includeAuth: draft.includeAuth !== false,
     };
+  }
+
+  function extractUrlPathSegments(urlStr) {
+    try {
+      const norm = /^https?:\/\//i.test(String(urlStr || "").trim())
+        ? String(urlStr).trim()
+        : `https://${String(urlStr || "").trim()}`;
+      const u = new URL(norm);
+      return u.pathname
+        .split("/")
+        .filter((seg) => seg.length > 0)
+        .map((seg) => {
+          try {
+            return decodeURIComponent(seg);
+          } catch (_e) {
+            return seg;
+          }
+        });
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function replaceUrlPathSegment(urlStr, index, newVal) {
+    const raw = String(urlStr || "").trim();
+    if (!raw || index < 0) return raw;
+    try {
+      const hasScheme = /^https?:\/\//i.test(raw);
+      const u = new URL(hasScheme ? raw : `https://${raw}`);
+      const segs = u.pathname.split("/").filter((s) => s.length > 0);
+      if (index >= segs.length) return raw;
+      segs[index] = encodeURIComponent(String(newVal ?? "").trim());
+      u.pathname = "/" + segs.join("/");
+      return u.toString();
+    } catch (_e) {
+      return raw;
+    }
+  }
+
+  function setJsonBodyField(rawBody, key, rawVal) {
+    const k = String(key || "").trim();
+    if (!k) throw new Error("수정할 JSON 필드 키를 선택해 주세요.");
+    const parsed = JSON.parse(String(rawBody || "{}"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("JSON 객체 형태의 바디만 필드 편집을 지원합니다.");
+    }
+    const vText = String(rawVal ?? "").trim();
+    let typedVal = vText;
+    if (vText === "true") typedVal = true;
+    else if (vText === "false") typedVal = false;
+    else if (vText === "null") typedVal = null;
+    else if (vText !== "" && /^-?\d+(\.\d+)?$/.test(vText)) {
+      typedVal = Number(vText);
+    }
+    parsed[k] = typedVal;
+    return JSON.stringify(parsed, null, 2);
   }
 
   function composeSingleRequest(draft = {}, normalizeUrlFn) {
@@ -287,15 +344,27 @@
       headers["Content-Type"] = ctOverride;
     }
 
-    if (draft.authType === "bearer" && String(draft.bearerToken || "").trim()) {
-      headers.Authorization = `Bearer ${String(draft.bearerToken).trim()}`;
-    } else if (draft.authType === "basic") {
-      const creds = `${draft.basicUser || ""}:${draft.basicPass || ""}`;
-      const encoded =
-        App && typeof App.encodeBase64Text === "function"
-          ? App.encodeBase64Text(creds)
-          : btoa(unescape(encodeURIComponent(creds)));
-      headers.Authorization = `Basic ${encoded}`;
+    const includeAuth = draft.includeAuth !== false;
+    if (includeAuth) {
+      if (
+        draft.authType === "bearer" &&
+        String(draft.bearerToken || "").trim()
+      ) {
+        headers.Authorization = `Bearer ${String(draft.bearerToken).trim()}`;
+      } else if (draft.authType === "basic") {
+        const creds = `${draft.basicUser || ""}:${draft.basicPass || ""}`;
+        const encoded =
+          App && typeof App.encodeBase64Text === "function"
+            ? App.encodeBase64Text(creds)
+            : btoa(unescape(encodeURIComponent(creds)));
+        headers.Authorization = `Basic ${encoded}`;
+      }
+    } else {
+      Object.keys(headers).forEach((k) => {
+        if (/^(authorization|proxy-authorization|x-api-key|cookie)$/i.test(k)) {
+          delete headers[k];
+        }
+      });
     }
 
     const rawMethod = String(draft.method || "GET").toUpperCase();
@@ -973,10 +1042,13 @@
               <strong>요청 복제 & 단건 재전송 비교</strong>
               <span id="api-clone-base-badge" class="badge">기준 응답 미설정</span>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;padding:2px 6px;border:1px solid var(--border);border-radius:6px;" title="체크 해제 시 Authorization/Cookie/X-Api-Key 헤더를 이번 단건 전송에서만 제외 (원본 토큰은 유지)">
+                <input type="checkbox" id="chk-api-clone-auth" checked /> 인증 헤더 포함
+              </label>
               <button type="button" class="btn btn-sm" id="btn-api-clone-pin" title="마지막 정상 응답을 기준 응답으로 고정">📌 현재 응답 기준 고정</button>
               <button type="button" class="btn btn-sm" id="btn-api-clone-reset" title="편집 내용을 기준 요청으로 복원">↺ 기준 복원</button>
-              <button type="button" class="btn btn-sm btn-primary" id="btn-api-clone-send" title="수정한 요청을 1회 전송하고 기준 응답과 비교">${Icons.svg("send", "svg-ic-sm")} 단건 재전송 & 비교</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-api-clone-send" title="수정한 요청을 1회 전송하고 기준 응답과 비교 (Ctrl+Enter)">${Icons.svg("send", "svg-ic-sm")} 단건 재전송 & 비교</button>
               <button type="button" class="btn btn-sm" id="btn-api-clone-close">닫기</button>
             </div>
           </div>
@@ -992,6 +1064,20 @@
               <option value="text/plain"></option>
               <option value="application/xml"></option>
             </datalist>
+          </div>
+          <div id="api-clone-quick-bar" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;padding:6px 8px;border:1px dashed var(--border);border-radius:8px;background:var(--surface-2);">
+            <span class="muted">빠른 경로 편집:</span>
+            <div id="api-clone-seg-chips" style="display:inline-flex;flex-wrap:wrap;gap:4px;"></div>
+            <div id="api-clone-seg-editor" class="hidden" style="display:inline-flex;gap:4px;align-items:center;">
+              <input id="api-clone-seg-val" class="field is-mono" style="width:120px;padding:3px 6px;font-size:11.5px;" placeholder="새 값" />
+              <button type="button" class="btn btn-sm" id="btn-api-clone-seg-apply">경로 반영</button>
+            </div>
+            <div id="api-clone-json-quick" class="hidden" style="display:inline-flex;gap:4px;align-items:center;margin-left:auto;">
+              <span class="muted">JSON 키:</span>
+              <select id="api-clone-json-key" class="field is-mono" style="width:120px;padding:3px 6px;font-size:11.5px;"></select>
+              <input id="api-clone-json-val" class="field is-mono" style="width:110px;padding:3px 6px;font-size:11.5px;" placeholder="새 값" />
+              <button type="button" class="btn btn-sm" id="btn-api-clone-json-apply">필드 반영</button>
+            </div>
           </div>
           <div class="form-grid-2" style="gap:8px;">
             <textarea id="api-clone-query" class="field is-mono" style="min-height:66px;" placeholder="Query (한 줄에 하나씩 key=value)"></textarea>
@@ -1143,6 +1229,13 @@
       const cloneQueryEl = root.querySelector("#api-clone-query");
       const cloneHeadersEl = root.querySelector("#api-clone-headers");
       const cloneBodyEl = root.querySelector("#api-clone-body");
+      const cloneAuthChk = root.querySelector("#chk-api-clone-auth");
+      const cloneSegChipsEl = root.querySelector("#api-clone-seg-chips");
+      const cloneSegEditorEl = root.querySelector("#api-clone-seg-editor");
+      const cloneSegValEl = root.querySelector("#api-clone-seg-val");
+      const cloneJsonQuickEl = root.querySelector("#api-clone-json-quick");
+      const cloneJsonKeyEl = root.querySelector("#api-clone-json-key");
+      const cloneJsonValEl = root.querySelector("#api-clone-json-val");
       const cloneSendBtn = root.querySelector("#btn-api-clone-send");
 
       const sendBtn = root.querySelector("#btn-api-send");
@@ -1155,6 +1248,11 @@
       let lastResponse = null;
       let baselineSnapshot = null;
       let lastCompareSummary = "";
+      let lastCompareRenderArgs = null;
+      let compareDiffOnly = false;
+      let compareHistory = [];
+      let activeCompareId = "";
+      let selectedSegIndex = -1;
       let activeController = null;
 
       function setAiBtnEmphasis(isError) {
@@ -1360,6 +1458,94 @@
         });
       }
 
+      function refreshQuickEditors() {
+        if (cloneSegChipsEl) {
+          const segs = extractUrlPathSegments(cloneUrlEl.value);
+          if (!segs.length) {
+            cloneSegChipsEl.innerHTML = '<span class="muted">(경로 없음)</span>';
+            cloneSegEditorEl?.classList.add("hidden");
+          } else {
+            cloneSegChipsEl.innerHTML = segs
+              .map(
+                (seg, idx) =>
+                  `<button type="button" class="btn btn-sm ${idx === selectedSegIndex ? "btn-primary" : ""}" data-seg-idx="${idx}" style="padding:2px 7px;font-family:var(--font-mono);font-size:11px;" title="클릭해 세그먼트 값 빠르게 교체">/${App.escapeHtml(seg)}</button>`,
+              )
+              .join("");
+          }
+        }
+        if (cloneJsonQuickEl && cloneJsonKeyEl) {
+          let keys = [];
+          try {
+            const parsed = JSON.parse(cloneBodyEl.value || "");
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              keys = Object.keys(parsed);
+            }
+          } catch (_e) {
+            keys = [];
+          }
+          if (!keys.length) {
+            cloneJsonQuickEl.classList.add("hidden");
+          } else {
+            const prevKey = cloneJsonKeyEl.value;
+            cloneJsonKeyEl.innerHTML = keys
+              .map(
+                (k) =>
+                  `<option value="${App.escapeHtml(k)}">${App.escapeHtml(k)}</option>`,
+              )
+              .join("");
+            if (prevKey && keys.includes(prevKey)) cloneJsonKeyEl.value = prevKey;
+            cloneJsonQuickEl.classList.remove("hidden");
+          }
+        }
+      }
+
+      if (cloneSegChipsEl) {
+        cloneSegChipsEl.onclick = (e) => {
+          const btn = e.target.closest("[data-seg-idx]");
+          if (!btn) return;
+          const idx = Number(btn.dataset.segIdx);
+          const segs = extractUrlPathSegments(cloneUrlEl.value);
+          if (idx < 0 || idx >= segs.length) return;
+          selectedSegIndex = idx;
+          cloneSegValEl.value = segs[idx];
+          cloneSegEditorEl?.classList.remove("hidden");
+          refreshQuickEditors();
+          cloneSegValEl.focus();
+          cloneSegValEl.select();
+        };
+      }
+      root.querySelector("#btn-api-clone-seg-apply")?.addEventListener("click", () => {
+        if (selectedSegIndex < 0) return;
+        cloneUrlEl.value = replaceUrlPathSegment(
+          cloneUrlEl.value,
+          selectedSegIndex,
+          cloneSegValEl.value,
+        );
+        selectedSegIndex = -1;
+        cloneSegEditorEl?.classList.add("hidden");
+        refreshQuickEditors();
+        UI.flashElement(cloneUrlEl);
+      });
+      root.querySelector("#btn-api-clone-json-apply")?.addEventListener("click", () => {
+        try {
+          cloneBodyEl.value = setJsonBodyField(
+            cloneBodyEl.value,
+            cloneJsonKeyEl.value,
+            cloneJsonValEl.value,
+          );
+          refreshQuickEditors();
+          UI.flashElement(cloneBodyEl);
+        } catch (err) {
+          UI.showToast(err.message, "warn");
+        }
+      });
+      cloneUrlEl?.addEventListener("input", () => {
+        selectedSegIndex = -1;
+        cloneSegEditorEl?.classList.add("hidden");
+        refreshQuickEditors();
+      });
+      cloneBodyEl?.addEventListener("input", refreshQuickEditors);
+
       function populateCloneEditor(draft) {
         const d = cloneRequestDraft(draft);
         cloneMethodEl.value = d.method;
@@ -1368,6 +1554,10 @@
         cloneQueryEl.value = d.query;
         cloneHeadersEl.value = d.headers;
         cloneBodyEl.value = d.body;
+        if (cloneAuthChk) cloneAuthChk.checked = d.includeAuth !== false;
+        selectedSegIndex = -1;
+        cloneSegEditorEl?.classList.add("hidden");
+        refreshQuickEditors();
       }
 
       function updateBaselineBadge() {
@@ -1402,6 +1592,7 @@
 
         const cmp = compareApiResponses(baseSnap.result, currentRes);
         lastCompareSummary = cmp.summaryText;
+        lastCompareRenderArgs = { baseSnap, currentReq, currentRes };
         if (resCompareTabBtn) {
           resCompareTabBtn.textContent = cmp.identical
             ? "기준 비교 (동일)"
@@ -1470,29 +1661,93 @@
           }
         }
 
-        const sideRows = cmp.sideBySide
-          .map(
-            (r) => `
+        const visibleSideRows = compareDiffOnly
+          ? cmp.sideBySide.filter((r) => r.changed)
+          : cmp.sideBySide;
+        const sideRows = visibleSideRows.length
+          ? visibleSideRows
+              .map(
+                (r) => `
             <tr style="${r.changed ? "background:rgba(245,158,11,0.12);" : ""}">
               <td style="padding:2px 6px;color:var(--muted);width:34px;text-align:right;user-select:none;border-right:1px solid var(--border);">${r.line}</td>
               <td style="padding:2px 8px;width:50%;white-space:pre-wrap;word-break:break-all;border-right:1px solid var(--border);">${App.escapeHtml(r.left)}</td>
               <td style="padding:2px 8px;width:50%;white-space:pre-wrap;word-break:break-all;">${App.escapeHtml(r.right)}</td>
             </tr>`,
-          )
-          .join("");
+              )
+              .join("")
+          : `<tr><td colspan="3" style="padding:12px;text-align:center;color:var(--muted);">본문에 달라진 줄이 없습니다.</td></tr>`;
+
+        const historyHtml = compareHistory.length
+          ? `
+            <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;">
+              <div style="padding:6px 10px;font-size:12px;font-weight:700;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+                <span>단건 비교 누적 이력 (${compareHistory.length}건)</span>
+                <button type="button" class="btn btn-sm" id="btn-api-compare-clear-hist">이력 비우기</button>
+              </div>
+              <div style="max-height:132px;overflow:auto;">
+                <table style="width:100%;border-collapse:collapse;font-size:11.5px;font-family:var(--font-mono);">
+                  <thead>
+                    <tr style="text-align:left;border-bottom:1px solid var(--border);">
+                      <th style="padding:4px 8px;width:28px;">#</th>
+                      <th style="padding:4px 8px;">요청</th>
+                      <th style="padding:4px 8px;width:96px;">상태</th>
+                      <th style="padding:4px 8px;width:90px;">크기 변화</th>
+                      <th style="padding:4px 8px;width:145px;">동작</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${compareHistory
+                      .map((item, idx) => {
+                        const isCur = item.id === activeCompareId;
+                        let shortPath = item.req?.url || "";
+                        try {
+                          const u = new URL(shortPath);
+                          shortPath = u.pathname + (u.search || "");
+                        } catch (_e) {}
+                        return `
+                        <tr style="border-bottom:1px solid var(--border);${isCur ? "background:rgba(16,185,129,0.14);" : ""}">
+                          <td style="padding:4px 8px;color:var(--muted);">${compareHistory.length - idx}</td>
+                          <td style="padding:4px 8px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(item.req?.url || "")}">
+                            <strong>${App.escapeHtml(item.req?.method || "GET")}</strong> ${App.escapeHtml(shortPath)}
+                            ${item.includeAuth === false ? '<span class="badge badge-warn" style="margin-left:4px;">NoAuth</span>' : ""}
+                          </td>
+                          <td style="padding:4px 8px;"><span class="badge ${item.cmp.statusChanged ? "badge-warn" : "badge-ok"}">${item.cmp.baselineStatus}→${item.cmp.currentStatus}</span></td>
+                          <td style="padding:4px 8px;">${App.escapeHtml(item.cmp.sizeDeltaLabel)}</td>
+                          <td style="padding:4px 8px;display:flex;gap:4px;">
+                            <button type="button" class="btn btn-sm" data-cmp-view="${item.id}" style="padding:2px 6px;font-size:11px;">보기</button>
+                            <button type="button" class="btn btn-sm" data-cmp-diff="${item.id}" style="padding:2px 6px;font-size:11px;">Diff</button>
+                            <button type="button" class="btn btn-sm" data-cmp-ai="${item.id}" style="padding:2px 6px;font-size:11px;">AI</button>
+                          </td>
+                        </tr>`;
+                      })
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+          : "";
 
         resCompareEl.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:8px;">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <span class="badge ${statusBadgeCls}">상태 ${cmp.baselineStatus} → ${cmp.currentStatus}</span>
-              <span class="badge ${sizeBadgeCls}">크기 ${formatBytes(cmp.baselineBytes)} → ${formatBytes(cmp.currentBytes)} (${cmp.sizeDeltaLabel})</span>
-              <span class="badge">${App.escapeHtml(cmp.summaryText)}</span>
+            ${historyHtml}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <span class="badge ${statusBadgeCls}">상태 ${cmp.baselineStatus} → ${cmp.currentStatus}</span>
+                <span class="badge ${sizeBadgeCls}">크기 ${formatBytes(cmp.baselineBytes)} → ${formatBytes(cmp.currentBytes)} (${cmp.sizeDeltaLabel})</span>
+                <span class="badge">${App.escapeHtml(cmp.summaryText)}</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;">
+                  <input type="checkbox" id="chk-api-compare-diff-only" ${compareDiffOnly ? "checked" : ""} /> 달라진 줄만
+                </label>
+                <button type="button" class="btn btn-sm" id="btn-api-compare-copy">요약 복사</button>
+              </div>
             </div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11.5px;color:var(--muted);">
-              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(baseSnap.req?.url || baseSnap.draft.url)}">
                 <strong>기준:</strong> ${App.escapeHtml(baseSnap.req?.method || baseSnap.draft.method)} ${App.escapeHtml(baseSnap.req?.url || baseSnap.draft.url)}
               </div>
-              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(currentReq?.url || "")}">
                 <strong>재전송:</strong> ${App.escapeHtml(currentReq?.method || "")} ${App.escapeHtml(currentReq?.url || "")}
               </div>
             </div>
@@ -1510,6 +1765,85 @@
               </table>
             </div>
           </div>`;
+
+        const diffOnlyChk = resCompareEl.querySelector("#chk-api-compare-diff-only");
+        if (diffOnlyChk) {
+          diffOnlyChk.onchange = () => {
+            compareDiffOnly = Boolean(diffOnlyChk.checked);
+            if (lastCompareRenderArgs) {
+              renderCompareView(
+                lastCompareRenderArgs.baseSnap,
+                lastCompareRenderArgs.currentReq,
+                lastCompareRenderArgs.currentRes,
+              );
+            }
+          };
+        }
+        const copySummaryBtn = resCompareEl.querySelector("#btn-api-compare-copy");
+        if (copySummaryBtn) {
+          copySummaryBtn.onclick = async () => {
+            const report = [
+              `[API 응답 비교 요약] ${cmp.summaryText}`,
+              `- 기준: ${baseSnap.req?.method || baseSnap.draft.method} ${baseSnap.req?.url || baseSnap.draft.url}`,
+              `- 재전송: ${currentReq?.method || ""} ${currentReq?.url || ""}`,
+            ].join("\n");
+            await App.copyText(report);
+            UI.showToast("비교 요약을 클립보드에 복사했습니다.", "success");
+          };
+        }
+        const clearCmpHistBtn = resCompareEl.querySelector("#btn-api-compare-clear-hist");
+        if (clearCmpHistBtn) {
+          clearCmpHistBtn.onclick = () => {
+            compareHistory = [];
+            activeCompareId = "";
+            if (lastCompareRenderArgs) {
+              renderCompareView(
+                lastCompareRenderArgs.baseSnap,
+                lastCompareRenderArgs.currentReq,
+                lastCompareRenderArgs.currentRes,
+              );
+            }
+          };
+        }
+        resCompareEl.querySelectorAll("[data-cmp-view]").forEach((btn) => {
+          btn.onclick = () => {
+            const target = compareHistory.find((x) => x.id === btn.dataset.cmpView);
+            if (!target) return;
+            activeCompareId = target.id;
+            renderCompareView(baseSnap, target.req, target.result);
+          };
+        });
+        resCompareEl.querySelectorAll("[data-cmp-diff]").forEach((btn) => {
+          btn.onclick = () => {
+            const target = compareHistory.find((x) => x.id === btn.dataset.cmpDiff);
+            if (!target) return;
+            UI.sendToTool("dataStudio", {
+              tab: "diff",
+              diffA: tryPrettyBody(baseSnap.result.body).pretty,
+              diffB: tryPrettyBody(target.result.body).pretty,
+              toast: "기준 응답(A)과 선택한 비교 응답(B)을 스마트 Diff로 전달했습니다.",
+            });
+          };
+        });
+        resCompareEl.querySelectorAll("[data-cmp-ai]").forEach((btn) => {
+          btn.onclick = () => {
+            const target = compareHistory.find((x) => x.id === btn.dataset.cmpAi);
+            if (!target) return;
+            const prompt = buildAiAnalysisPrompt({
+              req: target.req,
+              reqMeta: { mode: modeEl.value },
+              result: target.result,
+              formattedBody: tryPrettyBody(target.result.body).pretty,
+              compareSummary: target.cmp.summaryText,
+            });
+            UI.sendToTool("ai", {
+              role: "code",
+              prompt,
+              autoSend: true,
+              toast: "선택한 비교 항목을 AI 어시스턴트로 전달했습니다.",
+            });
+          };
+        });
       }
 
       function pinLastAsBaseline({ openDrawer = false } = {}) {
@@ -1559,6 +1893,17 @@
         pinLastAsBaseline({ openDrawer: true });
         UI.showToast("현재 응답을 기준(Baseline)으로 고정했습니다.", "ok");
       };
+      [cloneUrlEl, cloneCtEl, cloneQueryEl, cloneHeadersEl, cloneBodyEl].forEach(
+        (el) => {
+          el?.addEventListener("keydown", (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              e.preventDefault();
+              cloneSendBtn?.click();
+            }
+          });
+        },
+      );
+
       root.querySelector("#btn-api-clone-reset").onclick = () => {
         if (baselineSnapshot) {
           populateCloneEditor(baselineSnapshot.draft);
@@ -1889,6 +2234,7 @@
           cloneSendBtn.disabled = true;
           try {
             const baseAuth = baselineSnapshot?.draft || captureCurrentDraft();
+            const includeAuth = cloneAuthChk ? Boolean(cloneAuthChk.checked) : true;
             const cloneDraft = cloneRequestDraft({
               method: cloneMethodEl.value,
               url: cloneUrlEl.value.trim(),
@@ -1901,6 +2247,7 @@
               bearerToken: baseAuth.bearerToken,
               basicUser: baseAuth.basicUser,
               basicPass: baseAuth.basicPass,
+              includeAuth,
             });
             const req = composeSingleRequest(cloneDraft, App.normalizeUrl);
             statusBadge.className = "badge badge-warn";
@@ -1943,6 +2290,19 @@
               formattedBody,
               error: null,
             };
+            if (baselineSnapshot && baselineSnapshot.result) {
+              const cmpEntry = {
+                id: `cmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                at: Date.now(),
+                req,
+                result,
+                includeAuth,
+                cmp: compareApiResponses(baselineSnapshot.result, result),
+              };
+              compareHistory.unshift(cmpEntry);
+              compareHistory = compareHistory.slice(0, 15);
+              activeCompareId = cmpEntry.id;
+            }
             renderCompareView(baselineSnapshot, req, result);
             switchResTab("compare");
 
@@ -2321,6 +2681,9 @@
     parseCurlCommand,
     buildCurlCommand,
     cloneRequestDraft,
+    extractUrlPathSegments,
+    replaceUrlPathSegment,
+    setJsonBodyField,
     composeSingleRequest,
     compareApiResponses,
     normalizeExternalRequest,

@@ -23,10 +23,15 @@ _SENSITIVE_QUERY_KEYS = re.compile(
     r"(^|[_\-.])(pass(word|wd)?|pwd|secret|token|access_?token|refresh_?token|id_?token|api_?key|apikey|auth|credential|session_?id|jsessionid|ssn|resident)($|[_\-.])",
     re.IGNORECASE,
 )
-_SESSION_COOKIE_NAMES = re.compile(
-    r"(sess|session|auth|token|jwt|sid|jsessionid|phpsessid|asp\.net_sessionid|connect\.sid|csrf|xsrf|login|user)",
+_BENIGN_CURSOR_QUERY_KEYS = re.compile(
+    r"^(next_?page_?token|prev_?page_?token|page_?token|continuation_?token|sync_?token|cursor_?token)$",
     re.IGNORECASE,
 )
+_SESSION_COOKIE_NAMES = re.compile(
+    r"(sess|session|auth|token|jwt|sid|jsessionid|phpsessid|asp\.net_sessionid|connect\.sid|login|user)",
+    re.IGNORECASE,
+)
+_CSRF_COOKIE_NAMES = re.compile(r"(csrf|xsrf)", re.IGNORECASE)
 _STACK_TRACE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Python Traceback 노출", re.compile(r"Traceback \(most recent call last\):", re.IGNORECASE)),
     ("Java/Spring 스택트레이스 노출", re.compile(r"\b(java\.lang\.\w+Exception|org\.springframework\.|at\s+[\w$.]+\([\w$]+\.java:\d+\))")),
@@ -283,7 +288,13 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
 
     # 2. URL Query Sensitive Parameter Exposure
     if parsed.query:
-        risky_keys = [k for k, _v in parse_qsl(parsed.query, keep_blank_values=True) if _SENSITIVE_QUERY_KEYS.search(k)]
+        risky_keys = [
+            k
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if v.strip()
+            and not _BENIGN_CURSOR_QUERY_KEYS.match(k.strip())
+            and _SENSITIVE_QUERY_KEYS.search(k)
+        ]
         if risky_keys:
             uniq_keys = ", ".join(dict.fromkeys(risky_keys))
             findings.append(
@@ -462,13 +473,14 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
             cookie_flags = parse_set_cookie_flags(resp_hdrs.get("set-cookie", ""))
         for ck in cookie_flags:
             cname = str(ck.get("name") or "cookie")
-            is_sess = bool(_SESSION_COOKIE_NAMES.search(cname))
-            if not ck.get("http_only"):
+            is_csrf = bool(_CSRF_COOKIE_NAMES.search(cname))
+            is_sess = bool(_SESSION_COOKIE_NAMES.search(cname)) and not is_csrf
+            if not ck.get("http_only") and not is_csrf:
                 findings.append(
                     _make_finding(
                         f"cookie_no_httponly_{cname.lower()}",
                         "쿠키 보안",
-                        "high" if is_sess else "medium",
+                        "high" if is_sess else "info",
                         f"쿠키 '{cname}'에 HttpOnly 속성 누락",
                         "JavaScript(document.cookie)에서 해당 쿠키에 접근 가능해 XSS 발생 시 탈취 위험이 있습니다.",
                         f"Set-Cookie 응답 시 '{cname}' 쿠키에 HttpOnly 플래그를 추가하세요.",

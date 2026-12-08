@@ -5489,17 +5489,17 @@ def run_browser_host(
                 "mask_sensitive": True,
                 "ready": False,
                 "last_sig": None,
-                "target_tab_id": tab.tab_id if tab else "",
+                "target_tab_id": str(tab.tab_id) if tab else "",
             }
 
             def _resolve_target_tab() -> Optional[BrowserTab]:
                 tid = str(state.get("target_tab_id") or "")
                 for t in self._tabs:
-                    if not t.pinned and t.tab_id == tid:
+                    if not t.pinned and str(t.tab_id) == tid:
                         return t
                 for t in self._tabs:
                     if not t.pinned:
-                        state["target_tab_id"] = t.tab_id
+                        state["target_tab_id"] = str(t.tab_id)
                         return t
                 return tab
 
@@ -5565,7 +5565,7 @@ def run_browser_host(
                 web_tabs = [t for t in self._tabs if not t.pinned]
                 tabs_payload = [
                     {
-                        "tab_id": t.tab_id,
+                        "tab_id": str(t.tab_id),
                         "title": (t.title or _extract_host(t.url) or "새 탭")[:32],
                         "url": t.url or "",
                         "req_count": len(t.dev_requests),
@@ -5601,7 +5601,7 @@ def run_browser_host(
                         "theme": self._theme,
                         "recording": state["recording"],
                         "mask": state["mask_sensitive"],
-                        "target_tab_id": cur_tab.tab_id if cur_tab else "",
+                        "target_tab_id": str(cur_tab.tab_id) if cur_tab else "",
                         "tabs": tabs_payload,
                         "page_url": cur_tab.url if cur_tab else "",
                         "actions": acts,
