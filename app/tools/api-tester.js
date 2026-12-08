@@ -411,6 +411,404 @@
     return { method, url: url.toString(), headers, body };
   }
 
+  const MAX_QA_CANDIDATES = 15;
+  const MIN_QA_INTERVAL_MS = 150;
+
+  function parseCandidateValues(rawInput, maxCount = MAX_QA_CANDIDATES) {
+    const limit = Math.max(
+      1,
+      Math.min(MAX_QA_CANDIDATES, Number(maxCount) || MAX_QA_CANDIDATES),
+    );
+    const rawList = Array.isArray(rawInput)
+      ? rawInput
+      : String(rawInput ?? "").split(/[\r\n,]+/);
+    const unique = [];
+    const seen = new Set();
+    for (const item of rawList) {
+      const v = String(item ?? "").trim();
+      if (!v || seen.has(v)) continue;
+      seen.add(v);
+      unique.push(v);
+    }
+    const truncatedCount = Math.max(0, unique.length - limit);
+    return {
+      values: unique.slice(0, limit),
+      truncatedCount,
+    };
+  }
+
+  function buildCandidateComparisonRequests(
+    baselineDraft = {},
+    options = {},
+    normalizeUrlFn,
+  ) {
+    const base = cloneRequestDraft(baselineDraft);
+    const rawUrl = String(base.url || "").trim();
+    if (!rawUrl) {
+      throw new Error("기준 요청 URL을 먼저 입력해 주세요.");
+    }
+    const targetType = options.targetType === "path" ? "path" : "query";
+    const { values, truncatedCount } = parseCandidateValues(
+      options.values,
+      MAX_QA_CANDIDATES,
+    );
+    if (!values.length) {
+      throw new Error("비교할 후보 값을 1개 이상 입력해 주세요.");
+    }
+    const intervalMs = Math.max(
+      MIN_QA_INTERVAL_MS,
+      Number(options.intervalMs) || MIN_QA_INTERVAL_MS,
+    );
+
+    const segs = extractUrlPathSegments(rawUrl);
+    const pathIndex = Number(options.pathIndex);
+    const queryKey = String(options.queryKey || "").trim();
+
+    if (targetType === "path") {
+      if (
+        !Number.isInteger(pathIndex) ||
+        pathIndex < 0 ||
+        pathIndex >= segs.length
+      ) {
+        throw new Error("치환할 경로 세그먼트를 선택해 주세요.");
+      }
+    } else if (!queryKey) {
+      throw new Error("비교할 쿼리 파라미터 키를 입력해 주세요.");
+    }
+
+    const items = values.map((val, idx) => {
+      const draft = cloneRequestDraft(base);
+      let label = "";
+      let targetKey = "";
+
+      if (targetType === "path") {
+        draft.url = replaceUrlPathSegment(draft.url, pathIndex, val);
+        targetKey = `path[${pathIndex}]`;
+        label = `경로[${pathIndex}]=${val}`;
+      } else {
+        targetKey = queryKey;
+        label = `${queryKey}=${val}`;
+        try {
+          const norm =
+            typeof normalizeUrlFn === "function"
+              ? normalizeUrlFn(draft.url)
+              : /^https?:\/\//i.test(draft.url)
+                ? draft.url
+                : `https://${draft.url}`;
+          const u = new URL(norm);
+          u.searchParams.delete(queryKey);
+          draft.url = u.toString();
+        } catch (_e) {
+          // keep draft.url as-is; composeSingleRequest will validate
+        }
+        const filteredPairs = parseKeyValuePairs(draft.query || "").filter(
+          ([k]) => k !== queryKey,
+        );
+        filteredPairs.push([queryKey, val]);
+        draft.query = filteredPairs.map(([k, v]) => `${k}=${v}`).join("\n");
+      }
+
+      const request = composeSingleRequest(draft, normalizeUrlFn);
+      return {
+        index: idx,
+        label,
+        targetType,
+        targetKey,
+        value: val,
+        draft,
+        request,
+      };
+    });
+
+    return {
+      items,
+      intervalMs,
+      truncatedCount,
+    };
+  }
+
+  const COMPAT_CONTENT_TYPE_SHORT = {
+    "": "원본",
+    "application/json": "json",
+    "application/x-www-form-urlencoded": "form",
+    "text/plain": "text",
+  };
+
+  function buildCompatibilityMatrixRequests(
+    baselineDraft = {},
+    options = {},
+    normalizeUrlFn,
+  ) {
+    const base = cloneRequestDraft(baselineDraft);
+    const rawUrl = String(base.url || "").trim();
+    if (!rawUrl) {
+      throw new Error("기준 요청 URL을 먼저 입력해 주세요.");
+    }
+    const rawMethods = Array.isArray(options.methods) ? options.methods : [];
+    const methods = [];
+    const seenMethods = new Set();
+    for (const m of rawMethods) {
+      const upper = String(m || "").trim().toUpperCase();
+      if (!ALLOWED_REPLAY_METHODS.includes(upper) || seenMethods.has(upper)) {
+        continue;
+      }
+      seenMethods.add(upper);
+      methods.push(upper);
+    }
+    if (!methods.length) {
+      throw new Error("비교할 HTTP 메서드를 1개 이상 선택해 주세요.");
+    }
+
+    const rawCts = Array.isArray(options.contentTypes)
+      ? options.contentTypes
+      : [""];
+    const contentTypes = [];
+    const seenCts = new Set();
+    for (const ct of rawCts) {
+      const val = String(ct ?? "").trim();
+      if (seenCts.has(val)) continue;
+      seenCts.add(val);
+      contentTypes.push(val);
+    }
+    if (!contentTypes.length) contentTypes.push("");
+
+    const rawAuthModes = Array.isArray(options.authModes)
+      ? options.authModes
+      : [true];
+    const authModes = [];
+    const seenAuth = new Set();
+    for (const a of rawAuthModes) {
+      const b = Boolean(a);
+      if (seenAuth.has(b)) continue;
+      seenAuth.add(b);
+      authModes.push(b);
+    }
+    if (!authModes.length) authModes.push(true);
+
+    const intervalMs = Math.max(
+      MIN_QA_INTERVAL_MS,
+      Number(options.intervalMs) || MIN_QA_INTERVAL_MS,
+    );
+
+    const combos = [];
+    for (const method of methods) {
+      for (const contentType of contentTypes) {
+        for (const includeAuth of authModes) {
+          combos.push({ method, contentType, includeAuth });
+        }
+      }
+    }
+
+    const totalCombinations = combos.length;
+    const truncatedCount = Math.max(0, totalCombinations - MAX_QA_CANDIDATES);
+    const selected = combos.slice(0, MAX_QA_CANDIDATES);
+
+    const items = selected.map((combo, idx) => {
+      const draft = cloneRequestDraft({
+        ...base,
+        method: combo.method,
+        contentType: combo.contentType,
+        includeAuth: combo.includeAuth,
+      });
+      const request = composeSingleRequest(draft, normalizeUrlFn);
+      const ctLabel =
+        COMPAT_CONTENT_TYPE_SHORT[combo.contentType] || combo.contentType;
+      const authLabel = combo.includeAuth ? "Auth" : "NoAuth";
+      return {
+        index: idx,
+        label: `${combo.method} · ${ctLabel} · ${authLabel}`,
+        method: combo.method,
+        contentType: combo.contentType,
+        includeAuth: combo.includeAuth,
+        draft,
+        request,
+      };
+    });
+
+    return {
+      items,
+      intervalMs,
+      truncatedCount,
+      totalCombinations,
+    };
+  }
+
+  function hasJsonKeyPath(obj, pathStr) {
+    if (obj === null || typeof obj !== "object") return { found: false, type: "" };
+    const clean = String(pathStr || "")
+      .trim()
+      .replace(/^\$\.?/, "");
+    if (!clean) return { found: false, type: "" };
+    const parts = clean.split(".").filter(Boolean);
+    if (!parts.length) return { found: false, type: "" };
+    let cur = obj;
+    for (const part of parts) {
+      if (cur === null || typeof cur !== "object") {
+        return { found: false, type: "" };
+      }
+      if (Array.isArray(cur)) {
+        const idx = Number(part);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) {
+          return { found: false, type: "" };
+        }
+        cur = cur[idx];
+      } else if (Object.prototype.hasOwnProperty.call(cur, part)) {
+        cur = cur[part];
+      } else {
+        return { found: false, type: "" };
+      }
+    }
+    const valType =
+      cur === null ? "null" : Array.isArray(cur) ? "array" : typeof cur;
+    return { found: true, type: valType };
+  }
+
+  function parseExpectationSpecs(rawInput, maxCount = 20) {
+    const limit = Math.max(1, Math.min(20, Number(maxCount) || 20));
+    const rawList = Array.isArray(rawInput)
+      ? rawInput
+      : String(rawInput ?? "").split(/[\r\n,]+/);
+    const out = [];
+    const seen = new Set();
+    for (const item of rawList) {
+      const s = String(item ?? "").trim();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  function evaluateResponseExpectations(response = {}, expectationsInput) {
+    const specs = parseExpectationSpecs(expectationsInput);
+    const bodyText = String(response?.body ?? "");
+    const rawHeaders = response?.headers && typeof response.headers === "object"
+      ? response.headers
+      : {};
+    const lowerHeaders = {};
+    Object.entries(rawHeaders).forEach(([k, v]) => {
+      lowerHeaders[String(k || "").trim().toLowerCase()] = String(v ?? "");
+    });
+
+    let parsedJson = null;
+    let isJson = false;
+    try {
+      const trimmed = bodyText.trim();
+      if (trimmed && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+        parsedJson = JSON.parse(trimmed);
+        isJson = parsedJson !== null && typeof parsedJson === "object";
+      }
+    } catch (_e) {
+      isJson = false;
+    }
+
+    const items = specs.map((spec) => {
+      const headerMatch = spec.match(/^(?:header|h)\s*:\s*(.+)$/i);
+      if (headerMatch) {
+        const expr = headerMatch[1].trim();
+        const eqIdx = expr.indexOf("=");
+        if (eqIdx > 0) {
+          const hk = expr.slice(0, eqIdx).trim().toLowerCase();
+          const hv = expr.slice(eqIdx + 1).trim();
+          const actual = lowerHeaders[hk];
+          const matched =
+            typeof actual === "string" &&
+            actual.toLowerCase().includes(hv.toLowerCase());
+          return {
+            raw: spec,
+            scope: "header",
+            matched,
+            statusLabel: matched ? "포함" : "미포함",
+            detail: matched
+              ? `응답 헤더 '${hk}'에 기대 값 포함`
+              : typeof actual === "string"
+                ? `응답 헤더 '${hk}'에 '${hv}' 미포함`
+                : `응답 헤더 '${hk}' 없음`,
+          };
+        }
+        const hk = expr.toLowerCase();
+        const matched = Object.prototype.hasOwnProperty.call(lowerHeaders, hk);
+        return {
+          raw: spec,
+          scope: "header",
+          matched,
+          statusLabel: matched ? "포함" : "미포함",
+          detail: matched
+            ? `응답 헤더 '${hk}' 존재`
+            : `응답 헤더 '${hk}' 없음`,
+        };
+      }
+
+      const jsonMatch = spec.match(/^(?:json\s*:\s*|\$\.)(.+)$/i);
+      if (jsonMatch) {
+        const pathExpr = jsonMatch[1].trim();
+        if (!isJson) {
+          return {
+            raw: spec,
+            scope: "json",
+            matched: false,
+            statusLabel: "미포함",
+            detail: "응답 본문이 JSON 형식이 아님",
+          };
+        }
+        const res = hasJsonKeyPath(parsedJson, pathExpr);
+        return {
+          raw: spec,
+          scope: "json",
+          matched: res.found,
+          statusLabel: res.found ? "포함" : "미포함",
+          detail: res.found
+            ? `JSON 키 '${pathExpr}' 존재 (${res.type})`
+            : `JSON 키 '${pathExpr}' 없음`,
+        };
+      }
+
+      // Smart plain mode: check JSON key path first if JSON, otherwise body substring
+      if (isJson && /^[A-Za-z0-9_$.-]+$/.test(spec)) {
+        const res = hasJsonKeyPath(parsedJson, spec);
+        if (res.found) {
+          return {
+            raw: spec,
+            scope: "json",
+            matched: true,
+            statusLabel: "포함",
+            detail: `JSON 키 '${spec}' 존재 (${res.type})`,
+          };
+        }
+      }
+
+      const bodyMatched = bodyText.includes(spec);
+      return {
+        raw: spec,
+        scope: "body",
+        matched: bodyMatched,
+        statusLabel: bodyMatched ? "포함" : "미포함",
+        detail: bodyMatched
+          ? "응답 본문에 문자열 포함"
+          : "응답 본문(및 JSON 키)에 미포함",
+      };
+    });
+
+    const passedCount = items.filter((it) => it.matched).length;
+    const failedCount = items.length - passedCount;
+    const allPassed = items.length > 0 && failedCount === 0;
+    const summaryText = !items.length
+      ? "검증 조건 없음"
+      : failedCount === 0
+        ? `기대 검증 ${passedCount}/${items.length} 포함`
+        : `기대 검증 ${passedCount}/${items.length} (미포함 ${failedCount}건)`;
+
+    return {
+      total: items.length,
+      passedCount,
+      failedCount,
+      allPassed,
+      items,
+      summaryText,
+    };
+  }
+
   function tryPrettyBody(raw) {
     const text = String(raw ?? "");
     try {
@@ -1157,6 +1555,78 @@
             <textarea id="api-clone-headers" class="field is-mono" style="min-height:108px;" placeholder="Headers (Key: Value)"></textarea>
           </div>
           <textarea id="api-clone-body" class="field is-mono" style="min-height:110px;" placeholder="Body (GET/HEAD/OPTIONS 전송 시 자동 생략)"></textarea>
+          <details id="api-qa-batch-box" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2);">
+            <summary style="cursor:pointer;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;">
+              <span>🧪 순차 QA 비교 (경로·쿼리 후보 값 / 메서드·헤더 호환성 · 최대 15건)</span>
+              <span id="api-qa-progress-badge" class="badge">대기 중</span>
+            </summary>
+            <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div class="pill-tabs" id="api-qa-mode-tabs">
+                  <button type="button" class="pill-tab is-active" data-qamode="candidate" style="min-height:26px;padding:0 10px;font-size:11.5px;">경로·쿼리 후보 값</button>
+                  <button type="button" class="pill-tab" data-qamode="compat" style="min-height:26px;padding:0 10px;font-size:11.5px;">메서드·헤더 호환성</button>
+                </div>
+                <div style="display:inline-flex;align-items:center;gap:8px;">
+                  <span id="api-qa-count-badge" class="muted" style="font-size:11.5px;">0 / 15개</span>
+                  <label style="display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:11.5px;" title="순차 요청 간 최소 150ms 간격을 유지합니다">
+                    간격(ms)
+                    <input id="api-qa-interval" type="number" class="field is-mono" min="150" max="5000" step="50" value="200" style="width:74px;padding:3px 6px;font-size:11.5px;" />
+                  </label>
+                </div>
+              </div>
+
+              <div id="api-qa-pane-candidate" style="display:flex;flex-direction:column;gap:8px;">
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                  <span class="badge">1. 대상 선택</span>
+                  <select id="api-qa-target-type" class="field" style="width:140px;padding:4px 8px;font-size:12px;">
+                    <option value="path">경로 세그먼트</option>
+                    <option value="query">쿼리 파라미터</option>
+                  </select>
+                  <select id="api-qa-path-index" class="field is-mono" style="min-width:170px;flex:1;padding:4px 8px;font-size:12px;"></select>
+                  <input id="api-qa-query-key" class="field is-mono hidden" list="api-qa-query-keys" style="min-width:170px;flex:1;padding:4px 8px;font-size:12px;" placeholder="쿼리 키 입력 (예: status, id, page)" />
+                  <datalist id="api-qa-query-keys"></datalist>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                  <span class="badge" style="align-self:flex-start;">2. 후보 값 입력 (쉼표 또는 줄바꿈 구분 · 최대 15개)</span>
+                  <textarea id="api-qa-values" class="field is-mono" style="min-height:66px;font-size:12px;" placeholder="예: 1, 2, 3 또는 한 줄에 하나씩 입력 (예: active, pending, archived)"></textarea>
+                </div>
+              </div>
+
+              <div id="api-qa-pane-compat" class="hidden" style="display:flex;flex-direction:column;gap:7px;">
+                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                  <span class="badge">1. HTTP 메서드</span>
+                  ${["GET", "POST", "PUT", "PATCH", "HEAD", "OPTIONS"]
+                    .map(
+                      (m) =>
+                        `<label style="display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-family:var(--font-mono);font-size:11.5px;"><input type="checkbox" data-qa-method="${m}" ${m === "GET" || m === "POST" || m === "OPTIONS" ? "checked" : ""} /> ${m}</label>`,
+                    )
+                    .join("")}
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                  <span class="badge">2. Content-Type</span>
+                  <label style="display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11.5px;"><input type="checkbox" data-qa-ct="" checked /> 원본 유지</label>
+                  <label style="display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-family:var(--font-mono);font-size:11.5px;"><input type="checkbox" data-qa-ct="application/json" /> application/json</label>
+                  <label style="display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-family:var(--font-mono);font-size:11.5px;"><input type="checkbox" data-qa-ct="application/x-www-form-urlencoded" /> form-urlencoded</label>
+                  <label style="display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-family:var(--font-mono);font-size:11.5px;"><input type="checkbox" data-qa-ct="text/plain" /> text/plain</label>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                  <span class="badge">3. 인증 헤더</span>
+                  <label style="display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11.5px;"><input type="checkbox" data-qa-auth="true" checked /> 인증 포함 (Auth)</label>
+                  <label style="display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11.5px;"><input type="checkbox" data-qa-auth="false" /> 인증 제외 (NoAuth)</label>
+                </div>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div id="api-qa-preview" class="muted is-mono" style="font-size:11px;flex:1;min-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                  대상과 조건을 선택하면 실행될 요청 미리보기가 표시됩니다.
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <button type="button" class="btn btn-sm btn-primary" id="btn-api-qa-run">▶ 순차 비교 실행</button>
+                  <button type="button" class="btn btn-sm btn-danger hidden" id="btn-api-qa-stop">■ 중지</button>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div id="api-curl-drawer" class="pane-box hidden anim-panel" style="padding:12px;">
@@ -1262,6 +1732,14 @@
                 <button type="button" class="btn btn-sm" id="btn-api-copy-res">${Icons.svg("copy", "svg-ic-sm")} 복사</button>
               </div>
             </div>
+            <div id="api-expect-bar" style="display:flex;flex-direction:column;gap:6px;padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <span class="badge" title="쉼표로 여러 기대 조건 입력: JSON 키(data.user.id), 본문 문구, 또는 header:content-type=json">✅ 응답 검증</span>
+                <input id="api-expect-input" class="field is-mono" style="flex:1;min-width:180px;padding:4px 8px;min-height:30px;font-size:11.5px;" placeholder="기대 키/문자열 입력 (예: success, data.user.id, header:content-type=json)" />
+                <span id="api-expect-badge" class="badge">미설정</span>
+              </div>
+              <div id="api-expect-results" class="hidden" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;font-size:11px;"></div>
+            </div>
             <pre id="api-res-body" class="code-output"></pre>
             <pre id="api-res-headers" class="code-output hidden"></pre>
             <div id="api-res-compare" class="code-output hidden" style="white-space:normal;font-family:inherit;"></div>
@@ -1288,6 +1766,9 @@
       const resCompareTabBtn = root.querySelector("#tab-api-res-compare");
       const resSecurityEl = root.querySelector("#api-res-security");
       const resSecTabBtn = root.querySelector("#tab-api-res-sec");
+      const expectInputEl = root.querySelector("#api-expect-input");
+      const expectBadgeEl = root.querySelector("#api-expect-badge");
+      const expectResultsEl = root.querySelector("#api-expect-results");
       const statusBadge = root.querySelector("#api-status-badge");
       const sizeBadge = root.querySelector("#api-size-badge");
       const histListEl = root.querySelector("#api-history-list");
@@ -1310,6 +1791,20 @@
       const cloneJsonKeyEl = root.querySelector("#api-clone-json-key");
       const cloneJsonValEl = root.querySelector("#api-clone-json-val");
       const cloneSendBtn = root.querySelector("#btn-api-clone-send");
+      const qaModeTabsEl = root.querySelector("#api-qa-mode-tabs");
+      const qaPaneCandidateEl = root.querySelector("#api-qa-pane-candidate");
+      const qaPaneCompatEl = root.querySelector("#api-qa-pane-compat");
+      const qaTargetTypeEl = root.querySelector("#api-qa-target-type");
+      const qaPathIndexEl = root.querySelector("#api-qa-path-index");
+      const qaQueryKeyEl = root.querySelector("#api-qa-query-key");
+      const qaQueryKeysListEl = root.querySelector("#api-qa-query-keys");
+      const qaIntervalEl = root.querySelector("#api-qa-interval");
+      const qaValuesEl = root.querySelector("#api-qa-values");
+      const qaCountBadgeEl = root.querySelector("#api-qa-count-badge");
+      const qaPreviewEl = root.querySelector("#api-qa-preview");
+      const qaProgressBadgeEl = root.querySelector("#api-qa-progress-badge");
+      const qaRunBtn = root.querySelector("#btn-api-qa-run");
+      const qaStopBtn = root.querySelector("#btn-api-qa-stop");
 
       const sendBtn = root.querySelector("#btn-api-send");
       const aiBtn = root.querySelector("#btn-api-to-ai");
@@ -1327,6 +1822,9 @@
       let activeCompareId = "";
       let selectedSegIndex = -1;
       let activeController = null;
+      let qaBatchMode = "candidate";
+      let qaBatchRunning = false;
+      let qaBatchCancelled = false;
 
       function setAiBtnEmphasis(isError) {
         if (!aiBtn) return;
@@ -1336,6 +1834,82 @@
           ? `${Icons.svg("bot", "svg-ic-sm")} AI 원인 분석`
           : `${Icons.svg("bot", "svg-ic-sm")} AI 분석`;
       }
+
+      function renderExpectationResults(resultObj) {
+        if (!expectBadgeEl || !expectResultsEl) return null;
+        const specText = expectInputEl ? expectInputEl.value : "";
+        const specs = parseExpectationSpecs(specText);
+        if (!specs.length) {
+          expectBadgeEl.className = "badge";
+          expectBadgeEl.textContent = "미설정";
+          expectResultsEl.classList.add("hidden");
+          expectResultsEl.innerHTML = "";
+          return null;
+        }
+        if (!resultObj) {
+          expectBadgeEl.className = "badge";
+          expectBadgeEl.textContent = `조건 ${specs.length}건 대기`;
+          expectResultsEl.classList.add("hidden");
+          expectResultsEl.innerHTML = "";
+          return null;
+        }
+        const ev = evaluateResponseExpectations(resultObj, specs);
+        expectBadgeEl.className = `badge ${ev.failedCount === 0 ? "badge-ok" : "badge-danger"}`;
+        expectBadgeEl.textContent =
+          ev.failedCount === 0
+            ? `${ev.passedCount}/${ev.total} 포함 ✓`
+            : `${ev.passedCount}/${ev.total} · 미포함 ${ev.failedCount}건`;
+
+        const chips = ev.items
+          .map(
+            (it) =>
+              `<span class="badge ${it.matched ? "badge-ok" : "badge-danger"}" title="${App.escapeHtml(it.detail)}">${it.matched ? "✓" : "✗"} ${App.escapeHtml(it.raw)} (${it.statusLabel})</span>`,
+          )
+          .join("");
+        const quickActions =
+          ev.failedCount > 0
+            ? `<span style="margin-left:auto;display:inline-flex;gap:4px;">
+                 <button type="button" class="btn btn-sm" id="btn-api-expect-diff" style="padding:2px 7px;font-size:11px;">Diff 비교</button>
+                 <button type="button" class="btn btn-sm btn-primary" id="btn-api-expect-ai" style="padding:2px 7px;font-size:11px;">AI 원인 분석</button>
+               </span>`
+            : "";
+        expectResultsEl.innerHTML = chips + quickActions;
+        expectResultsEl.classList.remove("hidden");
+
+        expectResultsEl.querySelector("#btn-api-expect-diff")?.addEventListener("click", () => {
+          root.querySelector("#btn-api-to-diff")?.click();
+        });
+        expectResultsEl.querySelector("#btn-api-expect-ai")?.addEventListener("click", () => {
+          if (!lastResponse) return;
+          const missing = ev.items
+            .filter((x) => !x.matched)
+            .map((x) => `- ${x.raw}: ${x.detail}`)
+            .join("\n");
+          const prompt = buildAiAnalysisPrompt({
+            req: lastResponse.req,
+            result: lastResponse.result,
+            error: lastResponse.error,
+            compareSummary: `${ev.summaryText}\n미포함 항목:\n${missing}`,
+          });
+          UI.sendToTool("aiAssistant", {
+            prompt,
+            title: `API 응답 검증 불일치 분석 (${ev.failedCount}건 미포함)`,
+            autoSend: true,
+          });
+        });
+        return ev;
+      }
+
+      expectInputEl?.addEventListener("input", () => {
+        renderExpectationResults(lastResponse?.result || null);
+        if (lastCompareRenderArgs) {
+          renderCompareView(
+            lastCompareRenderArgs.baseSnap,
+            lastCompareRenderArgs.currentReq,
+            lastCompareRenderArgs.currentResult,
+          );
+        }
+      });
 
       function renderSecurityAudit(audit) {
         if (!resSecurityEl) return;
@@ -1582,7 +2156,9 @@
           selectedSegIndex = idx;
           cloneSegValEl.value = segs[idx];
           cloneSegEditorEl?.classList.remove("hidden");
+          if (qaTargetTypeEl) qaTargetTypeEl.value = "path";
           refreshQuickEditors();
+          refreshQaBatchControls();
           cloneSegValEl.focus();
           cloneSegValEl.select();
         };
@@ -1616,8 +2192,205 @@
         selectedSegIndex = -1;
         cloneSegEditorEl?.classList.add("hidden");
         refreshQuickEditors();
+        refreshQaBatchControls();
       });
+      cloneQueryEl?.addEventListener("input", refreshQaBatchControls);
       cloneBodyEl?.addEventListener("input", refreshQuickEditors);
+
+      function buildCurrentCloneDraft() {
+        const baseAuth = baselineSnapshot?.draft || captureCurrentDraft();
+        const includeAuth = cloneAuthChk ? Boolean(cloneAuthChk.checked) : true;
+        return cloneRequestDraft({
+          method: cloneMethodEl.value,
+          url: cloneUrlEl.value.trim(),
+          query: cloneQueryEl.value,
+          headers: cloneHeadersEl.value,
+          contentType: cloneCtEl.value.trim(),
+          bodyType: baseAuth.bodyType,
+          body: cloneBodyEl.value,
+          authType: baseAuth.authType,
+          bearerToken: baseAuth.bearerToken,
+          basicUser: baseAuth.basicUser,
+          basicPass: baseAuth.basicPass,
+          includeAuth,
+        });
+      }
+
+      function readCompatOptions() {
+        const methods = Array.from(
+          root.querySelectorAll("[data-qa-method]:checked"),
+        ).map((el) => el.dataset.qaMethod);
+        const contentTypes = Array.from(
+          root.querySelectorAll("[data-qa-ct]:checked"),
+        ).map((el) => el.dataset.qaCt);
+        const authModes = Array.from(
+          root.querySelectorAll("[data-qa-auth]:checked"),
+        ).map((el) => el.dataset.qaAuth === "true");
+        return {
+          methods,
+          contentTypes: contentTypes.length ? contentTypes : [""],
+          authModes: authModes.length ? authModes : [true],
+          intervalMs: Number(qaIntervalEl?.value || MIN_QA_INTERVAL_MS),
+        };
+      }
+
+      function buildActiveQaPlan() {
+        const draft = buildCurrentCloneDraft();
+        if (qaBatchMode === "compat") {
+          return buildCompatibilityMatrixRequests(
+            draft,
+            readCompatOptions(),
+            App.normalizeUrl,
+          );
+        }
+        return buildCandidateComparisonRequests(
+          draft,
+          {
+            targetType: qaTargetTypeEl?.value === "query" ? "query" : "path",
+            pathIndex: Number(qaPathIndexEl?.value),
+            queryKey: qaQueryKeyEl?.value.trim() || "",
+            values: qaValuesEl?.value || "",
+            intervalMs: Number(qaIntervalEl?.value || MIN_QA_INTERVAL_MS),
+          },
+          App.normalizeUrl,
+        );
+      }
+
+      function refreshQaBatchControls() {
+        if (!qaTargetTypeEl || !qaPathIndexEl || !qaQueryKeyEl) return;
+        qaPaneCandidateEl?.classList.toggle("hidden", qaBatchMode !== "candidate");
+        qaPaneCompatEl?.classList.toggle("hidden", qaBatchMode !== "compat");
+
+        const targetType = qaTargetTypeEl.value === "query" ? "query" : "path";
+        qaPathIndexEl.classList.toggle("hidden", targetType !== "path");
+        qaQueryKeyEl.classList.toggle("hidden", targetType !== "query");
+
+        const segs = extractUrlPathSegments(cloneUrlEl?.value || "");
+        const prevIdx =
+          selectedSegIndex >= 0 && selectedSegIndex < segs.length
+            ? selectedSegIndex
+            : Number(qaPathIndexEl.value);
+        if (!segs.length) {
+          qaPathIndexEl.innerHTML = `<option value="-1">(치환 가능한 경로 세그먼트 없음)</option>`;
+        } else {
+          qaPathIndexEl.innerHTML = segs
+            .map(
+              (seg, i) =>
+                `<option value="${i}">[${i}] /${App.escapeHtml(seg)}</option>`,
+            )
+            .join("");
+          const nextIdx =
+            Number.isInteger(prevIdx) && prevIdx >= 0 && prevIdx < segs.length
+              ? prevIdx
+              : segs.length - 1;
+          qaPathIndexEl.value = String(nextIdx);
+        }
+
+        if (qaQueryKeysListEl) {
+          const keys = new Set();
+          try {
+            const raw = String(cloneUrlEl?.value || "").trim();
+            if (raw) {
+              const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+              u.searchParams.forEach((_v, k) => {
+                if (k) keys.add(k);
+              });
+            }
+          } catch (_e) {}
+          parseKeyValuePairs(cloneQueryEl?.value || "").forEach(([k]) => {
+            if (k) keys.add(k);
+          });
+          qaQueryKeysListEl.innerHTML = Array.from(keys)
+            .map((k) => `<option value="${App.escapeHtml(k)}"></option>`)
+            .join("");
+          if (targetType === "query" && !qaQueryKeyEl.value.trim() && keys.size) {
+            qaQueryKeyEl.value = Array.from(keys)[0];
+          }
+        }
+
+        if (qaBatchMode === "compat") {
+          try {
+            const plan = buildActiveQaPlan();
+            if (qaCountBadgeEl) {
+              qaCountBadgeEl.textContent = plan.truncatedCount
+                ? `${plan.items.length} / ${MAX_QA_CANDIDATES}건 (${plan.truncatedCount}건 초과 생략)`
+                : `${plan.items.length} / ${MAX_QA_CANDIDATES}건`;
+            }
+            if (qaRunBtn && !qaBatchRunning) {
+              qaRunBtn.textContent = `▶ ${plan.items.length}건 호환성 비교 실행`;
+            }
+            if (qaPreviewEl) {
+              const samples = plan.items.slice(0, 3).map((it) => it.label);
+              const extra =
+                plan.items.length > 3 ? ` 외 ${plan.items.length - 3}건` : "";
+              qaPreviewEl.textContent = `미리보기: ${samples.join(" | ")}${extra} (간격 ${plan.intervalMs}ms)`;
+            }
+          } catch (err) {
+            if (qaCountBadgeEl) qaCountBadgeEl.textContent = `0 / ${MAX_QA_CANDIDATES}건`;
+            if (qaRunBtn && !qaBatchRunning) qaRunBtn.textContent = "▶ 호환성 비교 실행";
+            if (qaPreviewEl) qaPreviewEl.textContent = `안내: ${err.message}`;
+          }
+          return;
+        }
+
+        const parsed = parseCandidateValues(
+          qaValuesEl?.value || "",
+          MAX_QA_CANDIDATES,
+        );
+        if (qaCountBadgeEl) {
+          qaCountBadgeEl.textContent = parsed.truncatedCount
+            ? `${parsed.values.length} / ${MAX_QA_CANDIDATES}개 (${parsed.truncatedCount}개 초과 생략)`
+            : `${parsed.values.length} / ${MAX_QA_CANDIDATES}개`;
+        }
+        if (qaRunBtn && !qaBatchRunning) {
+          qaRunBtn.textContent = parsed.values.length
+            ? `▶ ${parsed.values.length}건 순차 비교 실행`
+            : "▶ 순차 비교 실행";
+        }
+        if (qaPreviewEl) {
+          if (!parsed.values.length) {
+            qaPreviewEl.textContent =
+              "대상과 후보 값을 입력하면 실행될 요청 미리보기가 표시됩니다.";
+            return;
+          }
+          try {
+            const plan = buildActiveQaPlan();
+            const samples = plan.items.slice(0, 2).map((it) => {
+              try {
+                const u = new URL(it.request.url);
+                return `${it.request.method} ${u.pathname}${u.search}`;
+              } catch (_e) {
+                return `${it.request.method} ${it.request.url}`;
+              }
+            });
+            const extra =
+              plan.items.length > 2 ? ` 외 ${plan.items.length - 2}건` : "";
+            qaPreviewEl.textContent = `미리보기: ${samples.join(" · ")}${extra} (간격 ${plan.intervalMs}ms)`;
+          } catch (err) {
+            qaPreviewEl.textContent = `안내: ${err.message}`;
+          }
+        }
+      }
+
+      if (qaModeTabsEl) {
+        qaModeTabsEl.onclick = (e) => {
+          const btn = e.target.closest("[data-qamode]");
+          if (!btn) return;
+          qaBatchMode = btn.dataset.qamode === "compat" ? "compat" : "candidate";
+          qaModeTabsEl.querySelectorAll("[data-qamode]").forEach((b) => {
+            b.classList.toggle("is-active", b === btn);
+          });
+          refreshQaBatchControls();
+        };
+      }
+
+      [qaTargetTypeEl, qaPathIndexEl, qaQueryKeyEl, qaIntervalEl, qaValuesEl].forEach(
+        (el) => {
+          el?.addEventListener("input", refreshQaBatchControls);
+          el?.addEventListener("change", refreshQaBatchControls);
+        },
+      );
+      qaPaneCompatEl?.addEventListener("change", refreshQaBatchControls);
 
       function populateCloneEditor(draft) {
         const d = cloneRequestDraft(draft);
@@ -1631,6 +2404,7 @@
         selectedSegIndex = -1;
         cloneSegEditorEl?.classList.add("hidden");
         refreshQuickEditors();
+        refreshQaBatchControls();
       }
 
       function updateBaselineBadge() {
@@ -1824,8 +2598,8 @@
                       <th style="padding:4px 8px;width:28px;">#</th>
                       <th style="padding:4px 8px;">요청</th>
                       <th style="padding:4px 8px;width:96px;">상태</th>
-                      <th style="padding:4px 8px;width:90px;">크기 변화</th>
-                      <th style="padding:4px 8px;width:145px;">동작</th>
+                      <th style="padding:4px 8px;width:130px;">크기 / 변화</th>
+                      <th style="padding:4px 8px;width:148px;">동작</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1837,17 +2611,26 @@
                           const u = new URL(shortPath);
                           shortPath = u.pathname + (u.search || "");
                         } catch (_e) {}
+                        const hd = item.cmp.headerDiff || { added: [], removed: [], changed: [] };
+                        const hdCnt = hd.added.length + hd.removed.length + hd.changed.length;
+                        const activeSpecs = expectInputEl ? parseExpectationSpecs(expectInputEl.value) : [];
+                        const rowExp = activeSpecs.length
+                          ? evaluateResponseExpectations(item.result, activeSpecs)
+                          : null;
                         return `
                         <tr style="border-bottom:1px solid var(--border);${isCur ? "background:rgba(16,185,129,0.14);" : ""}">
                           <td style="padding:4px 8px;color:var(--muted);">${compareHistory.length - idx}</td>
-                          <td style="padding:4px 8px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(item.req?.url || "")}">
+                          <td style="padding:4px 8px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(item.req?.url || "")}">
                             <strong>${App.escapeHtml(item.req?.method || "GET")}</strong> ${App.escapeHtml(shortPath)}
+                            ${item.candidateLabel ? `<span class="badge" style="margin-left:4px;font-size:10px;">${App.escapeHtml(item.candidateLabel)}</span>` : ""}
                             ${item.includeAuth === false ? '<span class="badge badge-warn" style="margin-left:4px;">NoAuth</span>' : ""}
+                            ${hdCnt ? `<span class="badge badge-info" style="margin-left:4px;font-size:10px;" title="응답 헤더 변화 ${hdCnt}건">헤더Δ${hdCnt}</span>` : ""}
+                            ${rowExp ? `<span class="badge ${rowExp.failedCount === 0 ? "badge-ok" : "badge-danger"}" style="margin-left:4px;font-size:10px;" title="${App.escapeHtml(rowExp.summaryText)}">검증 ${rowExp.passedCount}/${rowExp.total}</span>` : ""}
                           </td>
                           <td style="padding:4px 8px;"><span class="badge ${item.cmp.statusChanged ? "badge-warn" : "badge-ok"}">${item.cmp.baselineStatus}→${item.cmp.currentStatus}</span></td>
-                          <td style="padding:4px 8px;">${App.escapeHtml(item.cmp.sizeDeltaLabel)}</td>
+                          <td style="padding:4px 8px;">${formatBytes(item.cmp.currentBytes)} <span class="muted">(${App.escapeHtml(item.cmp.sizeDeltaLabel)})</span></td>
                           <td style="padding:4px 8px;display:flex;gap:4px;">
-                            <button type="button" class="btn btn-sm" data-cmp-view="${item.id}" style="padding:2px 6px;font-size:11px;">보기</button>
+                            <button type="button" class="btn btn-sm" data-cmp-view="${item.id}" style="padding:2px 6px;font-size:11px;">상세</button>
                             <button type="button" class="btn btn-sm" data-cmp-diff="${item.id}" style="padding:2px 6px;font-size:11px;">Diff</button>
                             <button type="button" class="btn btn-sm" data-cmp-ai="${item.id}" style="padding:2px 6px;font-size:11px;">AI</button>
                           </td>
@@ -2451,6 +3234,7 @@
               .map(([k, v]) => `${k}: ${v}`)
               .join("\n");
             renderSecurityAudit(auditApiExchange(req, result));
+            renderExpectationResults(result);
 
             if (!baselineSnapshot || !baselineSnapshot.result) {
               if (lastResponse && lastResponse.result) {
@@ -2484,7 +3268,7 @@
                 cmp: compareApiResponses(baselineSnapshot.result, result),
               };
               compareHistory.unshift(cmpEntry);
-              compareHistory = compareHistory.slice(0, 15);
+              compareHistory = compareHistory.slice(0, 30);
               activeCompareId = cmpEntry.id;
             }
             renderCompareView(baselineSnapshot, req, result);
@@ -2510,6 +3294,185 @@
               activeController = null;
             }
             cloneSendBtn.disabled = false;
+          }
+        };
+      }
+
+      function waitMsWithAbort(ms, signal) {
+        return new Promise((resolve) => {
+          if (signal?.aborted) {
+            resolve();
+            return;
+          }
+          const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, ms);
+          function onAbort() {
+            clearTimeout(timer);
+            resolve();
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+
+      if (qaStopBtn) {
+        qaStopBtn.onclick = () => {
+          qaBatchCancelled = true;
+          if (activeController) {
+            activeController.abort();
+          }
+        };
+      }
+
+      if (qaRunBtn) {
+        qaRunBtn.onclick = async () => {
+          if (qaBatchRunning || activeController) {
+            UI.showToast("이미 진행 중인 요청이 있습니다.", "warn");
+            return;
+          }
+          if (!baselineSnapshot || !baselineSnapshot.result) {
+            if (lastResponse && lastResponse.result) {
+              baselineSnapshot = {
+                draft: captureCurrentDraft(),
+                req: lastResponse.req,
+                result: lastResponse.result,
+              };
+              updateBaselineBadge();
+            } else {
+              UI.showToast(
+                "먼저 기준 요청을 1회 전송해 기준 응답을 만든 뒤 순차 비교를 실행해 주세요.",
+                "warn",
+              );
+              return;
+            }
+          }
+
+          let plan;
+          try {
+            plan = buildActiveQaPlan();
+          } catch (err) {
+            UI.showToast(err.message, "warn");
+            return;
+          }
+
+          qaBatchRunning = true;
+          qaBatchCancelled = false;
+          qaRunBtn.disabled = true;
+          if (cloneSendBtn) cloneSendBtn.disabled = true;
+          qaStopBtn?.classList.remove("hidden");
+          switchResTab("compare");
+
+          const fallbackAuth = cloneAuthChk ? Boolean(cloneAuthChk.checked) : true;
+          let completed = 0;
+
+          try {
+            for (let i = 0; i < plan.items.length; i++) {
+              if (qaBatchCancelled) break;
+              const item = plan.items[i];
+              const itemIncludeAuth =
+                typeof item.includeAuth === "boolean"
+                  ? item.includeAuth
+                  : fallbackAuth;
+              const controller = new AbortController();
+              activeController = controller;
+              if (qaProgressBadgeEl) {
+                qaProgressBadgeEl.className = "badge badge-warn";
+                qaProgressBadgeEl.textContent = `실행 중 ${i + 1}/${plan.items.length}`;
+              }
+              statusBadge.className = "badge badge-warn";
+              statusBadge.textContent = `[QA ${i + 1}/${plan.items.length}] ${item.label} 전송 중...`;
+
+              let result;
+              try {
+                result = await executeSingleRequest(item.request, controller.signal);
+              } catch (err) {
+                if (qaBatchCancelled || controller.signal.aborted) {
+                  break;
+                }
+                result = {
+                  status: 0,
+                  statusText: "Network Error",
+                  headers: {},
+                  body: String(err?.message || "요청 실패"),
+                  elapsed: 0,
+                  via: modeEl.value,
+                };
+              } finally {
+                if (activeController === controller) {
+                  activeController = null;
+                }
+              }
+
+              completed += 1;
+              const cmpEntry = {
+                id: `cmp_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+                at: Date.now(),
+                req: item.request,
+                result,
+                includeAuth: itemIncludeAuth,
+                candidateLabel: item.label,
+                cmp: compareApiResponses(baselineSnapshot.result, result),
+              };
+              compareHistory.unshift(cmpEntry);
+              compareHistory = compareHistory.slice(0, 30);
+              activeCompareId = cmpEntry.id;
+
+              const formattedBody = tryPrettyBody(result.body).pretty;
+              resBodyEl.textContent = formattedBody || "(빈 응답 본문)";
+              resHeadersEl.textContent = Object.entries(result.headers || {})
+                .map(([k, v]) => `${k}: ${v}`)
+                .join("\n");
+              lastResponse = {
+                req: item.request,
+                reqMeta: {
+                  query: item.draft.query,
+                  bodyType: item.draft.bodyType,
+                  authType: item.draft.authType,
+                  mode: modeEl.value,
+                },
+                result,
+                formattedBody,
+                error: result.status === 0 ? result.body : null,
+              };
+              renderCompareView(baselineSnapshot, item.request, result);
+              renderExpectationResults(result);
+
+              if (i < plan.items.length - 1 && !qaBatchCancelled) {
+                const waitCtrl = new AbortController();
+                activeController = waitCtrl;
+                await waitMsWithAbort(plan.intervalMs, waitCtrl.signal);
+                if (activeController === waitCtrl) {
+                  activeController = null;
+                }
+              }
+            }
+
+            const doneText = qaBatchCancelled
+              ? `중지됨 (${completed}/${plan.items.length}건 완료)`
+              : `완료 (${completed}/${plan.items.length}건)`;
+            if (qaProgressBadgeEl) {
+              qaProgressBadgeEl.className = qaBatchCancelled
+                ? "badge badge-warn"
+                : "badge badge-ok";
+              qaProgressBadgeEl.textContent = doneText;
+            }
+            statusBadge.className = qaBatchCancelled
+              ? "badge badge-warn"
+              : "badge badge-ok";
+            statusBadge.textContent = `[QA 순차 비교] ${doneText}`;
+            UI.showToast(
+              `후보 값 순차 비교 ${doneText} — 비교 누적 이력에서 각 행의 [상세], [Diff], [AI]로 확인할 수 있습니다.`,
+              qaBatchCancelled ? "warn" : "ok",
+            );
+          } finally {
+            qaBatchRunning = false;
+            qaBatchCancelled = false;
+            activeController = null;
+            qaRunBtn.disabled = false;
+            if (cloneSendBtn) cloneSendBtn.disabled = false;
+            qaStopBtn?.classList.add("hidden");
+            refreshQaBatchControls();
           }
         };
       }
@@ -2567,6 +3530,7 @@
             .map(([k, v]) => `${k}: ${v}`)
             .join("\n");
           renderSecurityAudit(auditApiExchange(req, result));
+          renderExpectationResults(result);
           if (baselineSnapshot && baselineSnapshot.result) {
             renderCompareView(baselineSnapshot, req, result);
           }
@@ -2855,6 +3819,11 @@
     replaceUrlPathSegment,
     setJsonBodyField,
     composeSingleRequest,
+    parseCandidateValues,
+    buildCandidateComparisonRequests,
+    buildCompatibilityMatrixRequests,
+    parseExpectationSpecs,
+    evaluateResponseExpectations,
     shouldPreferProxy,
     hasMaskedHeaderPlaceholder,
     compareApiResponses,
