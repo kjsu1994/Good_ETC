@@ -1025,6 +1025,55 @@
       renderMemos();
     });
 
+    window.addEventListener("goodetc:browser-clip-memo", (ev) => {
+      const d = ev.detail || {};
+      const title =
+        String(d.title || "웹 클립")
+          .trim()
+          .slice(0, 40) || "웹 클립";
+      const url = String(d.url || "").trim();
+      const text = String(d.text || "").trim();
+      const stamp = new Date().toLocaleString("ko-KR");
+      const body = [
+        `# ${title}`,
+        url ? `> 출처: ${url}` : "",
+        `> 저장 시각: ${stamp}`,
+        "",
+        text || "(본문 내용 없음)",
+      ]
+        .filter((line) => line !== "")
+        .join("\n");
+      const notes = loadMemos();
+      const next = {
+        id: `memo_${Date.now()}`,
+        title: `✂ ${title}`,
+        content: body,
+      };
+      notes.unshift(next);
+      saveMemos(notes, next.id);
+      renderMemos();
+      UI.showToast(`'${title}' 웹 클립을 메모에 저장했습니다.`, "success");
+    });
+
+    window.addEventListener("goodetc:browser-ai-summarize", (ev) => {
+      const d = ev.detail || {};
+      const title = String(d.title || "웹 페이지").trim();
+      const url = String(d.url || "").trim();
+      const text = String(d.text || "")
+        .trim()
+        .slice(0, 4500);
+      const navBtn = document.querySelector('[data-view="ollama"]');
+      navBtn?.click();
+      setTimeout(() => {
+        const inputEl = document.getElementById("ai-input");
+        const sendBtn = document.getElementById("btn-ai-send");
+        if (!inputEl) return;
+        inputEl.value = `다음 웹 페이지 내용을 한국어로 핵심 3줄 요약하고 중요한 포인트가 있으면 불릿으로 정리해줘.\n\n제목: ${title}\nURL: ${url}\n\n내용:\n${text}`;
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        sendBtn?.click();
+      }, 180);
+    });
+
     const wideBtn = document.getElementById("btn-memo-wide");
     const focusBtn = document.getElementById("btn-memo-focus");
     wideBtn?.addEventListener("click", () => {

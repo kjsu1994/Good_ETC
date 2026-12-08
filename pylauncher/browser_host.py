@@ -14,6 +14,7 @@ full compatibility while eliminating Chrome's background bloat via:
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import ctypes
 import ctypes.wintypes as wintypes
@@ -938,6 +939,10 @@ class BrowserTab:
     rect_w: int = 0
     close_x: int = 0
     media_items: list[dict[str, str]] = field(default_factory=list)
+    force_dark: bool = False
+    copy_unlocked: bool = False
+    auto_refresh_sec: int = 0
+    next_refresh_at: float = 0.0
 
 
 def run_browser_host(
@@ -993,6 +998,8 @@ def run_browser_host(
         BorderStyle,
         Button,
         Clipboard,
+        ComboBox,
+        ComboBoxStyle,
         ContextMenuStrip,
         Cursors,
         DialogResult,
@@ -1014,6 +1021,8 @@ def run_browser_host(
         ToolTip,
     )
     from Microsoft.Web.WebView2.Core import (  # type: ignore
+        CoreWebView2CapturePreviewImageFormat,
+        CoreWebView2ContextMenuItemKind,
         CoreWebView2Environment,
         CoreWebView2EnvironmentOptions,
         CoreWebView2WebResourceContext,
@@ -1227,6 +1236,10 @@ def run_browser_host(
             self._favicon_bitmaps: dict[str, Any] = {}
             self._favicon_fetching: set[str] = set()
             self._download_dir: Path = self._load_download_dir()
+            self._global_zoom: float = self._load_zoom_factor()
+            self._syncing_zoom: bool = False
+            self._always_on_top: bool = False
+            self._opacity_pct: int = 100
             self._vault = PasswordVault()
             self._pending_cred: Optional[dict[str, str]] = None
 
@@ -1249,7 +1262,7 @@ def run_browser_host(
 
             # Periodic timers (all on UI thread via WinForms Timer)
             self._sleep_timer = WinTimer()
-            self._sleep_timer.Interval = 20000
+            self._sleep_timer.Interval = 5000
             self._sleep_timer.Tick += self._on_sleep_tick
             self._sleep_timer.Start()
 
@@ -1296,6 +1309,7 @@ def run_browser_host(
             self._omni_box = DoubleBufferedPanel()
             self._omni_box.Height = 30
             self._omni_box.Paint += self._paint_omni_box
+            self._omni_box.MouseDown += self._on_omni_box_mouse_down
 
             self._omni_input = TextBox()
             self._omni_input.BorderStyle = getattr(BorderStyle, "None")
@@ -1308,16 +1322,18 @@ def run_browser_host(
             self._omni_box.Controls.Add(self._omni_input)
 
             self._btn_fav = PillIconButton("☆", self._add_current_to_favorites, width_px=30)
-            self._btn_key = PillIconButton("🔑", self._open_password_manager, width_px=30)
+            self._btn_fav.MouseDown += self._on_fav_btn_mouse_down
             self._btn_adblock = PillIconButton(
                 "🛡", self._toggle_adblock, width_px=32, pill=True
             )
             self._btn_ram = PillIconButton(
-                "🧹 ...", self._sweep_memory, width_px=86, pill=True, font_size=8.2
+                "🧹 ...", self._sweep_memory, width_px=84, pill=True, font_size=8.2
             )
-            self._btn_incog = PillIconButton("🕵", self._open_incognito_tab, width_px=30)
             self._btn_media = PillIconButton(
                 "🎬", self._open_media_downloader, width_px=42, pill=True, font_size=8.4
+            )
+            self._btn_studio = PillIconButton(
+                "⚡", self._open_studio_hub, width_px=32, pill=True, font_size=9.2
             )
             self._btn_dl = PillIconButton("↓", self._open_downloads, width_px=30)
 
@@ -1327,19 +1343,17 @@ def run_browser_host(
             self._tooltip.SetToolTip(self._btn_home, "Good ETC 홈 탭 (Ctrl+1)")
             self._tooltip.SetToolTip(self._btn_fav, "Good ETC 즐겨찾기에 추가")
             self._tooltip.SetToolTip(
-                self._btn_key, "저장된 비밀번호 관리 (Windows DPAPI 암호화)"
-            )
-            self._tooltip.SetToolTip(
                 self._btn_adblock, "광고·트래커 및 강제 리다이렉트 차단 ON/OFF"
             )
             self._tooltip.SetToolTip(
                 self._btn_ram, "원클릭 메모리 정리 (비활성 탭 즉시 절전)"
             )
             self._tooltip.SetToolTip(
-                self._btn_incog, "시크릿 탭 열기 (Ctrl+Shift+N · 기록/쿠키 미저장)"
+                self._btn_media, "페이지 영상 감지 · PIP · 4배속 · 다운로드"
             )
             self._tooltip.SetToolTip(
-                self._btn_media, "페이지 영상 감지 및 다운로드 (MP4 · HLS · 유튜브/SNS)"
+                self._btn_studio,
+                "Good ETC 스튜디오 도구 (항상 위 · 투명도 · 전체 캡처/PDF · 메모/AI · 다크 · 비밀번호 · 시크릿)",
             )
             self._tooltip.SetToolTip(self._btn_dl, "다운로드 목록 / 저장 경로 변경")
 
@@ -1350,11 +1364,10 @@ def run_browser_host(
                 self._btn_home,
                 self._omni_box,
                 self._btn_fav,
-                self._btn_key,
                 self._btn_adblock,
                 self._btn_ram,
-                self._btn_incog,
                 self._btn_media,
+                self._btn_studio,
                 self._btn_dl,
             ):
                 self._nav_bar.Controls.Add(ctrl)
@@ -1429,6 +1442,29 @@ def run_browser_host(
             self._mi_sleep.Click += lambda _s, _e: self._suspend_tab_by_id(self._ctx_tab_id)
             self._mi_mute = ToolStripMenuItem("탭 소리 끄기 / 켜기")
             self._mi_mute.Click += lambda _s, _e: self._toggle_mute_tab(self._ctx_tab_id)
+
+            self._mi_auto_refresh = ToolStripMenuItem("자동 새로고침 감시")
+            for label_ar, sec_ar in (
+                ("끄기", 0),
+                ("30초마다", 30),
+                ("1분마다", 60),
+                ("5분마다", 300),
+            ):
+                sub_mi = ToolStripMenuItem(label_ar)
+                sub_mi.Click += lambda _s, _e, _sec=sec_ar: self._set_tab_auto_refresh(
+                    self._ctx_tab_id, _sec
+                )
+                self._mi_auto_refresh.DropDownItems.Add(sub_mi)
+
+            self._mi_force_dark = ToolStripMenuItem("강제 다크모드 ON/OFF")
+            self._mi_force_dark.Click += lambda _s, _e: self._toggle_force_dark(
+                self._find_tab(self._ctx_tab_id)
+            )
+            self._mi_pdf = ToolStripMenuItem("이 탭 PDF로 저장")
+            self._mi_pdf.Click += lambda _s, _e: self._save_tab_pdf(
+                self._find_tab(self._ctx_tab_id)
+            )
+
             self._mi_reload = ToolStripMenuItem("새로고침")
             self._mi_reload.Click += lambda _s, _e: self._reload_tab_by_id(self._ctx_tab_id)
             self._mi_dup = ToolStripMenuItem("탭 복제")
@@ -1443,6 +1479,10 @@ def run_browser_host(
             for item in (
                 self._mi_sleep,
                 self._mi_mute,
+                self._mi_auto_refresh,
+                self._mi_force_dark,
+                self._mi_pdf,
+                ToolStripSeparator(),
                 self._mi_reload,
                 self._mi_dup,
                 self._mi_close_others,
@@ -1462,11 +1502,10 @@ def run_browser_host(
 
             right_btns = (
                 self._btn_dl,
+                self._btn_studio,
                 self._btn_media,
-                self._btn_incog,
                 self._btn_ram,
                 self._btn_adblock,
-                self._btn_key,
                 self._btn_fav,
             )
             rx = w - 10
@@ -1479,8 +1518,9 @@ def run_browser_host(
             omni_w = max(160, right_start - left_end)
             self._omni_box.Location = Point(left_end, 6)
             self._omni_box.Size = Size(omni_w, 30)
+            zoom_reserve = 48 if abs(self._global_zoom - 1.0) >= 0.01 else 12
             self._omni_input.Location = Point(30, 6)
-            self._omni_input.Size = Size(max(100, omni_w - 42), 20)
+            self._omni_input.Size = Size(max(100, omni_w - 30 - zoom_reserve), 20)
 
         def _apply_theme(self, theme_name: str) -> None:
             self._theme = "light" if theme_name == "light" else "dark"
@@ -1501,11 +1541,10 @@ def run_browser_host(
                 self._btn_reload,
                 self._btn_home,
                 self._btn_fav,
-                self._btn_key,
                 self._btn_adblock,
                 self._btn_ram,
-                self._btn_incog,
                 self._btn_media,
+                self._btn_studio,
                 self._btn_dl,
                 self._cred_btn_accept,
                 self._cred_btn_dismiss,
@@ -1597,6 +1636,8 @@ def run_browser_host(
                 prefix = ""
                 if tab.incognito:
                     prefix = "◈ "
+                elif tab.auto_refresh_sec > 0:
+                    prefix = "↻ "
                 elif tab.suspended:
                     prefix = "☾ "
                 elif tab.muted:
@@ -1723,6 +1764,29 @@ def run_browser_host(
                 RectangleF(7.0, 0.0, 20.0, float(self._omni_box.Height)),
                 sf,
             )
+
+            # Live global zoom % pill on right side of omnibox when zoom != 100%
+            if abs(self._global_zoom - 1.0) >= 0.01:
+                pct = int(round(self._global_zoom * 100))
+                z_rect = Rectangle(self._omni_box.Width - 46, 4, 40, 22)
+                with rounded_path(z_rect, 10) as zp:
+                    g.FillPath(SolidBrush(rgb("accent_soft", self._theme)), zp)
+                zsf = StringFormat()
+                zsf.Alignment = StringAlignment.Center
+                zsf.LineAlignment = StringAlignment.Center
+                g.DrawString(
+                    f"{pct}%",
+                    self._font_small,
+                    SolidBrush(rgb("accent", self._theme)),
+                    RectangleF(float(z_rect.X), float(z_rect.Y), float(z_rect.Width), float(z_rect.Height)),
+                    zsf,
+                )
+
+        def _on_omni_box_mouse_down(self, _s: Any, e: Any) -> None:
+            if abs(self._global_zoom - 1.0) >= 0.01 and e.X >= self._omni_box.Width - 48:
+                self._set_global_zoom(1.0)
+                return
+            self._omni_input.Focus()
 
         def _paint_progress(self, _s: Any, e: Any) -> None:
             g = e.Graphics
@@ -1875,6 +1939,23 @@ def run_browser_host(
                 settings.AreBrowserAcceleratorKeysEnabled = True
                 settings.IsStatusBarEnabled = False
                 settings.IsZoomControlEnabled = True
+                # Apply global zoom factor to every new tab & sync Ctrl+Scroll across all tabs
+                try:
+                    if abs(self._global_zoom - 1.0) >= 0.01:
+                        tab.webview.ZoomFactor = float(self._global_zoom)
+                    tab.webview.ZoomFactorChanged += (
+                        lambda s, ev, _t=tab: self._on_tab_zoom_changed(_t)
+                    )
+                except Exception:
+                    pass
+                # Native webpage right-click context menu integration
+                if not tab.pinned:
+                    try:
+                        core.ContextMenuRequested += (
+                            lambda s, ev, _t=tab: self._on_web_context_menu(_t, ev)
+                        )
+                    except Exception:
+                        pass
                 # Native lightweight password autosave & autofill (ON for normal tabs, OFF for Incognito)
                 try:
                     allow_save = not tab.incognito
@@ -3061,6 +3142,527 @@ def run_browser_host(
                 self._btn_dl, f"다운로드 관리 / 경로 변경 (현재: {new_dir})"
             )
 
+        def _load_zoom_factor(self) -> float:
+            try:
+                p = self._prefs_path()
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8")) or {}
+                    val = float(data.get("zoom_factor", 1.0))
+                    return max(0.5, min(2.5, round(val, 2)))
+            except Exception:
+                pass
+            return 1.0
+
+        def _save_zoom_factor(self, factor: float) -> None:
+            try:
+                p = self._prefs_path()
+                data = {}
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8")) or {}
+                data["zoom_factor"] = round(float(factor), 2)
+                p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+        def _set_global_zoom(self, factor: float, *, show_toast: bool = True) -> None:
+            clamped = max(0.5, min(2.5, round(float(factor), 2)))
+            self._global_zoom = clamped
+            self._save_zoom_factor(clamped)
+            self._syncing_zoom = True
+            try:
+                for t in self._tabs:
+                    if t.webview is not None:
+                        try:
+                            if abs(float(t.webview.ZoomFactor) - clamped) >= 0.005:
+                                t.webview.ZoomFactor = float(clamped)
+                        except Exception:
+                            pass
+            finally:
+                self._syncing_zoom = False
+            self._layout_nav_bar(None, None)
+            self._omni_box.Invalidate()
+            if show_toast:
+                pct = int(round(clamped * 100))
+                hint = " (Ctrl+0 초기화)" if pct != 100 else ""
+                self._show_toast(f"🔍 전체 화면 배율: {pct}%{hint}", 1.8)
+
+        def _on_tab_zoom_changed(self, tab: BrowserTab) -> None:
+            if self._syncing_zoom or not tab.webview:
+                return
+            try:
+                new_z = round(float(tab.webview.ZoomFactor), 2)
+            except Exception:
+                return
+            if abs(new_z - self._global_zoom) < 0.005:
+                return
+            self._set_global_zoom(new_z, show_toast=True)
+
+        # ---- Native Webpage Right-Click Context Menu ----
+        def _on_web_context_menu(self, tab: BrowserTab, ev: Any) -> None:
+            if not self._env or not tab.core:
+                return
+            try:
+                target = ev.ContextMenuTarget
+                sel_text = ""
+                try:
+                    if getattr(target, "HasSelection", False):
+                        sel_text = str(getattr(target, "SelectionText", "") or "").strip()
+                except Exception:
+                    sel_text = ""
+
+                items = ev.MenuItems
+
+                def _mk_cmd(label: str, cb: Callable[[], None]) -> Any:
+                    mi = self._env.CreateContextMenuItem(
+                        label, None, CoreWebView2ContextMenuItemKind.Command
+                    )
+                    mi.CustomItemSelected += lambda _s, _e: cb()
+                    return mi
+
+                def _mk_sep() -> Any:
+                    return self._env.CreateContextMenuItem(
+                        "", None, CoreWebView2ContextMenuItemKind.Separator
+                    )
+
+                insert_at = 0
+                if sel_text:
+                    items.Insert(
+                        insert_at,
+                        _mk_cmd(
+                            "✂ 선택한 내용 → Good ETC 메모 저장",
+                            lambda _txt=sel_text: self._clip_to_memo(tab, selected_text=_txt),
+                        ),
+                    )
+                    insert_at += 1
+                    items.Insert(
+                        insert_at,
+                        _mk_cmd(
+                            "✨ 선택한 내용 → Good ETC AI 요약",
+                            lambda _txt=sel_text: self._summarize_with_ai(tab, selected_text=_txt),
+                        ),
+                    )
+                    insert_at += 1
+                    items.Insert(insert_at, _mk_sep())
+                    insert_at += 1
+
+                sub = self._env.CreateContextMenuItem(
+                    "✦ Good ETC 스튜디오 도구",
+                    None,
+                    CoreWebView2ContextMenuItemKind.Submenu,
+                )
+                sub_items = sub.Children
+                sub_items.Add(
+                    _mk_cmd(
+                        "📸 현재 화면 캡처 (클립보드 복사)",
+                        lambda: self._capture_viewport_clipboard(tab),
+                    )
+                )
+                sub_items.Add(
+                    _mk_cmd(
+                        "📸 스크롤 전체 페이지 캡처 (PNG)",
+                        lambda: self._capture_full_page_png(tab),
+                    )
+                )
+                sub_items.Add(
+                    _mk_cmd("📄 이 페이지 PDF로 저장", lambda: self._save_tab_pdf(tab))
+                )
+                sub_items.Add(_mk_sep())
+                sub_items.Add(
+                    _mk_cmd(
+                        "✂ 이 페이지 → Good ETC 메모 클립",
+                        lambda: self._clip_to_memo(tab),
+                    )
+                )
+                sub_items.Add(
+                    _mk_cmd(
+                        "✨ 이 페이지 → Good ETC AI 3줄 요약",
+                        lambda: self._summarize_with_ai(tab),
+                    )
+                )
+                sub_items.Add(_mk_sep())
+                dark_lbl = (
+                    "🌙 강제 다크모드 끄기" if tab.force_dark else "🌙 강제 다크모드 켜기"
+                )
+                sub_items.Add(_mk_cmd(dark_lbl, lambda: self._toggle_force_dark(tab)))
+                copy_lbl = (
+                    "🔓 복사·우클릭 방지 해제 (적용됨)"
+                    if tab.copy_unlocked
+                    else "🔓 복사·우클릭 방지 해제"
+                )
+                sub_items.Add(_mk_cmd(copy_lbl, lambda: self._toggle_copy_unlock(tab)))
+                sub_items.Add(
+                    _mk_cmd(
+                        "🎬 영상 PIP · 4배속 · 다운로드...",
+                        lambda: self._open_media_downloader(),
+                    )
+                )
+                items.Insert(insert_at, sub)
+                items.Insert(insert_at + 1, _mk_sep())
+            except Exception:
+                pass
+
+        # ---- Studio Power Hub (⚡) & Exclusive Browser Features ----
+        def _open_studio_hub(self) -> None:
+            tab = self._active_tab()
+            is_web = bool(tab and not tab.pinned and tab.core)
+            menu = ContextMenuStrip()
+
+            mi_top = ToolStripMenuItem(
+                f"{'✓ ' if self._always_on_top else ''}📌 항상 위 고정 (Ctrl+Shift+P)"
+            )
+            mi_top.Click += lambda _s, _e: self._toggle_always_on_top()
+            menu.Items.Add(mi_top)
+
+            mi_op = ToolStripMenuItem(f"🪟 창 투명도 (현재 {self._opacity_pct}%)")
+            for pct in (100, 90, 80, 70):
+                sub = ToolStripMenuItem(
+                    f"{'✓ ' if self._opacity_pct == pct else ''}{pct}%"
+                    + (" (불투명)" if pct == 100 else "")
+                )
+                sub.Click += lambda _s, _e, _p=pct: self._set_opacity(_p)
+                mi_op.DropDownItems.Add(sub)
+            menu.Items.Add(mi_op)
+
+            cur_zoom_pct = int(round(self._global_zoom * 100))
+            mi_zoom = ToolStripMenuItem(
+                f"🔍 전체 화면 배율: {cur_zoom_pct}% (클릭 시 100% 초기화)"
+            )
+            mi_zoom.Click += lambda _s, _e: self._set_global_zoom(1.0)
+            menu.Items.Add(mi_zoom)
+
+            mi_bbar = ToolStripMenuItem(
+                f"{'✓ ' if self._bookmarks_bar.Visible else ''}☆ 즐겨찾기 바 표시 (Ctrl+Shift+B)"
+            )
+            mi_bbar.Click += lambda _s, _e: self._toggle_bookmarks_bar()
+            menu.Items.Add(mi_bbar)
+
+            menu.Items.Add(ToolStripSeparator())
+
+            mi_cap_view = ToolStripMenuItem("📸 현재 화면 캡처 (클립보드 복사)")
+            mi_cap_view.Enabled = bool(tab and tab.core)
+            mi_cap_view.Click += lambda _s, _e: self._capture_viewport_clipboard(tab)
+            menu.Items.Add(mi_cap_view)
+
+            mi_cap_full = ToolStripMenuItem("📸 스크롤 전체 페이지 캡처 (PNG 저장)")
+            mi_cap_full.Enabled = bool(tab and tab.core)
+            mi_cap_full.Click += lambda _s, _e: self._capture_full_page_png(tab)
+            menu.Items.Add(mi_cap_full)
+
+            mi_pdf = ToolStripMenuItem("📄 현재 페이지 PDF로 저장")
+            mi_pdf.Enabled = bool(tab and tab.core)
+            mi_pdf.Click += lambda _s, _e: self._save_tab_pdf(tab)
+            menu.Items.Add(mi_pdf)
+
+            menu.Items.Add(ToolStripSeparator())
+
+            mi_memo = ToolStripMenuItem("✂ 현재 페이지 → Good ETC 메모 클립")
+            mi_memo.Enabled = is_web
+            mi_memo.Click += lambda _s, _e: self._clip_to_memo(tab)
+            menu.Items.Add(mi_memo)
+
+            mi_ai = ToolStripMenuItem("✨ 현재 페이지 → Good ETC AI 3줄 요약")
+            mi_ai.Enabled = is_web
+            mi_ai.Click += lambda _s, _e: self._summarize_with_ai(tab)
+            menu.Items.Add(mi_ai)
+
+            menu.Items.Add(ToolStripSeparator())
+
+            mi_dark = ToolStripMenuItem(
+                f"{'✓ ' if (tab and tab.force_dark) else ''}🌙 이 탭 강제 다크모드"
+            )
+            mi_dark.Enabled = is_web
+            mi_dark.Click += lambda _s, _e: self._toggle_force_dark(tab)
+            menu.Items.Add(mi_dark)
+
+            mi_copy = ToolStripMenuItem(
+                f"{'✓ ' if (tab and tab.copy_unlocked) else ''}🔓 복사·우클릭 방지 해제"
+            )
+            mi_copy.Enabled = is_web
+            mi_copy.Click += lambda _s, _e: self._toggle_copy_unlock(tab)
+            menu.Items.Add(mi_copy)
+
+            menu.Items.Add(ToolStripSeparator())
+
+            mi_incog = ToolStripMenuItem("🕵 시크릿 탭 열기 (Ctrl+Shift+N)")
+            mi_incog.Click += lambda _s, _e: self._open_incognito_tab()
+            menu.Items.Add(mi_incog)
+
+            mi_pw = ToolStripMenuItem("🔑 저장된 비밀번호 관리 (DPAPI)")
+            mi_pw.Click += lambda _s, _e: self._open_password_manager()
+            menu.Items.Add(mi_pw)
+
+            menu.Show(self._btn_studio, Point(0, self._btn_studio.Height))
+
+        def _toggle_bookmarks_bar(self) -> None:
+            self._bookmarks_bar.Visible = not self._bookmarks_bar.Visible
+            self._show_toast(
+                "☆ 즐겨찾기 바 표시됨"
+                if self._bookmarks_bar.Visible
+                else "☆ 즐겨찾기 바 숨김 (☆ 우클릭 또는 Ctrl+Shift+B로 다시 표시)"
+            )
+
+        def _on_fav_btn_mouse_down(self, _s: Any, e: Any) -> None:
+            if e.Button != MouseButtons.Right:
+                return
+            menu = ContextMenuStrip()
+            mi_bar = ToolStripMenuItem(
+                "✓ 즐겨찾기 바 숨기기 (Ctrl+Shift+B)"
+                if self._bookmarks_bar.Visible
+                else "☆ 즐겨찾기 바 다시 보이기 (Ctrl+Shift+B)"
+            )
+            mi_bar.Click += lambda _ms, _me: self._toggle_bookmarks_bar()
+            mi_add = ToolStripMenuItem("새 즐겨찾기 직접 추가...")
+            mi_add.Click += lambda _ms, _me: self._open_bookmark_editor(None)
+            menu.Items.Add(mi_bar)
+            menu.Items.Add(ToolStripSeparator())
+            menu.Items.Add(mi_add)
+            menu.Show(self._btn_fav, Point(0, self._btn_fav.Height))
+
+        def _toggle_always_on_top(self) -> None:
+            self._always_on_top = not self._always_on_top
+            self.TopMost = self._always_on_top
+            self._sync_nav_buttons()
+            self._show_toast(
+                "📌 항상 위 고정 ON (Ctrl+Shift+P로 해제)"
+                if self._always_on_top
+                else "📌 항상 위 고정 해제"
+            )
+
+        def _set_opacity(self, pct: int) -> None:
+            clamped = max(50, min(100, int(pct)))
+            self._opacity_pct = clamped
+            self.Opacity = clamped / 100.0
+            self._sync_nav_buttons()
+            self._show_toast(f"🪟 창 투명도 {clamped}% 적용")
+
+        def _capture_viewport_clipboard(self, tab: Optional[BrowserTab]) -> None:
+            if not tab or not tab.core:
+                return
+            try:
+                ms = MemoryStream()
+                task = tab.core.CapturePreviewAsync(
+                    CoreWebView2CapturePreviewImageFormat.Png, ms
+                )
+                awaiter = task.GetAwaiter()
+
+                def _on_done() -> None:
+                    try:
+                        awaiter.GetResult()
+                        ms.Position = 0
+                        img = Image.FromStream(ms)
+                        Clipboard.SetImage(img)
+                        img.Dispose()
+                        ms.Dispose()
+                        self._show_toast("📸 현재 화면을 클립보드에 복사했습니다 (Ctrl+V 붙여넣기)", 2.8)
+                    except Exception as exc:
+                        self._show_toast(f"캡처 실패: {exc}")
+
+                awaiter.OnCompleted(System.Action(_on_done))
+            except Exception as exc:
+                self._show_toast(f"캡처 오류: {exc}")
+
+        def _capture_full_page_png(self, tab: Optional[BrowserTab]) -> None:
+            if not tab or not tab.core:
+                return
+            self._show_toast("📸 스크롤 전체 페이지 캡처 중...", 2.0)
+            try:
+                params = json.dumps(
+                    {
+                        "format": "png",
+                        "captureBeyondViewport": True,
+                        "fromSurface": True,
+                    }
+                )
+                task = tab.core.CallDevToolsProtocolMethodAsync(
+                    "Page.captureScreenshot", params
+                )
+                awaiter = task.GetAwaiter()
+
+                def _on_done() -> None:
+                    try:
+                        raw_json = str(awaiter.GetResult() or "")
+                        parsed = json.loads(raw_json)
+                        b64_data = str(parsed.get("data") or "")
+                        if not b64_data:
+                            self._show_toast("전체 캡처 데이터를 받지 못했습니다.")
+                            return
+                        png_bytes = base64.b64decode(b64_data)
+                        safe_title = re.sub(
+                            r'[\\/:*?"<>|\r\n\t]+', "_", (tab.title or "page")
+                        ).strip(" ._")[:45] or "page"
+                        fname = f"{safe_title}_full_{time.strftime('%Y%m%d_%H%M%S')}.png"
+                        out_path = self._get_download_dir() / fname
+                        out_path.write_bytes(png_bytes)
+                        self._show_toast(f"📸 전체 페이지 저장 완료: {fname}", 3.5)
+                    except Exception as exc:
+                        self._show_toast(f"전체 캡처 실패: {exc}")
+
+                awaiter.OnCompleted(System.Action(_on_done))
+            except Exception as exc:
+                self._show_toast(f"전체 캡처 오류: {exc}")
+
+        def _save_tab_pdf(self, tab: Optional[BrowserTab]) -> None:
+            if not tab or not tab.core:
+                return
+            try:
+                safe_title = re.sub(
+                    r'[\\/:*?"<>|\r\n\t]+', "_", (tab.title or "page")
+                ).strip(" ._")[:45] or "page"
+                fname = f"{safe_title}_{time.strftime('%Y%m%d_%H%M%S')}.pdf"
+                out_path = self._get_download_dir() / fname
+                task = tab.core.PrintToPdfAsync(str(out_path), None)
+                awaiter = task.GetAwaiter()
+
+                def _on_done() -> None:
+                    try:
+                        ok = bool(awaiter.GetResult())
+                        if ok:
+                            self._show_toast(f"📄 PDF 저장 완료: {fname}", 3.5)
+                        else:
+                            self._show_toast("PDF 저장에 실패했습니다.")
+                    except Exception as exc:
+                        self._show_toast(f"PDF 저장 오류: {exc}")
+
+                awaiter.OnCompleted(System.Action(_on_done))
+            except Exception as exc:
+                self._show_toast(f"PDF 저장 오류: {exc}")
+
+        def _extract_page_text_and_dispatch(
+            self,
+            tab: Optional[BrowserTab],
+            event_name: str,
+            *,
+            selected_text: str = "",
+            toast_msg: str = "",
+            focus_home: bool = True,
+        ) -> None:
+            if not tab or not tab.core:
+                return
+            title = tab.title or _extract_host(tab.url) or "웹 페이지"
+            url = tab.url or ""
+            if selected_text.strip():
+                self._dispatch_home_event(
+                    event_name,
+                    {"title": title, "url": url, "text": selected_text.strip()[:6000]},
+                )
+                if focus_home:
+                    self._focus_home_tab()
+                if toast_msg:
+                    self._show_toast(toast_msg, 3.0)
+                return
+
+            js = (
+                "(() => {"
+                "  const sel = (window.getSelection && window.getSelection().toString() || '').trim();"
+                "  if (sel) return sel.slice(0, 6000);"
+                "  const root = document.querySelector('article, main') || document.body;"
+                "  return (root && root.innerText ? root.innerText : '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 6000);"
+                "})()"
+            )
+            try:
+                task = tab.core.ExecuteScriptAsync(js)
+                awaiter = task.GetAwaiter()
+
+                def _on_done() -> None:
+                    try:
+                        raw = str(awaiter.GetResult() or "")
+                        extracted = json.loads(raw) if raw else ""
+                        text_str = str(extracted or "").strip()
+                        self._dispatch_home_event(
+                            event_name,
+                            {"title": title, "url": url, "text": text_str[:6000]},
+                        )
+                        if focus_home:
+                            self._focus_home_tab()
+                        if toast_msg:
+                            self._show_toast(toast_msg, 3.0)
+                    except Exception as exc:
+                        self._show_toast(f"텍스트 추출 오류: {exc}")
+
+                awaiter.OnCompleted(System.Action(_on_done))
+            except Exception:
+                pass
+
+        def _clip_to_memo(
+            self, tab: Optional[BrowserTab], *, selected_text: str = ""
+        ) -> None:
+            self._extract_page_text_and_dispatch(
+                tab,
+                "goodetc:browser-clip-memo",
+                selected_text=selected_text,
+                toast_msg="✂ Good ETC 메모에 저장했습니다!",
+                focus_home=False,
+            )
+
+        def _summarize_with_ai(
+            self, tab: Optional[BrowserTab], *, selected_text: str = ""
+        ) -> None:
+            self._extract_page_text_and_dispatch(
+                tab,
+                "goodetc:browser-ai-summarize",
+                selected_text=selected_text,
+                toast_msg="✨ Good ETC AI 어시스턴트로 요약 요청 중...",
+                focus_home=True,
+            )
+
+        def _toggle_force_dark(self, tab: Optional[BrowserTab]) -> None:
+            if not tab or tab.pinned or not tab.core:
+                return
+            tab.force_dark = not tab.force_dark
+            try:
+                params = json.dumps({"enabled": tab.force_dark})
+                tab.core.CallDevToolsProtocolMethodAsync(
+                    "Emulation.setAutoDarkModeOverride", params
+                )
+            except Exception:
+                pass
+            self._sync_nav_buttons()
+            self._show_toast(
+                "🌙 이 탭 강제 다크모드 ON" if tab.force_dark else "🌙 강제 다크모드 OFF"
+            )
+
+        def _toggle_copy_unlock(self, tab: Optional[BrowserTab]) -> None:
+            if not tab or tab.pinned or not tab.core:
+                return
+            tab.copy_unlocked = True
+            unlock_js = r"""
+(() => {
+  let st = document.getElementById('__goodetc_unlock_css');
+  if (!st) {
+    st = document.createElement('style');
+    st.id = '__goodetc_unlock_css';
+    st.textContent = '* { user-select: text !important; -webkit-user-select: text !important; }';
+    document.head && document.head.appendChild(st);
+  }
+  ['contextmenu', 'copy', 'cut', 'selectstart', 'dragstart'].forEach((evName) => {
+    window.addEventListener(evName, (e) => { e.stopPropagation(); }, true);
+    document['on' + evName] = null;
+    if (document.body) document.body['on' + evName] = null;
+  });
+})();
+"""
+            try:
+                tab.core.ExecuteScriptAsync(unlock_js)
+            except Exception:
+                pass
+            self._sync_nav_buttons()
+            self._show_toast("🔓 이 페이지 드래그·복사·우클릭 제한을 해제했습니다")
+
+        def _set_tab_auto_refresh(self, tab_id: int, seconds: int) -> None:
+            tab = self._find_tab(tab_id)
+            if not tab or tab.pinned:
+                return
+            tab.auto_refresh_sec = max(0, int(seconds))
+            tab.next_refresh_at = (
+                time.monotonic() + tab.auto_refresh_sec if tab.auto_refresh_sec > 0 else 0.0
+            )
+            self._tab_strip.Invalidate()
+            self._sync_nav_buttons()
+            if tab.auto_refresh_sec > 0:
+                self._show_toast(f"🔄 자동 새로고침 설정: {tab.auto_refresh_sec}초마다")
+            else:
+                self._show_toast("🔄 자동 새로고침 해제됨")
+
         def _sync_nav_buttons(self) -> None:
             tab = self._active_tab()
             self._btn_back.set_state(enabled=bool(tab and tab.can_go_back))
@@ -3075,7 +3677,9 @@ def run_browser_host(
             )
             self._tooltip.SetToolTip(
                 self._btn_fav,
-                "즐겨찾기에 저장됨 (클릭하여 해제)" if is_saved else "Good ETC 즐겨찾기에 추가",
+                "즐겨찾기에 저장됨 (클릭: 해제 · 우클릭: 즐겨찾기 바 표시/숨기기)"
+                if is_saved
+                else "Good ETC 즐겨찾기에 추가 (우클릭: 즐겨찾기 바 표시/숨기기)",
             )
             self._btn_adblock.set_state(active=self._adblock_on)
             media_cnt = len(tab.media_items) if (tab and not tab.pinned) else 0
@@ -3083,6 +3687,15 @@ def run_browser_host(
                 label=f"🎬{media_cnt}" if media_cnt > 0 else "🎬",
                 active=media_cnt > 0,
                 enabled=bool(tab and not tab.pinned),
+            )
+            studio_active = bool(
+                self._always_on_top
+                or self._opacity_pct < 100
+                or (tab and (tab.force_dark or tab.copy_unlocked or tab.auto_refresh_sec > 0))
+            )
+            self._btn_studio.set_state(
+                label="📌" if self._always_on_top else "⚡",
+                active=studio_active,
             )
             self._btn_ram.set_state(label=f"🧹 {self._ram_label}")
 
@@ -3144,9 +3757,9 @@ def run_browser_host(
                 return
 
             dlg = Form()
-            dlg.Text = "Good ETC 웹 영상 감지기 & 다운로더"
+            dlg.Text = "Good ETC 웹 영상 제어 (PIP · 4배속 · 다운로드)"
             dlg.Width = 640
-            dlg.Height = 450
+            dlg.Height = 492
             dlg.StartPosition = FormStartPosition.CenterParent
             dlg.FormBorderStyle = FormBorderStyle.FixedDialog
             dlg.MaximizeBox = False
@@ -3163,8 +3776,74 @@ def run_browser_host(
             page_lbl.ForeColor = rgb("text_muted", self._theme)
             dlg.Controls.Add(page_lbl)
 
+            # Quick Media Playback Controls: PIP + 0.5x~4.0x Speed
+            btn_pip = Button()
+            btn_pip.Text = "📺 PIP 작은 창 띄우기"
+            btn_pip.Location = Point(16, 38)
+            btn_pip.Size = Size(160, 30)
+            btn_pip.Font = self._font_small
+            btn_pip.BackColor = rgb("tab_active", self._theme)
+            btn_pip.ForeColor = rgb("text", self._theme)
+            btn_pip.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+
+            def _trigger_pip(_s: Any, _e: Any) -> None:
+                if not tab.core:
+                    return
+                tab.core.ExecuteScriptAsync(
+                    "(() => { const v = document.querySelector('video'); "
+                    "if (!v) return; if (document.pictureInPictureElement) document.exitPictureInPicture(); "
+                    "else if (v.requestPictureInPicture) v.requestPictureInPicture(); })()"
+                )
+                self._show_toast("📺 영상 PIP 모드 전환")
+
+            btn_pip.Click += _trigger_pip
+            dlg.Controls.Add(btn_pip)
+
+            lbl_spd = Label()
+            lbl_spd.Text = "재생 배속:"
+            lbl_spd.Location = Point(192, 44)
+            lbl_spd.Size = Size(64, 22)
+            lbl_spd.Font = self._font_small
+            lbl_spd.ForeColor = rgb("text_muted", self._theme)
+            dlg.Controls.Add(lbl_spd)
+
+            cmb_spd = ComboBox()
+            cmb_spd.DropDownStyle = ComboBoxStyle.DropDownList
+            cmb_spd.Location = Point(260, 41)
+            cmb_spd.Size = Size(82, 26)
+            cmb_spd.Font = self._font_small
+            for spd_str in ("0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x", "2.5x", "3.0x", "4.0x"):
+                cmb_spd.Items.Add(spd_str)
+            cmb_spd.SelectedIndex = 2
+            dlg.Controls.Add(cmb_spd)
+
+            btn_spd = Button()
+            btn_spd.Text = "배속 적용"
+            btn_spd.Location = Point(348, 38)
+            btn_spd.Size = Size(82, 30)
+            btn_spd.Font = self._font_small
+            btn_spd.BackColor = rgb("accent_soft", self._theme)
+            btn_spd.ForeColor = rgb("accent", self._theme)
+            btn_spd.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+
+            def _apply_speed(_s: Any, _e: Any) -> None:
+                if not tab.core:
+                    return
+                sel = str(cmb_spd.SelectedItem or "1.0x").replace("x", "")
+                try:
+                    rate = max(0.25, min(4.0, float(sel)))
+                except Exception:
+                    rate = 1.0
+                tab.core.ExecuteScriptAsync(
+                    f"document.querySelectorAll('video,audio').forEach(m => {{ m.playbackRate = {rate}; }});"
+                )
+                self._show_toast(f"🎬 영상 재생 배속 {rate}x 적용")
+
+            btn_spd.Click += _apply_speed
+            dlg.Controls.Add(btn_spd)
+
             lb = ListBox()
-            lb.Location = Point(16, 40)
+            lb.Location = Point(16, 78)
             lb.Size = Size(595, 240)
             lb.Font = self._font_tab
             lb.BackColor = rgb("omni_bg", self._theme)
@@ -3174,7 +3853,7 @@ def run_browser_host(
 
             status_lbl = Label()
             status_lbl.Text = "감지된 영상을 선택해 다운로드하거나, 유튜브/SNS 페이지는 [페이지 영상 추출]을 누르세요."
-            status_lbl.Location = Point(16, 290)
+            status_lbl.Location = Point(16, 326)
             status_lbl.Size = Size(595, 36)
             status_lbl.Font = self._font_small
             status_lbl.ForeColor = rgb("accent", self._theme)
@@ -3374,7 +4053,7 @@ def run_browser_host(
             for label_txt, bx, bw, handler, is_primary in btn_specs:
                 b = Button()
                 b.Text = label_txt
-                b.Location = Point(bx, 344)
+                b.Location = Point(bx, 382)
                 b.Size = Size(bw, 34)
                 b.Font = self._font_small
                 if is_primary:
@@ -3577,6 +4256,12 @@ def run_browser_host(
             if e.Control and e.Shift and e.KeyCode == Keys.N:
                 e.SuppressKeyPress = True
                 self._open_incognito_tab()
+            elif e.Control and e.Shift and e.KeyCode == Keys.P:
+                e.SuppressKeyPress = True
+                self._toggle_always_on_top()
+            elif e.Control and e.KeyCode == Keys.D0:
+                e.SuppressKeyPress = True
+                self._set_global_zoom(1.0)
             elif e.Control and e.Shift and e.KeyCode == Keys.B:
                 e.SuppressKeyPress = True
                 self._bookmarks_bar.Visible = not self._bookmarks_bar.Visible
@@ -3631,9 +4316,25 @@ def run_browser_host(
             now = time.monotonic()
             for t in self._tabs:
                 if (
+                    t.auto_refresh_sec > 0
+                    and not t.pinned
+                    and t.core
+                    and now >= t.next_refresh_at
+                ):
+                    t.next_refresh_at = now + t.auto_refresh_sec
+                    try:
+                        if t.suspended:
+                            t.core.Resume()
+                            t.suspended = False
+                        t.core.Reload()
+                    except Exception:
+                        pass
+                    continue
+                if (
                     not t.pinned
                     and t.tab_id != self._active_tab_id
                     and not t.suspended
+                    and t.auto_refresh_sec == 0
                     and (now - t.last_active) >= sleep_after_seconds
                 ):
                     self._suspend_tab(t)
