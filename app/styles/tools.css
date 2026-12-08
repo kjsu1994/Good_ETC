@@ -365,6 +365,73 @@
   font-size: 12px;
 }
 
+.api-split-pane.is-res-wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.api-split-pane.is-res-wide > .api-req-box {
+  display: none;
+}
+
+.api-compare-pane {
+  flex: 1;
+  min-height: 360px;
+  max-height: 74dvh;
+  overflow: auto;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-1);
+  background: var(--surface-solid);
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.api-split-pane.is-res-wide .api-compare-pane {
+  max-height: 82dvh;
+}
+
+.api-cmp-table-wrap {
+  border: 1px solid var(--border-1);
+  border-radius: 8px;
+  overflow: auto;
+  background: var(--surface-solid);
+}
+
+.api-cmp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-family: var(--font-mono);
+}
+
+.api-cmp-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-1);
+  padding: 7px 10px;
+  text-align: left;
+  font-weight: 700;
+  color: var(--text-2);
+}
+
+.api-cmp-table tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-1);
+  vertical-align: top;
+}
+
+.api-cmp-body-wrap {
+  max-height: 440px;
+}
+
+.api-split-pane.is-res-wide .api-cmp-body-wrap {
+  max-height: 580px;
+}
+
 .api-history-list {
   display: flex;
   flex-direction: column;

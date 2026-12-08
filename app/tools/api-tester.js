@@ -1819,8 +1819,8 @@
           <button type="button" class="btn btn-primary" id="btn-api-send" title="요청 전송 (Ctrl+Enter)">${Icons.svg("send", "svg-ic-sm")} 전송</button>
         </div>
 
-        <div class="split-pane">
-          <div class="pane-box">
+        <div class="split-pane api-split-pane" id="api-split-pane">
+          <div class="pane-box api-req-box">
             <div class="pill-tabs" id="api-req-tabs">
               <button type="button" class="pill-tab is-active" data-rtab="query">Query</button>
               <button type="button" class="pill-tab" data-rtab="headers">Headers</button>
@@ -1882,6 +1882,7 @@
               <div class="stat-strip">
                 <span id="api-status-badge" class="badge">대기 중</span>
                 <span id="api-size-badge" class="badge hidden">0 B</span>
+                <button type="button" class="btn btn-sm" id="btn-api-res-expand" title="응답·기준 비교 영역을 전체 너비로 넓게 보기">⤢ 넓게 보기</button>
               </div>
             </div>
             <div class="md-toolbar">
@@ -1908,7 +1909,7 @@
             </div>
             <pre id="api-res-body" class="code-output"></pre>
             <pre id="api-res-headers" class="code-output hidden"></pre>
-            <div id="api-res-compare" class="code-output hidden" style="white-space:normal;font-family:inherit;"></div>
+            <div id="api-res-compare" class="api-compare-pane hidden"></div>
             <div id="api-res-security" class="code-output hidden" style="white-space:normal;font-family:inherit;"></div>
           </div>
         </div>
@@ -1932,6 +1933,8 @@
       const resCompareTabBtn = root.querySelector("#tab-api-res-compare");
       const resSecurityEl = root.querySelector("#api-res-security");
       const resSecTabBtn = root.querySelector("#tab-api-res-sec");
+      const splitPaneEl = root.querySelector("#api-split-pane");
+      const resExpandBtn = root.querySelector("#btn-api-res-expand");
       const expectInputEl = root.querySelector("#api-expect-input");
       const expectBadgeEl = root.querySelector("#api-expect-badge");
       const expectResultsEl = root.querySelector("#api-expect-results");
@@ -1989,6 +1992,7 @@
       let lastCompareSummary = "";
       let lastCompareRenderArgs = null;
       let compareDiffOnly = false;
+      let compareHistChangedOnly = false;
       let compareHistory = [];
       let activeCompareId = "";
       let selectedSegIndex = -1;
@@ -1996,6 +2000,13 @@
       let qaBatchMode = "candidate";
       let qaBatchRunning = false;
       let qaBatchCancelled = false;
+
+      if (resExpandBtn && splitPaneEl) {
+        resExpandBtn.onclick = () => {
+          const isWide = splitPaneEl.classList.toggle("is-res-wide");
+          resExpandBtn.textContent = isWide ? "⤡ 기본 보기" : "⤢ 넓게 보기";
+        };
+      }
 
       function setAiBtnEmphasis(isError) {
         if (!aiBtn) return;
@@ -2834,30 +2845,47 @@
             </div>`
           : "";
 
+        const activeSpecs = expectInputEl ? parseExpectationSpecs(expectInputEl.value) : [];
+        const visibleHistory = compareHistChangedOnly
+          ? compareHistory.filter((item) => {
+              const rowExp = activeSpecs.length
+                ? evaluateResponseExpectations(item.result, activeSpecs)
+                : null;
+              return (
+                item.cmp.statusChanged ||
+                !item.cmp.bodyEqual ||
+                (rowExp && rowExp.failedCount > 0)
+              );
+            })
+          : compareHistory;
+
         const historyHtml = compareHistory.length
           ? `
-            <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;">
-              <div style="padding:6px 10px;font-size:12px;font-weight:700;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span>단건 비교 누적 이력 (${compareHistory.length}건)</span>
-                <div style="display:flex;gap:5px;">
+            <div style="border:1px solid var(--border-1);border-radius:8px;overflow:hidden;">
+              <div style="padding:8px 12px;font-size:12.5px;font-weight:700;background:var(--surface-2);border-bottom:1px solid var(--border-1);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span>단건 비교 누적 이력 (${visibleHistory.length}${compareHistChangedOnly ? ` / 전체 ${compareHistory.length}` : ""}건)</span>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:500;cursor:pointer;">
+                    <input type="checkbox" id="chk-api-compare-hist-changed" ${compareHistChangedOnly ? "checked" : ""} /> 변화·미포함만
+                  </label>
                   <button type="button" class="btn btn-sm" id="btn-api-compare-export-md">📋 MD 복사</button>
                   <button type="button" class="btn btn-sm" id="btn-api-compare-export-json">💾 JSON 저장</button>
                   <button type="button" class="btn btn-sm" id="btn-api-compare-clear-hist">이력 비우기</button>
                 </div>
               </div>
-              <div style="max-height:132px;overflow:auto;">
-                <table style="width:100%;border-collapse:collapse;font-size:11.5px;font-family:var(--font-mono);">
+              <div style="max-height:240px;overflow:auto;">
+                <table class="api-cmp-table">
                   <thead>
-                    <tr style="text-align:left;border-bottom:1px solid var(--border);">
-                      <th style="padding:4px 8px;width:28px;">#</th>
-                      <th style="padding:4px 8px;">요청</th>
-                      <th style="padding:4px 8px;width:96px;">상태</th>
-                      <th style="padding:4px 8px;width:130px;">크기 / 변화</th>
-                      <th style="padding:4px 8px;width:148px;">동작</th>
+                    <tr>
+                      <th style="width:38px;">#</th>
+                      <th>요청</th>
+                      <th style="width:104px;">상태</th>
+                      <th style="width:155px;">크기 / 변화</th>
+                      <th style="width:162px;">동작</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${compareHistory
+                    ${visibleHistory
                       .map((item, idx) => {
                         const isCur = item.id === activeCompareId;
                         let shortPath = item.req?.url || "";
@@ -2867,26 +2895,25 @@
                         } catch (_e) {}
                         const hd = item.cmp.headerDiff || { added: [], removed: [], changed: [] };
                         const hdCnt = hd.added.length + hd.removed.length + hd.changed.length;
-                        const activeSpecs = expectInputEl ? parseExpectationSpecs(expectInputEl.value) : [];
                         const rowExp = activeSpecs.length
                           ? evaluateResponseExpectations(item.result, activeSpecs)
                           : null;
                         return `
-                        <tr style="border-bottom:1px solid var(--border);${isCur ? "background:rgba(16,185,129,0.14);" : ""}">
-                          <td style="padding:4px 8px;color:var(--muted);">${compareHistory.length - idx}</td>
-                          <td style="padding:4px 8px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(item.req?.url || "")}">
+                        <tr style="${isCur ? "background:rgba(16,185,129,0.14);" : ""}">
+                          <td style="color:var(--muted);">${visibleHistory.length - idx}</td>
+                          <td style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(item.req?.url || "")}">
                             <strong>${App.escapeHtml(item.req?.method || "GET")}</strong> ${App.escapeHtml(shortPath)}
-                            ${item.candidateLabel ? `<span class="badge" style="margin-left:4px;font-size:10px;">${App.escapeHtml(item.candidateLabel)}</span>` : ""}
-                            ${item.includeAuth === false ? '<span class="badge badge-warn" style="margin-left:4px;">NoAuth</span>' : ""}
-                            ${hdCnt ? `<span class="badge badge-info" style="margin-left:4px;font-size:10px;" title="응답 헤더 변화 ${hdCnt}건">헤더Δ${hdCnt}</span>` : ""}
-                            ${rowExp ? `<span class="badge ${rowExp.failedCount === 0 ? "badge-ok" : "badge-danger"}" style="margin-left:4px;font-size:10px;" title="${App.escapeHtml(rowExp.summaryText)}">검증 ${rowExp.passedCount}/${rowExp.total}</span>` : ""}
+                            ${item.candidateLabel ? `<span class="badge" style="margin-left:5px;font-size:10.5px;">${App.escapeHtml(item.candidateLabel)}</span>` : ""}
+                            ${item.includeAuth === false ? '<span class="badge badge-warn" style="margin-left:5px;">NoAuth</span>' : ""}
+                            ${hdCnt ? `<span class="badge badge-info" style="margin-left:5px;font-size:10.5px;" title="응답 헤더 변화 ${hdCnt}건">헤더Δ${hdCnt}</span>` : ""}
+                            ${rowExp ? `<span class="badge ${rowExp.failedCount === 0 ? "badge-ok" : "badge-danger"}" style="margin-left:5px;font-size:10.5px;" title="${App.escapeHtml(rowExp.summaryText)}">검증 ${rowExp.passedCount}/${rowExp.total}</span>` : ""}
                           </td>
-                          <td style="padding:4px 8px;"><span class="badge ${item.cmp.statusChanged ? "badge-warn" : "badge-ok"}">${item.cmp.baselineStatus}→${item.cmp.currentStatus}</span></td>
-                          <td style="padding:4px 8px;">${formatBytes(item.cmp.currentBytes)} <span class="muted">(${App.escapeHtml(item.cmp.sizeDeltaLabel)})</span></td>
-                          <td style="padding:4px 8px;display:flex;gap:4px;">
-                            <button type="button" class="btn btn-sm" data-cmp-view="${item.id}" style="padding:2px 6px;font-size:11px;">상세</button>
-                            <button type="button" class="btn btn-sm" data-cmp-diff="${item.id}" style="padding:2px 6px;font-size:11px;">Diff</button>
-                            <button type="button" class="btn btn-sm" data-cmp-ai="${item.id}" style="padding:2px 6px;font-size:11px;">AI</button>
+                          <td><span class="badge ${item.cmp.statusChanged ? "badge-warn" : "badge-ok"}">${item.cmp.baselineStatus}→${item.cmp.currentStatus}</span></td>
+                          <td>${formatBytes(item.cmp.currentBytes)} <span class="muted">(${App.escapeHtml(item.cmp.sizeDeltaLabel)})</span></td>
+                          <td style="display:flex;gap:4px;">
+                            <button type="button" class="btn btn-sm" data-cmp-view="${item.id}" style="padding:3px 7px;font-size:11.5px;">상세</button>
+                            <button type="button" class="btn btn-sm" data-cmp-diff="${item.id}" style="padding:3px 7px;font-size:11.5px;">Diff</button>
+                            <button type="button" class="btn btn-sm" data-cmp-ai="${item.id}" style="padding:3px 7px;font-size:11.5px;">AI</button>
                           </td>
                         </tr>`;
                       })
@@ -2897,46 +2924,72 @@
             </div>`
           : "";
 
+        const bodyTableHtml = `
+          <div class="api-cmp-table-wrap api-cmp-body-wrap">
+            <table class="api-cmp-table" style="table-layout:fixed;">
+              <thead>
+                <tr>
+                  <th style="width:42px;">#</th>
+                  <th style="width:50%;">기준 응답 본문</th>
+                  <th style="width:50%;">재전송 응답 본문</th>
+                </tr>
+              </thead>
+              <tbody>${sideRows}</tbody>
+            </table>
+          </div>`;
+
+        const bodySectionHtml = cmp.bodyEqual
+          ? `<details class="api-qa-box">
+               <summary class="api-qa-summary">
+                 <span>✅ 기준 응답과 재전송 응답 본문이 100% 동일합니다 (${formatBytes(cmp.currentBytes)})</span>
+                 <span class="api-qa-chevron"></span>
+               </summary>
+               <div class="api-qa-body" style="padding:8px;">${bodyTableHtml}</div>
+             </details>`
+          : bodyTableHtml;
+
         resCompareEl.innerHTML = `
-          <div style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;flex-direction:column;gap:12px;">
             ${historyHtml}
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                 <span class="badge ${statusBadgeCls}">상태 ${cmp.baselineStatus} → ${cmp.currentStatus}</span>
                 <span class="badge ${sizeBadgeCls}">크기 ${formatBytes(cmp.baselineBytes)} → ${formatBytes(cmp.currentBytes)} (${cmp.sizeDeltaLabel})</span>
                 <span class="badge">${App.escapeHtml(cmp.summaryText)}</span>
               </div>
               <div style="display:flex;gap:8px;align-items:center;">
-                <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
                   <input type="checkbox" id="chk-api-compare-diff-only" ${compareDiffOnly ? "checked" : ""} /> 달라진 줄만
                 </label>
                 <button type="button" class="btn btn-sm" id="btn-api-compare-copy">요약 복사</button>
               </div>
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11.5px;color:var(--muted);">
-              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(baseSnap.req?.url || baseSnap.draft.url)}">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;font-size:12px;color:var(--muted);">
+              <div style="padding:7px 10px;border:1px solid var(--border-1);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(baseSnap.req?.url || baseSnap.draft.url)}">
                 <strong>기준:</strong> ${App.escapeHtml(baseSnap.req?.method || baseSnap.draft.method)} ${App.escapeHtml(baseSnap.req?.url || baseSnap.draft.url)}
               </div>
-              <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(currentReq?.url || "")}">
+              <div style="padding:7px 10px;border:1px solid var(--border-1);border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${App.escapeHtml(currentReq?.url || "")}">
                 <strong>재전송:</strong> ${App.escapeHtml(currentReq?.method || "")} ${App.escapeHtml(currentReq?.url || "")}
               </div>
             </div>
             ${headerDiffHtml}
             ${fieldHtml}
-            <div style="border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:240px;">
-              <table style="width:100%;border-collapse:collapse;font-size:11.5px;font-family:var(--font-mono);">
-                <thead>
-                  <tr style="background:var(--surface-2);border-bottom:1px solid var(--border);text-align:left;">
-                    <th style="padding:4px 6px;width:34px;">#</th>
-                    <th style="padding:4px 8px;width:50%;">기준 응답 본문</th>
-                    <th style="padding:4px 8px;width:50%;">재전송 응답 본문</th>
-                  </tr>
-                </thead>
-                <tbody>${sideRows}</tbody>
-              </table>
-            </div>
+            ${bodySectionHtml}
           </div>`;
 
+        const histChangedChk = resCompareEl.querySelector("#chk-api-compare-hist-changed");
+        if (histChangedChk) {
+          histChangedChk.onchange = () => {
+            compareHistChangedOnly = Boolean(histChangedChk.checked);
+            if (lastCompareRenderArgs) {
+              renderCompareView(
+                lastCompareRenderArgs.baseSnap,
+                lastCompareRenderArgs.currentReq,
+                lastCompareRenderArgs.currentRes,
+              );
+            }
+          };
+        }
         const diffOnlyChk = resCompareEl.querySelector("#chk-api-compare-diff-only");
         if (diffOnlyChk) {
           diffOnlyChk.onchange = () => {
@@ -3522,7 +3575,7 @@
                 cmp: compareApiResponses(baselineSnapshot.result, result),
               };
               compareHistory.unshift(cmpEntry);
-              compareHistory = compareHistory.slice(0, 30);
+              compareHistory = compareHistory.slice(0, MAX_QA_CANDIDATES);
               activeCompareId = cmpEntry.id;
             }
             renderCompareView(baselineSnapshot, req, result);
@@ -3687,7 +3740,7 @@
                   cmp: compareApiResponses(baselineSnapshot.result, result),
                 };
                 compareHistory.unshift(cmpEntry);
-                compareHistory = compareHistory.slice(0, 30);
+                compareHistory = compareHistory.slice(0, MAX_QA_CANDIDATES);
                 activeCompareId = cmpEntry.id;
 
                 const formattedBody = tryPrettyBody(result.body).pretty;
