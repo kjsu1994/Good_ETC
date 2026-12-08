@@ -313,3 +313,31 @@ test("compareApiResponses computes response headerDiff and formats compare histo
   assert.ok(md.includes("# Good ETC API 단건 비교 리포트"));
   assert.ok(md.includes("| 1 | `GET https://docky.co.kr/api/me` | 제외 |"));
 });
+
+test("shouldPreferProxy routes Cookie/Origin/Referer requests through Proxy and detects masked placeholders", () => {
+  const { Api } = loadApiSandbox();
+  assert.equal(
+    Api.shouldPreferProxy({ headers: { Cookie: "sid=123", Accept: "*/*" } }, true),
+    true,
+  );
+  assert.equal(
+    Api.shouldPreferProxy({ headers: { Origin: "https://example.com" } }, true),
+    true,
+  );
+  assert.equal(
+    Api.shouldPreferProxy({ headers: { Accept: "application/json" } }, true),
+    false,
+  );
+  assert.equal(
+    Api.shouldPreferProxy({ headers: { Cookie: "sid=123" } }, false),
+    false,
+  );
+  assert.equal(
+    Api.hasMaskedHeaderPlaceholder({ headers: { Cookie: "{{cookie}}" } }),
+    true,
+  );
+  assert.equal(
+    Api.hasMaskedHeaderPlaceholder({ headers: { Cookie: "sid=real_value" } }),
+    false,
+  );
+});

@@ -4345,12 +4345,18 @@ class ArenaServer:
             raise ValueError("API 프록시 Endpoint 자체를 다시 호출할 수 없습니다.")
 
         method = str(payload.get("method") or "GET").upper()
-        if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}:
+        if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}:
             raise ValueError("지원하지 않는 HTTP 메서드입니다.")
         request_headers = payload.get("headers") or {}
         if not isinstance(request_headers, dict) or len(request_headers) > 50:
             raise ValueError("요청 Header 형식이 올바르지 않습니다.")
-        blocked_headers = {"host", "content-length", "connection", "transfer-encoding"}
+        blocked_headers = {
+            "host",
+            "content-length",
+            "connection",
+            "transfer-encoding",
+            "accept-encoding",
+        }
         clean_headers: dict[str, str] = {}
         for raw_name, raw_value in request_headers.items():
             name = str(raw_name).strip()
@@ -4367,11 +4373,12 @@ class ArenaServer:
             clean_headers[name] = value
         if not any(name.lower() == "user-agent" for name in clean_headers):
             clean_headers["User-Agent"] = "GoodETC-API-Tester/1.0"
+        clean_headers["Accept-Encoding"] = "gzip, deflate"
 
         request_body = str(payload.get("body") or "")
         request_data = (
             None
-            if method in {"GET", "HEAD"}
+            if method in {"GET", "HEAD", "OPTIONS"}
             else request_body.encode("utf-8")
         )
         if request_data and len(request_data) > HTTP_PROXY_REQUEST_LIMIT:
@@ -4398,6 +4405,24 @@ class ArenaServer:
         with response:
             response_body = response.read(HTTP_PROXY_RESPONSE_LIMIT + 1)
             elapsed_ms = round((time.perf_counter() - started) * 1000)
+            content_encoding = str(response.headers.get("Content-Encoding") or "").lower()
+            if response_body and "gzip" in content_encoding:
+                try:
+                    import gzip
+
+                    response_body = gzip.decompress(response_body)
+                except Exception:
+                    pass
+            elif response_body and "deflate" in content_encoding:
+                try:
+                    import zlib
+
+                    try:
+                        response_body = zlib.decompress(response_body)
+                    except zlib.error:
+                        response_body = zlib.decompress(response_body, -zlib.MAX_WBITS)
+                except Exception:
+                    pass
             response_size = len(response_body)
             truncated = len(response_body) > HTTP_PROXY_RESPONSE_LIMIT
             if truncated:

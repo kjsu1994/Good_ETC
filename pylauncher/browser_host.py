@@ -5775,14 +5775,16 @@ def run_browser_host(
                     elif mtype == "send-api":
                         ent = _find_entry(str(msg.get("request_id") or ""))
                         if ent:
+                            # Local API Studio stays strictly on this PC and masks on history/AI export;
+                            # send unmasked headers so session/cookie requests work immediately.
                             hdrs = sanitize_headers_for_export(
                                 ent.get("request_headers"),
-                                mask_sensitive=bool(state["mask_sensitive"]),
+                                mask_sensitive=False,
                             )
                             header_lines = "\n".join(
                                 f"{k}: {v}"
                                 for k, v in hdrs.items()
-                                if k.lower() not in ("content-length", "host")
+                                if k.lower() not in ("content-length", "host", "accept-encoding")
                             )
                             self._dispatch_home_event(
                                 "goodetc:browser-send-api",
@@ -5791,7 +5793,7 @@ def run_browser_host(
                                     "url": ent.get("url", ""),
                                     "headers": header_lines,
                                     "body": pretty_format_body(str(ent.get("request_body") or "")),
-                                    "headers_masked": bool(state["mask_sensitive"]),
+                                    "headers_masked": False,
                                     "source": "inspector",
                                 },
                             )

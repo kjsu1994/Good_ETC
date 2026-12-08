@@ -230,6 +230,24 @@
     return parts.join(" \\\n");
   }
 
+  const FORBIDDEN_FETCH_HEADERS = /^(cookie|origin|referer|user-agent|sec-fetch-|sec-ch-ua)/i;
+
+  function shouldPreferProxy(req, canProxy) {
+    if (!canProxy || !req || !req.headers) return false;
+    return Object.keys(req.headers).some((k) =>
+      FORBIDDEN_FETCH_HEADERS.test(String(k || "").trim()),
+    );
+  }
+
+  function hasMaskedHeaderPlaceholder(req) {
+    if (!req || !req.headers) return false;
+    return Object.values(req.headers).some((v) =>
+      /\{\{(cookie|token|secret|auth)[^}]*\}\}|\*\*\*MASKED\*\*\*/i.test(
+        String(v || ""),
+      ),
+    );
+  }
+
   function formatBytes(bytes) {
     const b = Number(bytes) || 0;
     if (b < 1024) return `${b} B`;
@@ -2365,11 +2383,20 @@
       }
 
       async function executeSingleRequest(req, signal) {
+        if (hasMaskedHeaderPlaceholder(req)) {
+          UI.showToast(
+            "요청 헤더에 마스킹 값({{cookie}}/{{token}})이 포함되어 있습니다. 실제 세션 전송 시 인스펙터의 '헤더 보호'를 끄고 다시 보내세요.",
+            "warn",
+          );
+        }
         if (modeEl.value === "proxy") {
           return apiProxyRequest(req, signal);
         }
         if (modeEl.value === "direct") {
           return apiDirectRequest(req, signal);
+        }
+        if (shouldPreferProxy(req, canProxy)) {
+          return apiProxyRequest(req, signal);
         }
         try {
           return await apiDirectRequest(req, signal);
@@ -2506,21 +2533,7 @@
           resBodyEl.textContent = "응답을 기다리는 중입니다...";
           resHeadersEl.textContent = "";
 
-          let result;
-          if (modeEl.value === "proxy") {
-            result = await apiProxyRequest(req, controller.signal);
-          } else if (modeEl.value === "direct") {
-            result = await apiDirectRequest(req, controller.signal);
-          } else {
-            try {
-              result = await apiDirectRequest(req, controller.signal);
-            } catch (directErr) {
-              if (controller.signal.aborted) throw directErr;
-              if (canProxy)
-                result = await apiProxyRequest(req, controller.signal);
-              else throw directErr;
-            }
-          }
+          const result = await executeSingleRequest(req, controller.signal);
 
           const ok = result.status >= 200 && result.status < 400;
           statusBadge.className = `badge ${ok ? "badge-ok" : "badge-danger"}`;
@@ -2842,6 +2855,8 @@
     replaceUrlPathSegment,
     setJsonBodyField,
     composeSingleRequest,
+    shouldPreferProxy,
+    hasMaskedHeaderPlaceholder,
     compareApiResponses,
     formatCompareHistoryMarkdown,
     normalizeExternalRequest,
