@@ -411,9 +411,56 @@
     return { method, url: url.toString(), headers, body };
   }
 
-  const MAX_QA_CANDIDATES = 30;
-  const MIN_QA_INTERVAL_MS = 1;
-  const DEFAULT_QA_INTERVAL_MS = 10;
+  // 한도설정
+  const MAX_QA_CANDIDATES = 1000;
+  const MIN_QA_INTERVAL_MS = 0;
+  const DEFAULT_QA_INTERVAL_MS = 0;
+  const QA_PARALLEL_CONCURRENCY = 10;
+
+  async function runQaTasks(items, options = {}, workerFn) {
+    const list = Array.isArray(items) ? items : [];
+    const mode = options.executionMode === "parallel" ? "parallel" : "sequential";
+    const intervalMs = Math.max(
+      MIN_QA_INTERVAL_MS,
+      Number(options.intervalMs) || DEFAULT_QA_INTERVAL_MS,
+    );
+    const concurrency = Math.max(
+      1,
+      Math.min(
+        QA_PARALLEL_CONCURRENCY,
+        Number(options.concurrency) || QA_PARALLEL_CONCURRENCY,
+      ),
+    );
+    const signal = options.signal;
+    const waitFn =
+      typeof options.waitFn === "function"
+        ? options.waitFn
+        : (ms) => new Promise((r) => setTimeout(r, ms));
+    const results = new Array(list.length);
+
+    if (mode === "parallel") {
+      let nextIdx = 0;
+      const workerCount = Math.min(concurrency, list.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (nextIdx < list.length) {
+          if (signal?.aborted) break;
+          const idx = nextIdx++;
+          results[idx] = await workerFn(list[idx], idx);
+        }
+      });
+      await Promise.all(workers);
+      return results;
+    }
+
+    for (let i = 0; i < list.length; i++) {
+      if (signal?.aborted) break;
+      results[i] = await workerFn(list[i], i);
+      if (i < list.length - 1 && !signal?.aborted) {
+        await waitFn(intervalMs, signal);
+      }
+    }
+    return results;
+  }
 
   function parseCandidateValues(rawInput, maxCount = MAX_QA_CANDIDATES) {
     const limit = Math.max(
@@ -1663,7 +1710,7 @@
           <textarea id="api-clone-body" class="field is-mono" style="min-height:110px;" placeholder="Body (GET/HEAD/OPTIONS 전송 시 자동 생략)"></textarea>
           <details id="api-qa-batch-box" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2);">
             <summary style="cursor:pointer;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;">
-              <span>🧪 순차 QA 비교 (경로·쿼리 후보 값 / 메서드·헤더 호환성 · 최대 30건)</span>
+              <span>🧪 QA 비교 (경로·쿼리 후보 값 / 메서드·헤더 호환성 · 최대 30건)</span>
               <span id="api-qa-progress-badge" class="badge">대기 중</span>
             </summary>
             <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
@@ -1672,9 +1719,13 @@
                   <button type="button" class="pill-tab is-active" data-qamode="candidate" style="min-height:26px;padding:0 10px;font-size:11.5px;">경로·쿼리 후보 값</button>
                   <button type="button" class="pill-tab" data-qamode="compat" style="min-height:26px;padding:0 10px;font-size:11.5px;">메서드·헤더 호환성</button>
                 </div>
-                <div style="display:inline-flex;align-items:center;gap:8px;">
+                <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <span id="api-qa-count-badge" class="muted" style="font-size:11.5px;">0 / 30개</span>
-                  <label style="display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:11.5px;" title="순차 요청 간 간격 (기본 10ms, 최소 1ms)">
+                  <select id="api-qa-exec-mode" class="field" style="width:136px;padding:3px 6px;min-height:28px;font-size:11.5px;" title="순차 실행 또는 최대 4건 동시 병렬 실행 선택">
+                    <option value="sequential">순차 실행</option>
+                    <option value="parallel">병렬 실행 (동시 4)</option>
+                  </select>
+                  <label id="api-qa-interval-wrap" style="display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:11.5px;" title="순차 요청 간 간격 (기본 10ms, 최소 1ms)">
                     간격(ms)
                     <input id="api-qa-interval" type="number" class="field is-mono" min="1" max="5000" step="1" value="10" style="width:70px;padding:3px 6px;font-size:11.5px;" />
                   </label>
@@ -1910,6 +1961,8 @@
       const qaPathIndexEl = root.querySelector("#api-qa-path-index");
       const qaQueryKeyEl = root.querySelector("#api-qa-query-key");
       const qaQueryKeysListEl = root.querySelector("#api-qa-query-keys");
+      const qaExecModeEl = root.querySelector("#api-qa-exec-mode");
+      const qaIntervalWrapEl = root.querySelector("#api-qa-interval-wrap");
       const qaIntervalEl = root.querySelector("#api-qa-interval");
       const qaValuesEl = root.querySelector("#api-qa-values");
       const qaCountBadgeEl = root.querySelector("#api-qa-count-badge");
@@ -2373,6 +2426,8 @@
 
       function refreshQaBatchControls() {
         if (!qaTargetTypeEl || !qaPathIndexEl || !qaQueryKeyEl) return;
+        const isParallel = qaExecModeEl?.value === "parallel";
+        qaIntervalWrapEl?.classList.toggle("hidden", isParallel);
         qaPaneCandidateEl?.classList.toggle("hidden", qaBatchMode !== "candidate");
         qaPaneCompatEl?.classList.toggle("hidden", qaBatchMode !== "compat");
 
@@ -2432,13 +2487,18 @@
                 : `${plan.items.length} / ${MAX_QA_CANDIDATES}건`;
             }
             if (qaRunBtn && !qaBatchRunning) {
-              qaRunBtn.textContent = `▶ ${plan.items.length}건 호환성 비교 실행`;
+              qaRunBtn.textContent = isParallel
+                ? `▶ ${plan.items.length}건 병렬 호환성 실행`
+                : `▶ ${plan.items.length}건 순차 호환성 실행`;
             }
             if (qaPreviewEl) {
               const samples = plan.items.slice(0, 3).map((it) => it.label);
               const extra =
                 plan.items.length > 3 ? ` 외 ${plan.items.length - 3}건` : "";
-              qaPreviewEl.textContent = `미리보기: ${samples.join(" | ")}${extra} (간격 ${plan.intervalMs}ms)`;
+              const modeSuffix = isParallel
+                ? `병렬 · 최대 ${QA_PARALLEL_CONCURRENCY}건 동시`
+                : `순차 · 간격 ${plan.intervalMs}ms`;
+              qaPreviewEl.textContent = `미리보기: ${samples.join(" | ")}${extra} (${modeSuffix})`;
             }
           } catch (err) {
             if (qaCountBadgeEl) qaCountBadgeEl.textContent = `0 / ${MAX_QA_CANDIDATES}건`;
@@ -2459,8 +2519,12 @@
         }
         if (qaRunBtn && !qaBatchRunning) {
           qaRunBtn.textContent = parsed.values.length
-            ? `▶ ${parsed.values.length}건 순차 비교 실행`
-            : "▶ 순차 비교 실행";
+            ? isParallel
+              ? `▶ ${parsed.values.length}건 병렬 비교 실행`
+              : `▶ ${parsed.values.length}건 순차 비교 실행`
+            : isParallel
+              ? "▶ 병렬 비교 실행"
+              : "▶ 순차 비교 실행";
         }
         if (qaPreviewEl) {
           if (!parsed.values.length) {
@@ -2480,7 +2544,10 @@
             });
             const extra =
               plan.items.length > 2 ? ` 외 ${plan.items.length - 2}건` : "";
-            qaPreviewEl.textContent = `미리보기: ${samples.join(" · ")}${extra} (간격 ${plan.intervalMs}ms)`;
+            const modeSuffix = isParallel
+              ? `병렬 · 최대 ${QA_PARALLEL_CONCURRENCY}건 동시`
+              : `순차 · 간격 ${plan.intervalMs}ms`;
+            qaPreviewEl.textContent = `미리보기: ${samples.join(" · ")}${extra} (${modeSuffix})`;
           } catch (err) {
             qaPreviewEl.textContent = `안내: ${err.message}`;
           }
@@ -2499,7 +2566,7 @@
         };
       }
 
-      [qaTargetTypeEl, qaPathIndexEl, qaQueryKeyEl, qaIntervalEl, qaValuesEl].forEach(
+      [qaTargetTypeEl, qaPathIndexEl, qaQueryKeyEl, qaExecModeEl, qaIntervalEl, qaValuesEl].forEach(
         (el) => {
           el?.addEventListener("input", refreshQaBatchControls);
           el?.addEventListener("change", refreshQaBatchControls);
@@ -3548,89 +3615,99 @@
           switchResTab("compare");
 
           const fallbackAuth = cloneAuthChk ? Boolean(cloneAuthChk.checked) : true;
+          const executionMode =
+            qaExecModeEl?.value === "parallel" ? "parallel" : "sequential";
+          const modeLabel = executionMode === "parallel" ? "병렬" : "순차";
+          const batchController = new AbortController();
+          activeController = batchController;
           let completed = 0;
 
+          if (qaProgressBadgeEl) {
+            qaProgressBadgeEl.className = "badge badge-warn";
+            qaProgressBadgeEl.textContent = `${modeLabel} 실행 중 0/${plan.items.length}`;
+          }
+          statusBadge.className = "badge badge-warn";
+          statusBadge.textContent = `[QA ${modeLabel}] 0/${plan.items.length} 실행 시작...`;
+
           try {
-            for (let i = 0; i < plan.items.length; i++) {
-              if (qaBatchCancelled) break;
-              const item = plan.items[i];
-              const itemIncludeAuth =
-                typeof item.includeAuth === "boolean"
-                  ? item.includeAuth
-                  : fallbackAuth;
-              const controller = new AbortController();
-              activeController = controller;
-              if (qaProgressBadgeEl) {
-                qaProgressBadgeEl.className = "badge badge-warn";
-                qaProgressBadgeEl.textContent = `실행 중 ${i + 1}/${plan.items.length}`;
-              }
-              statusBadge.className = "badge badge-warn";
-              statusBadge.textContent = `[QA ${i + 1}/${plan.items.length}] ${item.label} 전송 중...`;
+            await runQaTasks(
+              plan.items,
+              {
+                executionMode,
+                intervalMs: plan.intervalMs,
+                concurrency: QA_PARALLEL_CONCURRENCY,
+                signal: batchController.signal,
+                waitFn: waitMsWithAbort,
+              },
+              async (item, idx) => {
+                if (qaBatchCancelled || batchController.signal.aborted) return;
+                const itemIncludeAuth =
+                  typeof item.includeAuth === "boolean"
+                    ? item.includeAuth
+                    : fallbackAuth;
 
-              let result;
-              try {
-                result = await executeSingleRequest(item.request, controller.signal);
-              } catch (err) {
-                if (qaBatchCancelled || controller.signal.aborted) {
-                  break;
+                let result;
+                try {
+                  result = await executeSingleRequest(
+                    item.request,
+                    batchController.signal,
+                  );
+                } catch (err) {
+                  if (qaBatchCancelled || batchController.signal.aborted) {
+                    return;
+                  }
+                  result = {
+                    status: 0,
+                    statusText: "Network Error",
+                    headers: {},
+                    body: String(err?.message || "요청 실패"),
+                    elapsed: 0,
+                    via: modeEl.value,
+                  };
                 }
-                result = {
-                  status: 0,
-                  statusText: "Network Error",
-                  headers: {},
-                  body: String(err?.message || "요청 실패"),
-                  elapsed: 0,
-                  via: modeEl.value,
+
+                completed += 1;
+                if (qaProgressBadgeEl) {
+                  qaProgressBadgeEl.className = "badge badge-warn";
+                  qaProgressBadgeEl.textContent = `${modeLabel} 실행 중 ${completed}/${plan.items.length}`;
+                }
+                statusBadge.className = "badge badge-warn";
+                statusBadge.textContent = `[QA ${modeLabel} ${completed}/${plan.items.length}] ${item.label}`;
+
+                const cmpEntry = {
+                  id: `cmp_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+                  at: Date.now(),
+                  req: item.request,
+                  result,
+                  includeAuth: itemIncludeAuth,
+                  candidateLabel: item.label,
+                  cmp: compareApiResponses(baselineSnapshot.result, result),
                 };
-              } finally {
-                if (activeController === controller) {
-                  activeController = null;
-                }
-              }
+                compareHistory.unshift(cmpEntry);
+                compareHistory = compareHistory.slice(0, 30);
+                activeCompareId = cmpEntry.id;
 
-              completed += 1;
-              const cmpEntry = {
-                id: `cmp_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
-                at: Date.now(),
-                req: item.request,
-                result,
-                includeAuth: itemIncludeAuth,
-                candidateLabel: item.label,
-                cmp: compareApiResponses(baselineSnapshot.result, result),
-              };
-              compareHistory.unshift(cmpEntry);
-              compareHistory = compareHistory.slice(0, 30);
-              activeCompareId = cmpEntry.id;
-
-              const formattedBody = tryPrettyBody(result.body).pretty;
-              resBodyEl.textContent = formattedBody || "(빈 응답 본문)";
-              resHeadersEl.textContent = Object.entries(result.headers || {})
-                .map(([k, v]) => `${k}: ${v}`)
-                .join("\n");
-              lastResponse = {
-                req: item.request,
-                reqMeta: {
-                  query: item.draft.query,
-                  bodyType: item.draft.bodyType,
-                  authType: item.draft.authType,
-                  mode: modeEl.value,
-                },
-                result,
-                formattedBody,
-                error: result.status === 0 ? result.body : null,
-              };
-              renderCompareView(baselineSnapshot, item.request, result);
-              renderExpectationResults(result);
-
-              if (i < plan.items.length - 1 && !qaBatchCancelled) {
-                const waitCtrl = new AbortController();
-                activeController = waitCtrl;
-                await waitMsWithAbort(plan.intervalMs, waitCtrl.signal);
-                if (activeController === waitCtrl) {
-                  activeController = null;
-                }
-              }
-            }
+                const formattedBody = tryPrettyBody(result.body).pretty;
+                resBodyEl.textContent = formattedBody || "(빈 응답 본문)";
+                resHeadersEl.textContent = Object.entries(result.headers || {})
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join("\n");
+                lastResponse = {
+                  req: item.request,
+                  reqMeta: {
+                    query: item.draft.query,
+                    bodyType: item.draft.bodyType,
+                    authType: item.draft.authType,
+                    mode: modeEl.value,
+                  },
+                  result,
+                  formattedBody,
+                  error: result.status === 0 ? result.body : null,
+                };
+                renderCompareView(baselineSnapshot, item.request, result);
+                renderExpectationResults(result);
+              },
+            );
 
             const doneText = qaBatchCancelled
               ? `중지됨 (${completed}/${plan.items.length}건 완료)`
@@ -3644,9 +3721,9 @@
             statusBadge.className = qaBatchCancelled
               ? "badge badge-warn"
               : "badge badge-ok";
-            statusBadge.textContent = `[QA 순차 비교] ${doneText}`;
+            statusBadge.textContent = `[QA ${modeLabel} 비교] ${doneText}`;
             UI.showToast(
-              `후보 값 순차 비교 ${doneText} — 비교 누적 이력에서 각 행의 [상세], [Diff], [AI]로 확인할 수 있습니다.`,
+              `QA ${modeLabel} 비교 ${doneText} — 비교 누적 이력에서 각 행의 [상세], [Diff], [AI]로 확인할 수 있습니다.`,
               qaBatchCancelled ? "warn" : "ok",
             );
           } finally {
@@ -4111,6 +4188,7 @@
     parseCandidateValues,
     buildCandidateComparisonRequests,
     buildCompatibilityMatrixRequests,
+    runQaTasks,
     parseExpectationSpecs,
     evaluateResponseExpectations,
     suggestExpectationSpecsFromResponse,

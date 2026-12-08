@@ -577,3 +577,34 @@ test("suggestExpectationSpecsFromResponse and suggestQaCandidateValues minimize 
     "invalid",
   ]);
 });
+
+test("runQaTasks supports both sequential and bounded parallel execution", async () => {
+  const { Api } = loadApiSandbox();
+  const seqOrder = [];
+  const seqRes = await Api.runQaTasks(
+    ["a", "b", "c"],
+    { executionMode: "sequential", intervalMs: 1, waitFn: async () => {} },
+    async (item) => {
+      seqOrder.push(item);
+      return item.toUpperCase();
+    },
+  );
+  assert.deepEqual(seqOrder, ["a", "b", "c"]);
+  assert.deepEqual(Array.from(seqRes), ["A", "B", "C"]);
+
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const parRes = await Api.runQaTasks(
+    [1, 2, 3, 4, 5, 6, 7, 8],
+    { executionMode: "parallel", concurrency: 10 }, // must clamp to max 4
+    async (n) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight -= 1;
+      return n * 2;
+    },
+  );
+  assert.ok(peakInFlight >= 2 && peakInFlight <= 4);
+  assert.deepEqual(Array.from(parRes), [2, 4, 6, 8, 10, 12, 14, 16]);
+});
