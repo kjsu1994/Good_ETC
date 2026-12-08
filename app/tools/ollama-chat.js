@@ -770,7 +770,7 @@
         geminiEndpoint: PROVIDER_DEFAULTS.gemini.endpoint,
         geminiModel: PROVIDER_DEFAULTS.gemini.model,
         role: "general",
-        geminiSearch: true,
+        geminiSearch: false,
         geminiAgent: true,
       });
 
@@ -883,7 +883,7 @@
           geminiEndpoint: PROVIDER_DEFAULTS.gemini.endpoint,
           geminiModel: PROVIDER_DEFAULTS.gemini.model,
           role: "general",
-          geminiSearch: true,
+          geminiSearch: false,
           geminiAgent: true,
         },
         savedPrefs || {},
@@ -1567,8 +1567,12 @@
         functionCalls,
         modelParts,
         sourcesMap,
+        stateMeta = null,
       ) {
         const cand = obj?.candidates?.[0];
+        if (stateMeta && cand?.finishReason) {
+          stateMeta.finishReason = String(cand.finishReason);
+        }
         const parts = cand?.content?.parts || [];
         parts.forEach((pt) => {
           const hasSig = Boolean(pt.thoughtSignature || pt.thought_signature);
@@ -1646,6 +1650,7 @@
         const functionCalls = [];
         const modelParts = [];
         const sourcesMap = new Map();
+        const stateMeta = { finishReason: "" };
         const parsed = JSON.parse(rawText || "{}");
         const list = Array.isArray(parsed) ? parsed : [parsed];
         list.forEach((item) =>
@@ -1655,12 +1660,14 @@
             functionCalls,
             modelParts,
             sourcesMap,
+            stateMeta,
           ),
         );
         return {
           functionCalls,
           modelParts,
           sources: Array.from(sourcesMap.values()),
+          finishReason: stateMeta.finishReason,
         };
       }
 
@@ -1707,6 +1714,27 @@
           const functionCalls = [];
           const modelParts = [];
           const sourcesMap = new Map();
+          const stateMeta = { finishReason: "" };
+
+          const processSseLine = (rawLine) => {
+            const line = String(rawLine || "").trim();
+            if (!line.startsWith("data:")) return;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") return;
+            try {
+              const obj = JSON.parse(payload);
+              consumeGeminiPayload(
+                obj,
+                wrappedOnText,
+                functionCalls,
+                modelParts,
+                sourcesMap,
+                stateMeta,
+              );
+            } catch (_e) {
+              // ignore non-JSON SSE chunk
+            }
+          };
 
           while (true) {
             const { done, value } = await reader.read();
@@ -1714,27 +1742,18 @@
             buf += dec.decode(value, { stream: true });
             const lines = buf.split("\n");
             buf = lines.pop() || "";
-            for (const rawLine of lines) {
-              const line = rawLine.trim();
-              if (!line.startsWith("data:")) continue;
-              try {
-                const obj = JSON.parse(line.slice(5).trim());
-                consumeGeminiPayload(
-                  obj,
-                  wrappedOnText,
-                  functionCalls,
-                  modelParts,
-                  sourcesMap,
-                );
-              } catch (_e) {
-                // ignore non-JSON SSE chunk
-              }
-            }
+            lines.forEach(processSseLine);
+          }
+          // Flush remaining bytes and trailing SSE line without trailing newline
+          buf += dec.decode();
+          if (buf.trim()) {
+            buf.split("\n").forEach(processSseLine);
           }
           return {
             functionCalls,
             modelParts,
             sources: Array.from(sourcesMap.values()),
+            finishReason: stateMeta.finishReason,
           };
         } catch (err) {
           // If SSE stream fails (e.g. HTTP/2 reset, corporate proxy, Google Search stream timeout -> "Failed to fetch"),
@@ -1848,7 +1867,10 @@
         let useSystemInstruction = true;
         for (let round = 0; round < 3; round += 1) {
           const buildBody = () => {
-            const b = { contents };
+            const b = {
+              contents,
+              generationConfig: { maxOutputTokens: 8192 },
+            };
             if (useSystemInstruction) {
               b.systemInstruction = { parts: [{ text: fullSystem }] };
             }
@@ -1903,14 +1925,19 @@
               } else {
                 throw err;
               }
-            } else if (round === 0 && err.status === 429) {
-              // Smart 429 recovery:
-              // 1) If Google Search Grounding caused 429, retry same model without grounding.
-              // 2) If model itself hit free-tier quota (limit: 0 or RPM), try up to 2 fallback Flash models.
+            } else if (err.status === 429 || err.status === 503) {
+              // Smart 429/503 recovery (works on round 0 AND follow-up tool rounds):
+              // 1) If Google Search Grounding caused 429 on round 0, only use liveInfo for
+              //    explicit weather/wiki queries; otherwise switch directly to standard response
+              //    (1 call, avoiding extra tool-round RPM 429s).
+              // 2) If model itself hit quota (429) or temporary high demand (503), try up to 2 fallback Flash models.
               let recovered = null;
               let lastErr = err;
-              if (activeToolMode === "search") {
-                activeToolMode = "liveInfo";
+              if (round === 0 && err.status === 429 && activeToolMode === "search") {
+                const needsLiveTool =
+                  isWeatherQuery(lastUserText) ||
+                  /위키|백과사전|인물|역사|누구야|무엇인가/i.test(lastUserText);
+                activeToolMode = needsLiveTool ? "liveInfo" : "none";
                 try {
                   body = buildBody();
                   recovered = await geminiStreamOnce(
@@ -1921,11 +1948,13 @@
                     onChunk,
                   );
                   agentActions.push(
-                    "Google 검색 무료 한도 초과 → 무료 내장 조회(날씨·위키) 모드로 전환",
+                    needsLiveTool
+                      ? "Google 검색 무료 한도 초과 → 무료 내장 조회(날씨·위키) 모드로 전환"
+                      : "Google 검색 무료 한도 초과 → 일반 응답으로 자동 전환",
                   );
                 } catch (e2) {
                   lastErr = e2;
-                  if (e2.status === 400 || e2.status === 429) {
+                  if (needsLiveTool && (e2.status === 400 || e2.status === 429)) {
                     activeToolMode = "none";
                     try {
                       body = buildBody();
@@ -1945,7 +1974,7 @@
                   }
                 }
               }
-              if (!recovered && lastErr.status === 429) {
+              if (!recovered && (lastErr.status === 429 || lastErr.status === 503)) {
                 for (const altModel of fallbackModels.slice(0, 2)) {
                   switchActiveModel(altModel);
                   try {
@@ -1958,12 +1987,14 @@
                       onChunk,
                     );
                     agentActions.push(
-                      `${model} 할당량 초과 → ${altModel}로 자동 전환`,
+                      lastErr.status === 503
+                        ? `${model} 일시 과부하(503) → ${altModel}로 자동 전환`
+                        : `${model} 할당량 초과 → ${altModel}로 자동 전환`,
                     );
                     break;
                   } catch (e3) {
                     lastErr = e3;
-                    if (e3.status !== 429 && e3.status !== 404) break;
+                    if (e3.status !== 429 && e3.status !== 503 && e3.status !== 404) break;
                   }
                 }
               }
@@ -1982,7 +2013,12 @@
           }
 
           turn.sources.forEach((s) => allSources.set(s.uri, s));
-          if (turn.sources.length) {
+          if (turn.finishReason === "MAX_TOKENS") {
+            agentActions.push(
+              "응답 최대 길이(MAX_TOKENS) 도달 — '계속'이라고 입력하면 이어서 답변합니다",
+            );
+            onMeta({ sources: Array.from(allSources.values()), agentActions });
+          } else if (turn.sources.length) {
             onMeta({ sources: Array.from(allSources.values()), agentActions });
           }
 

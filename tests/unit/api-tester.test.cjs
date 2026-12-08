@@ -261,3 +261,55 @@ test("quick path segment/JSON field helpers and includeAuth toggle work safely",
   assert.equal(reqWithoutAuth.headers.Cookie, undefined);
   assert.equal(reqWithoutAuth.headers.Accept, "application/json");
 });
+
+test("compareApiResponses computes response headerDiff and formats compare history markdown", () => {
+  const { Api } = loadApiSandbox();
+  const cmp = Api.compareApiResponses(
+    {
+      status: 200,
+      headers: {
+        "Access-Control-Allow-Origin": "https://docky.co.kr",
+        "Set-Cookie": "sid=secret1",
+        "Content-Type": "application/json",
+      },
+      body: '{"ok":true}',
+    },
+    {
+      status: 200,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Credentials": "true",
+        "Set-Cookie": "sid=secret2",
+        "Content-Type": "application/json",
+      },
+      body: '{"ok":true}',
+    },
+  );
+  assert.deepEqual(
+    Array.from(cmp.headerDiff.added, (x) => x.key),
+    ["access-control-allow-credentials"],
+  );
+  assert.deepEqual(
+    Array.from(cmp.headerDiff.changed, (x) => x.key),
+    ["access-control-allow-origin"],
+  );
+  // Set-Cookie is masked on both sides so raw values never leak into diff
+  assert.ok(!JSON.stringify(cmp.headerDiff).includes("secret1"));
+  assert.ok(!JSON.stringify(cmp.headerDiff).includes("secret2"));
+
+  const md = Api.formatCompareHistoryMarkdown(
+    {
+      req: { method: "GET", url: "https://docky.co.kr/api/me" },
+      result: { status: 200 },
+    },
+    [
+      {
+        req: { method: "GET", url: "https://docky.co.kr/api/me" },
+        includeAuth: false,
+        cmp,
+      },
+    ],
+  );
+  assert.ok(md.includes("# Good ETC API 단건 비교 리포트"));
+  assert.ok(md.includes("| 1 | `GET https://docky.co.kr/api/me` | 제외 |"));
+});

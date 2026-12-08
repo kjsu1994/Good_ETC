@@ -5606,7 +5606,9 @@ def run_browser_host(
                         "page_url": cur_tab.url if cur_tab else "",
                         "actions": acts,
                         "requests": _serialize_requests(cur_tab) if cur_tab else [],
-                        "security_summary": summarize_session_audit(reqs, dom_f),
+                        "security_summary": summarize_session_audit(
+                            reqs, dom_f, page_url=cur_tab.url if cur_tab else ""
+                        ),
                     }
                 )
 
@@ -5848,6 +5850,7 @@ def run_browser_host(
                         summary = summarize_session_audit(
                             list(cur_tab.dev_requests),
                             list(cur_tab.dev_dom_findings),
+                            page_url=cur_tab.url,
                         )
                         md = format_security_report_markdown(summary, cur_tab.url)
                         Clipboard.SetText(md)
@@ -5856,6 +5859,7 @@ def run_browser_host(
                         summary = summarize_session_audit(
                             list(cur_tab.dev_requests),
                             list(cur_tab.dev_dom_findings),
+                            page_url=cur_tab.url,
                         )
                         md = format_security_report_markdown(summary, cur_tab.url)
                         self._dispatch_home_event(

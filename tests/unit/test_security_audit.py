@@ -151,6 +151,86 @@ class SecurityAuditTest(unittest.TestCase):
         self.assertEqual(ids.get("cookie_no_httponly_theme"), "info")
         self.assertEqual(res["grade"], "A")
 
+    def test_first_party_vs_third_party_separation(self) -> None:
+        summary = summarize_session_audit(
+            [
+                {
+                    "url": "https://docky.co.kr/app/home",
+                    "status": 200,
+                    "mime_type": "application/json",
+                    "response_headers": {
+                        "Strict-Transport-Security": "max-age=31536000",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                },
+                {
+                    "url": "https://kr-col-ext.nelo.navercorp.com/_store",
+                    "status": 200,
+                    "mime_type": "application/json",
+                    "response_headers": {
+                        "Access-Control-Allow-Origin": "*",
+                        "Access-Control-Allow-Credentials": "true",
+                    },
+                },
+            ],
+            page_url="https://docky.co.kr/app/home",
+        )
+        # 3rd-party CORS warning must NOT lower 1st-party grade
+        self.assertEqual(summary["grade"], "A")
+        self.assertEqual(summary["first_party_requests"], 1)
+        self.assertEqual(summary["third_party_requests"], 1)
+        self.assertEqual(len(summary["findings"]), 0)
+        self.assertTrue(
+            any(f["id"] == "cors_wildcard_credentials" for f in summary["third_party_findings"])
+        )
+        md = format_security_report_markdown(summary, "https://docky.co.kr/app/home")
+        self.assertIn("외부 리소스(3rd-Party) 참고 항목", md)
+
+    def test_cookie_dedup_scoring_ui_cookies_and_ambiguous_token_query(self) -> None:
+        # Many UI cookies + multiple session cookies should NOT drop score to 0 via duplicate penalty
+        res = audit_http_entry(
+            {
+                "url": "https://gw.example.com/ngw/sign/auth?token=abc123",
+                "status": 200,
+                "mime_type": "application/json",
+                "response_headers": {
+                    "Strict-Transport-Security": "max-age=31536000",
+                    "X-Content-Type-Options": "nosniff",
+                    "Set-Cookie": "\n".join(
+                        [
+                            "GWV=1; Path=/",
+                            "auto_save_id=1; Path=/",
+                            "app_product=mail; Path=/",
+                            "JSESSIONID=s1; Path=/",
+                            "hmail_key=s2; Path=/",
+                        ]
+                    ),
+                },
+            }
+        )
+        ids = {f["id"]: f["severity"] for f in res["findings"]}
+        # UI cookies must be info (0 penalty)
+        self.assertEqual(ids.get("cookie_no_httponly_gwv"), "info")
+        self.assertEqual(ids.get("cookie_no_httponly_auto_save_id"), "info")
+        self.assertEqual(ids.get("cookie_no_secure_app_product"), "info")
+        # Short ambiguous token is medium (needs verification), not high
+        self.assertEqual(ids.get("query_ambiguous_token_param"), "medium")
+        self.assertNotIn("query_sensitive_param", ids)
+        # Rule-group deduplication keeps score realistic (> 40 instead of 0)
+        self.assertGreater(res["score"], 40)
+
+        # Long high-entropy token in query must still be HIGH
+        high_tok_res = audit_http_entry(
+            {
+                "url": "https://gw.example.com/api?token=AbCdEf1234567890GhIjKlMnOpQr9999",
+                "status": 200,
+                "mime_type": "application/json",
+                "response_headers": {},
+            }
+        )
+        high_ids = {f["id"]: f["severity"] for f in high_tok_res["findings"]}
+        self.assertEqual(high_ids.get("query_sensitive_param"), "high")
+
 
 if __name__ == "__main__":
     unittest.main()

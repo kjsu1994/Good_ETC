@@ -1012,19 +1012,29 @@
         ${renderCards(reqSec.findings)}
       </div>` : "";
 
+    const tpList = sum.third_party_findings || [];
+    const tpBlock = tpList.length ? `
+      <details class="kv-section" style="border:1px solid var(--border);border-radius:10px;padding:8px 12px;background:var(--surface);">
+        <summary style="cursor:pointer;font:700 12px var(--sans);color:var(--text-muted);">
+          외부 리소스(3rd-Party) 참고 항목 (${tpList.length}건 · 타사 CDN/SDK — 내 사이트 등급 제외)
+        </summary>
+        <div style="margin-top:10px;">${renderCards(tpList)}</div>
+      </details>` : "";
+
     S.lastTabCopyText = (sum.findings || []).map((f) => `[${String(f.severity||"info").toUpperCase()}] ${f.title}\n- 근거: ${f.evidence}\n- 조치: ${f.remediation}`).join("\n\n");
     bodyEl.innerHTML = `
       <div class="sec-hero">
         <div class="sec-grade ${gradeCls}">${esc(sum.grade || "A")}</div>
         <div style="flex:1;min-width:180px;">
-          <div style="font:700 13px var(--sans);margin-bottom:4px;">패시브 웹 보안 스코어카드 (${sum.score ?? 100} / 100점)</div>
+          <div style="font:700 13px var(--sans);margin-bottom:4px;">내 도메인(1st-Party) 보안 스코어카드 (${sum.score ?? 100} / 100점)</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <span class="sec-chip sec-high">High ${c.high || 0}</span>
             <span class="sec-chip sec-medium">Medium ${c.medium || 0}</span>
             <span class="sec-chip sec-low">Low ${c.low || 0}</span>
             <span class="sec-chip sec-info">Info ${c.info || 0}</span>
+            ${tpList.length ? `<span class="sec-chip sec-info">외부 참고 ${tpList.length}건</span>` : ""}
           </div>
-          <div class="sec-card-meta" style="margin-top:5px;">대상: ${esc(S.pageUrl || "(현재 탭)")} · 분석 요청 ${sum.total_requests || 0}건 (비파괴 패시브 진단 · 민감 값 미노출)</div>
+          <div class="sec-card-meta" style="margin-top:5px;">대상: ${esc(S.pageUrl || "(현재 탭)")} · 내 도메인 ${sum.first_party_requests ?? sum.total_requests ?? 0}건 / 외부 ${sum.third_party_requests || 0}건</div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button id="btn-sec-scan" class="pill-btn is-primary">🛡 현재 페이지 DOM 스캔</button>
@@ -1034,9 +1044,10 @@
       </div>
       ${reqBlock}
       <div class="kv-section">
-        <div class="kv-title">현재 세션 전체 보안 항목 (${(sum.findings || []).length}건)</div>
+        <div class="kv-title">내 도메인(1st-Party) 보안 항목 (${(sum.findings || []).length}건 — 직접 수정 대상)</div>
         ${renderCards(sum.findings)}
-      </div>`;
+      </div>
+      ${tpBlock}`;
 
     const bScan = document.getElementById("btn-sec-scan");
     const bMd = document.getElementById("btn-sec-md");

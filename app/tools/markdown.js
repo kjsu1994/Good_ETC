@@ -30,7 +30,7 @@
     const codeTokens = [];
     let out = App.escapeHtml(text);
     out = out.replace(/`([^`]+)`/g, (_m, code) => {
-      const token = `§§MD_CODE_${codeTokens.length}§§`;
+      const token = `\uE000MDCODE${codeTokens.length}\uE001`;
       codeTokens.push(`<code>${code}</code>`);
       return token;
     });
@@ -54,7 +54,7 @@
     out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
     out = out.replace(/(^|[^_])_([^_\n]+)_/g, "$1<em>$2</em>");
     codeTokens.forEach((html, idx) => {
-      out = out.replace(`§§MD_CODE_${idx}§§`, html);
+      out = out.replace(`\uE000MDCODE${idx}\uE001`, () => html);
     });
     return out;
   }

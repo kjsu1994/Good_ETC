@@ -19,6 +19,14 @@ from urllib.parse import parse_qsl, urlparse
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
 SEVERITY_PENALTY = {"high": 18, "medium": 10, "low": 4, "info": 0}
 
+_HIGH_CONFIDENCE_QUERY_KEYS = re.compile(
+    r"(^|[_\-.])(pass(word|wd)?|pwd|secret|access_?token|refresh_?token|id_?token|api_?key|apikey|credential|session_?id|jsessionid|ssn|resident)($|[_\-.])",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_TOKEN_QUERY_KEYS = re.compile(
+    r"(^|[_\-.])(token|auth)($|[_\-.])",
+    re.IGNORECASE,
+)
 _SENSITIVE_QUERY_KEYS = re.compile(
     r"(^|[_\-.])(pass(word|wd)?|pwd|secret|token|access_?token|refresh_?token|id_?token|api_?key|apikey|auth|credential|session_?id|jsessionid|ssn|resident)($|[_\-.])",
     re.IGNORECASE,
@@ -28,7 +36,11 @@ _BENIGN_CURSOR_QUERY_KEYS = re.compile(
     re.IGNORECASE,
 )
 _SESSION_COOKIE_NAMES = re.compile(
-    r"(sess|session|auth|token|jwt|sid|jsessionid|phpsessid|asp\.net_sessionid|connect\.sid|login|user)",
+    r"(sess|session|auth|token|jwt|sid|jsessionid|phpsessid|asp\.net_sessionid|connect\.sid|hmail_key|login_?key|access_?key)",
+    re.IGNORECASE,
+)
+_UI_STATE_COOKIE_NAMES = re.compile(
+    r"(auto_?save|save_?id|app_?product|theme|lang|locale|layout|menu|popup|banner|notice|sidebar|view_?mode|ui_|pref|^gwv$)",
     re.IGNORECASE,
 )
 _CSRF_COOKIE_NAMES = re.compile(r"(csrf|xsrf)", re.IGNORECASE)
@@ -221,19 +233,42 @@ def _audit_jwt_tokens(entry: dict[str, Any], url: str) -> list[dict[str, Any]]:
     return findings
 
 
+def _rule_group_key(finding_id: str) -> str:
+    fid = str(finding_id or "").lower()
+    for prefix in (
+        "cookie_no_httponly_",
+        "cookie_no_secure_",
+        "cookie_no_samesite_",
+        "cookie_samesite_none_no_secure_",
+        "error_leak_",
+    ):
+        if fid.startswith(prefix):
+            return prefix.rstrip("_")
+    return fid
+
+
 def score_findings(findings: list[dict[str, Any]]) -> tuple[int, str, dict[str, int]]:
+    """Compute security score/grade while preventing duplicate penalty inflation per rule group."""
     counts = {"high": 0, "medium": 0, "low": 0, "info": 0}
-    score = 100
+    group_max_penalty: dict[str, int] = {}
+    high_groups: set[str] = set()
+
     for f in findings:
         sev = str(f.get("severity") or "info").lower()
         if sev not in counts:
             sev = "info"
         counts[sev] += 1
-        score -= SEVERITY_PENALTY.get(sev, 0)
-    score = max(0, min(100, score))
-    if counts["high"] >= 2 or score < 50:
+        grp = _rule_group_key(str(f.get("id") or ""))
+        pen = SEVERITY_PENALTY.get(sev, 0)
+        if pen > group_max_penalty.get(grp, 0):
+            group_max_penalty[grp] = pen
+        if sev == "high":
+            high_groups.add(grp)
+
+    score = max(0, min(100, 100 - sum(group_max_penalty.values())))
+    if len(high_groups) >= 2 or score < 50:
         grade = "F"
-    elif counts["high"] == 1 or score < 65:
+    elif len(high_groups) == 1 or score < 65:
         grade = "D"
     elif score < 78:
         grade = "C"
@@ -286,17 +321,27 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
                 )
             )
 
-    # 2. URL Query Sensitive Parameter Exposure
+    # 2. URL Query Sensitive Parameter Exposure (differentiates clear secrets vs ambiguous token names)
     if parsed.query:
-        risky_keys = [
-            k
-            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-            if v.strip()
-            and not _BENIGN_CURSOR_QUERY_KEYS.match(k.strip())
-            and _SENSITIVE_QUERY_KEYS.search(k)
-        ]
-        if risky_keys:
-            uniq_keys = ", ".join(dict.fromkeys(risky_keys))
+        high_keys: list[str] = []
+        ambiguous_keys: list[str] = []
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+            ks = k.strip()
+            vs = v.strip()
+            if not vs or _BENIGN_CURSOR_QUERY_KEYS.match(ks):
+                continue
+            if _HIGH_CONFIDENCE_QUERY_KEYS.search(ks):
+                high_keys.append(ks)
+            elif _AMBIGUOUS_TOKEN_QUERY_KEYS.search(ks):
+                looks_like_secret = bool(_JWT_REGEX.search(vs)) or (
+                    len(vs) >= 24 and bool(re.search(r"[A-Za-z]", vs)) and bool(re.search(r"\d", vs))
+                )
+                if looks_like_secret:
+                    high_keys.append(ks)
+                else:
+                    ambiguous_keys.append(ks)
+        if high_keys:
+            uniq_keys = ", ".join(dict.fromkeys(high_keys))
             findings.append(
                 _make_finding(
                     "query_sensitive_param",
@@ -304,7 +349,21 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
                     "high",
                     f"URL 쿼리스트링에 민감 파라미터 포함 ({uniq_keys})",
                     f"URL 파라미터명 감지: {uniq_keys} (서버 로그·브라우저 히스토리·Referer에 노출 위험)",
-                    "비밀번호·토큰·API 키는 URL 쿼리가 아닌 POST Body 또는 Authorization 헤더로 전달하세요.",
+                    "비밀번호·인증 토큰·API 키는 URL 쿼리가 아닌 POST Body 또는 Authorization 헤더로 전달하세요.",
+                    "A02:2021 Cryptographic Failures",
+                    url,
+                )
+            )
+        if ambiguous_keys:
+            uniq_amb = ", ".join(dict.fromkeys(ambiguous_keys))
+            findings.append(
+                _make_finding(
+                    "query_ambiguous_token_param",
+                    "정보 노출",
+                    "medium",
+                    f"확인 필요 — URL 쿼리에 '{uniq_amb}' 파라미터 포함",
+                    "실제 로그인/세션 인증 토큰이라면 유출 위험이 높지만, 단순 페이지 상태값·일회성 nonce·캐시 방지용 파라미터라면 실질 위험은 낮습니다.",
+                    "인증/권한 용도의 토큰이라면 POST Body 또는 Authorization 헤더로 옮기고, 단순 상태값/nonce라면 조치하지 않아도 됩니다.",
                     "A02:2021 Cryptographic Failures",
                     url,
                 )
@@ -468,22 +527,32 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
             )
 
         # 5. Cookie Flags Audit (Metadata only — values NEVER stored)
+        # Differentiates session/auth cookies vs UI/preference cookies to avoid score inflation
         cookie_flags = entry.get("cookie_flags")
         if not isinstance(cookie_flags, list):
             cookie_flags = parse_set_cookie_flags(resp_hdrs.get("set-cookie", ""))
         for ck in cookie_flags:
             cname = str(ck.get("name") or "cookie")
             is_csrf = bool(_CSRF_COOKIE_NAMES.search(cname))
-            is_sess = bool(_SESSION_COOKIE_NAMES.search(cname)) and not is_csrf
+            is_ui_pref = bool(_UI_STATE_COOKIE_NAMES.search(cname))
+            is_sess = bool(_SESSION_COOKIE_NAMES.search(cname)) and not is_csrf and not is_ui_pref
             if not ck.get("http_only") and not is_csrf:
                 findings.append(
                     _make_finding(
                         f"cookie_no_httponly_{cname.lower()}",
                         "쿠키 보안",
                         "high" if is_sess else "info",
-                        f"쿠키 '{cname}'에 HttpOnly 속성 누락",
-                        "JavaScript(document.cookie)에서 해당 쿠키에 접근 가능해 XSS 발생 시 탈취 위험이 있습니다.",
-                        f"Set-Cookie 응답 시 '{cname}' 쿠키에 HttpOnly 플래그를 추가하세요.",
+                        f"쿠키 '{cname}'에 HttpOnly 속성 누락" + ("" if is_sess else " (일반/UI 쿠키 참고)"),
+                        (
+                            "세션/인증 쿠키에 HttpOnly가 없어 XSS 발생 시 JavaScript로 탈취될 위험이 있습니다."
+                            if is_sess
+                            else "프론트엔드 UI/상태용 쿠키라면 JavaScript 접근을 위해 의도적으로 HttpOnly를 제외하는 경우가 많습니다."
+                        ),
+                        (
+                            f"Set-Cookie 응답 시 '{cname}' 쿠키에 HttpOnly 플래그를 추가하세요."
+                            if is_sess
+                            else "민감한 인증 정보가 담기지 않은 UI/상태 쿠키라면 그대로 두어도 무방합니다."
+                        ),
                         "A07:2021 Identification and Authentication Failures",
                         url,
                     )
@@ -493,10 +562,14 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
                     _make_finding(
                         f"cookie_no_secure_{cname.lower()}",
                         "쿠키 보안",
-                        "high" if is_https else "info",
-                        f"쿠키 '{cname}'에 Secure 속성 누락",
-                        "HTTPS가 아닌 평문 연결에서도 쿠키가 전송될 수 있습니다." if is_https else "로컬 HTTP 환경이지만 HTTPS 배포 시 Secure 플래그가 필수입니다.",
-                        f"HTTPS 배포 시 '{cname}' 쿠키에 Secure 플래그를 반드시 설정하세요.",
+                        ("high" if is_https else "info") if is_sess else "info",
+                        f"쿠키 '{cname}'에 Secure 속성 누락" + ("" if is_sess else " (일반/UI 쿠키 참고)"),
+                        (
+                            "HTTPS가 아닌 평문 연결에서도 세션 쿠키가 전송될 수 있습니다."
+                            if (is_https and is_sess)
+                            else "HTTPS 환경에서는 일반 쿠키에도 Secure 플래그 추가가 권장됩니다(점수 감점 제외 참고 항목)."
+                        ),
+                        f"HTTPS 배포 시 '{cname}' 쿠키에 Secure 플래그 설정을 권장합니다.",
                         "A02:2021 Cryptographic Failures",
                         url,
                     )
@@ -507,8 +580,8 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
                     _make_finding(
                         f"cookie_no_samesite_{cname.lower()}",
                         "쿠키 보안",
-                        "medium" if is_sess else "low",
-                        f"쿠키 '{cname}'에 SameSite 속성 누락",
+                        "medium" if is_sess else "info",
+                        f"쿠키 '{cname}'에 SameSite 속성 누락" + ("" if is_sess else " (일반/UI 쿠키 참고)"),
                         "CSRF(교차 사이트 요청 위조) 방어를 위해 SameSite 명시가 권장됩니다.",
                         f"'{cname}' 쿠키에 SameSite=Lax 또는 SameSite=Strict를 설정하세요.",
                         "A01:2021 Broken Access Control",
@@ -520,7 +593,7 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
                     _make_finding(
                         f"cookie_samesite_none_no_secure_{cname.lower()}",
                         "쿠키 보안",
-                        "high",
+                        "high" if is_sess else "medium",
                         f"쿠키 '{cname}'가 SameSite=None이지만 Secure 누락",
                         "최신 브라우저는 Secure 없는 SameSite=None 쿠키를 차단합니다.",
                         "SameSite=None 사용 시 반드시 Secure 속성을 함께 지정하세요.",
@@ -563,27 +636,80 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_MULTI_LABEL_TLDS = frozenset(
+    {"co.kr", "or.kr", "go.kr", "ac.kr", "ne.kr", "re.kr", "co.jp", "ne.jp", "co.uk", "org.uk", "com.au"}
+)
+
+
+def _registrable_domain(hostname: str) -> str:
+    host = (hostname or "").strip().lower().strip("[]")
+    if not host or "." not in host:
+        return host
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    parts = [p for p in host.split(".") if p]
+    if len(parts) <= 2:
+        return ".".join(parts)
+    last2 = ".".join(parts[-2:])
+    if last2 in _MULTI_LABEL_TLDS and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return last2
+
+
+def is_same_site_url(req_url: str, page_url: str) -> bool:
+    """Return True if req_url belongs to the same registrable site as page_url."""
+    page_host = (urlparse(str(page_url or "")).hostname or "").strip().lower()
+    req_host = (urlparse(str(req_url or "")).hostname or "").strip().lower()
+    if not page_host or not req_host:
+        return True
+    return _registrable_domain(page_host) == _registrable_domain(req_host)
+
+
 def summarize_session_audit(
     entries: list[dict[str, Any]],
     dom_findings: list[dict[str, Any]] | None = None,
+    page_url: str = "",
 ) -> dict[str, Any]:
-    """Aggregate & deduplicate passive findings across all captured requests + DOM."""
-    merged: dict[str, dict[str, Any]] = {}
+    """Aggregate & deduplicate passive findings separated into 1st-party vs 3rd-party."""
+    base_page_url = str(page_url or "").strip()
+    if not base_page_url:
+        for ent in entries or []:
+            pu = str(ent.get("page_url") or ent.get("url") or "").strip()
+            if pu.startswith(("http://", "https://")):
+                base_page_url = pu
+                break
+
+    merged_first: dict[str, dict[str, Any]] = {}
+    merged_third: dict[str, dict[str, Any]] = {}
+    first_req_count = 0
+    third_req_count = 0
+
     for ent in entries or []:
+        ent_url = str(ent.get("url") or "")
+        is_first = is_same_site_url(ent_url, base_page_url) if base_page_url else True
+        if is_first:
+            first_req_count += 1
+        else:
+            third_req_count += 1
+        target_map = merged_first if is_first else merged_third
         res = audit_http_entry(ent)
         for f in res["findings"]:
             key = f"{f['id']}::{f['category']}"
-            if key not in merged:
+            if key not in target_map:
                 item = dict(f)
+                item["scope"] = "first_party" if is_first else "third_party"
                 item["affected_urls"] = [f["url"]] if f.get("url") else []
-                merged[key] = item
+                target_map[key] = item
             else:
-                if f.get("url") and f["url"] not in merged[key]["affected_urls"] and len(merged[key]["affected_urls"]) < 5:
-                    merged[key]["affected_urls"].append(f["url"])
+                if f.get("url") and f["url"] not in target_map[key]["affected_urls"] and len(target_map[key]["affected_urls"]) < 5:
+                    target_map[key]["affected_urls"].append(f["url"])
 
     for df in dom_findings or []:
         key = f"dom::{df.get('id', df.get('title', ''))}"
-        if key not in merged:
+        if key not in merged_first:
             item = _make_finding(
                 str(df.get("id") or "dom_finding"),
                 str(df.get("category") or "DOM 위생"),
@@ -594,52 +720,78 @@ def summarize_session_audit(
                 str(df.get("owasp") or ""),
                 str(df.get("url") or ""),
             )
+            item["scope"] = "first_party"
             item["affected_urls"] = [item["url"]] if item["url"] else []
-            merged[key] = item
+            merged_first[key] = item
 
-    all_findings = sorted(
-        merged.values(),
+    first_findings = sorted(
+        merged_first.values(),
         key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["category"], x["title"]),
     )
-    score, grade, counts = score_findings(all_findings)
+    third_findings = sorted(
+        merged_third.values(),
+        key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["category"], x["title"]),
+    )
+    score, grade, counts = score_findings(first_findings)
+    _, _, third_counts = score_findings(third_findings)
     return {
         "score": score,
         "grade": grade,
         "counts": counts,
+        "third_party_counts": third_counts,
         "total_requests": len(entries or []),
-        "findings": all_findings,
+        "first_party_requests": first_req_count,
+        "third_party_requests": third_req_count,
+        "findings": first_findings,
+        "third_party_findings": third_findings,
     }
 
 
 def format_security_report_markdown(summary: dict[str, Any], page_url: str = "") -> str:
     """Format a shareable Markdown security audit report (sensitive values excluded)."""
     counts = summary.get("counts") or {}
+    tp_counts = summary.get("third_party_counts") or {}
+    tp_findings = summary.get("third_party_findings") or []
     lines = [
         "# Good ETC 패시브 웹 보안 진단 리포트",
         "",
         f"- **대상 페이지**: {page_url or '(미지정)'}",
-        f"- **보안 등급**: **{summary.get('grade', 'A')}** ({summary.get('score', 100)} / 100점)",
-        f"- **분석 요청 수**: {summary.get('total_requests', 0)}건",
-        f"- **탐지 요약**: High {counts.get('high', 0)} · Medium {counts.get('medium', 0)} · Low {counts.get('low', 0)} · Info {counts.get('info', 0)}",
-        "",
+        f"- **내 도메인 보안 등급**: **{summary.get('grade', 'A')}** ({summary.get('score', 100)} / 100점)",
+        f"- **분석 요청 수**: 총 {summary.get('total_requests', 0)}건 (내 도메인 {summary.get('first_party_requests', summary.get('total_requests', 0))}건 · 외부 리소스 {summary.get('third_party_requests', 0)}건)",
+        f"- **내 도메인 탐지 요약**: High {counts.get('high', 0)} · Medium {counts.get('medium', 0)} · Low {counts.get('low', 0)} · Info {counts.get('info', 0)}",
     ]
+    if tp_findings:
+        lines.append(
+            f"- **외부 리소스(3rd-Party) 참고**: {len(tp_findings)}건 (High {tp_counts.get('high', 0)} · Medium {tp_counts.get('medium', 0)} · Low {tp_counts.get('low', 0)} — 등급 산정 제외)"
+        )
+    lines.append("")
+
     findings = summary.get("findings") or []
     if not findings:
-        lines.append("✅ 탐지된 주요 패시브 보안 취약점이 없습니다.")
-        return "\n".join(lines)
+        lines.append("✅ 내 도메인(1st-Party)에서 탐지된 주요 패시브 보안 취약점이 없습니다.")
+    else:
+        lines.append("## 1. 내 도메인(1st-Party) 탐지 항목 — 직접 수정 대상")
+        lines.append("")
+        for idx, f in enumerate(findings, 1):
+            sev = str(f.get("severity") or "info").upper()
+            lines.append(f"### {idx}. [{sev}] {f.get('title', '')}")
+            lines.append(f"- **분류**: {f.get('category', '')}" + (f" ({f.get('owasp')})" if f.get("owasp") else ""))
+            if f.get("evidence"):
+                lines.append(f"- **근거**: {f['evidence']}")
+            if f.get("remediation"):
+                lines.append(f"- **권장 조치**: {f['remediation']}")
+            urls = f.get("affected_urls") or ([f["url"]] if f.get("url") else [])
+            if urls:
+                lines.append(f"- **관련 URL**: {', '.join(urls[:3])}")
+            lines.append("")
 
-    lines.append("## 탐지 항목 상세")
-    lines.append("")
-    for idx, f in enumerate(findings, 1):
-        sev = str(f.get("severity") or "info").upper()
-        lines.append(f"### {idx}. [{sev}] {f.get('title', '')}")
-        lines.append(f"- **분류**: {f.get('category', '')}" + (f" ({f.get('owasp')})" if f.get("owasp") else ""))
-        if f.get("evidence"):
-            lines.append(f"- **근거**: {f['evidence']}")
-        if f.get("remediation"):
-            lines.append(f"- **권장 조치**: {f['remediation']}")
-        urls = f.get("affected_urls") or ([f["url"]] if f.get("url") else [])
-        if urls:
-            lines.append(f"- **관련 URL**: {', '.join(urls[:3])}")
+    if tp_findings:
+        lines.append("## 2. 외부 리소스(3rd-Party) 참고 항목 — 타사 SDK/CDN (연동 방식 점검용)")
+        lines.append("")
+        for idx, f in enumerate(tp_findings, 1):
+            sev = str(f.get("severity") or "info").upper()
+            urls = f.get("affected_urls") or ([f["url"]] if f.get("url") else [])
+            url_txt = f" — `{urls[0]}`" if urls else ""
+            lines.append(f"- [{sev}] **{f.get('title', '')}** ({f.get('category', '')}){url_txt}")
         lines.append("")
     return "\n".join(lines)

@@ -510,6 +510,33 @@
       );
     }
 
+    const baseHdrMap = {};
+    const currHdrMap = {};
+    const normResHdrs = (hdrs, out) => {
+      Object.entries(hdrs || {}).forEach(([k, v]) => {
+        const lk = String(k || "").trim().toLowerCase();
+        if (!lk) return;
+        out[lk] = /^(set-cookie|authorization|x-api-key|cookie)$/i.test(lk)
+          ? "***MASKED***"
+          : String(v ?? "");
+      });
+    };
+    normResHdrs(baseline?.headers, baseHdrMap);
+    normResHdrs(current?.headers, currHdrMap);
+    const headerDiff = { added: [], removed: [], changed: [] };
+    const allHdrKeys = Array.from(
+      new Set([...Object.keys(baseHdrMap), ...Object.keys(currHdrMap)]),
+    ).sort();
+    allHdrKeys.forEach((k) => {
+      const inB = Object.prototype.hasOwnProperty.call(baseHdrMap, k);
+      const inC = Object.prototype.hasOwnProperty.call(currHdrMap, k);
+      if (!inB && inC) headerDiff.added.push({ key: k, current: currHdrMap[k] });
+      else if (inB && !inC) headerDiff.removed.push({ key: k, baseline: baseHdrMap[k] });
+      else if (baseHdrMap[k] !== currHdrMap[k]) {
+        headerDiff.changed.push({ key: k, baseline: baseHdrMap[k], current: currHdrMap[k] });
+      }
+    });
+
     return {
       baselineStatus: baseStatus,
       currentStatus: currStatus,
@@ -521,11 +548,39 @@
       baselinePretty: baseFmt.pretty,
       currentPretty: currFmt.pretty,
       jsonDiff,
+      headerDiff,
       sideBySide,
       diffLineCount,
       identical: !statusChanged && baseBody === currBody,
       summaryText: summaryParts.join(" · "),
     };
+  }
+
+  function formatCompareHistoryMarkdown(baselineSnap, historyList = []) {
+    const baseMethod = baselineSnap?.req?.method || baselineSnap?.draft?.method || "GET";
+    const baseUrl = baselineSnap?.req?.url || baselineSnap?.draft?.url || "(미지정)";
+    const baseStatus = baselineSnap?.result?.status ?? "-";
+    const lines = [
+      "# Good ETC API 단건 비교 리포트",
+      "",
+      `- **기준 요청(Baseline)**: \`${baseMethod} ${baseUrl}\` (HTTP ${baseStatus})`,
+      `- **비교 건수**: ${historyList.length}건`,
+      "",
+      "| # | 요청 | Auth | 상태 | 크기 변화 | 요약 |",
+      "| --- | --- | --- | --- | --- | --- |",
+    ];
+    historyList.forEach((item, idx) => {
+      const method = item.req?.method || "GET";
+      const url = item.req?.url || "";
+      const auth = item.includeAuth === false ? "제외" : "포함";
+      const st = `${item.cmp?.baselineStatus ?? "-"} → ${item.cmp?.currentStatus ?? "-"}`;
+      const sz = item.cmp?.sizeDeltaLabel || "0 B";
+      const sum = String(item.cmp?.summaryText || "").replace(/\|/g, "\\|");
+      lines.push(
+        `| ${historyList.length - idx} | \`${method} ${url}\` | ${auth} | ${st} | ${sz} | ${sum} |`,
+      );
+    });
+    return lines.join("\n");
   }
 
   function normalizeExternalRequest(d = {}, normalizeUrlFn) {
@@ -1677,12 +1732,72 @@
               .join("")
           : `<tr><td colspan="3" style="padding:12px;text-align:center;color:var(--muted);">본문에 달라진 줄이 없습니다.</td></tr>`;
 
+        const hdrRows = [
+          ...(cmp.headerDiff?.added || []).map((x) => ({
+            kind: "+",
+            cls: "badge-ok",
+            key: x.key,
+            before: "(없음)",
+            after: x.current,
+          })),
+          ...(cmp.headerDiff?.removed || []).map((x) => ({
+            kind: "-",
+            cls: "badge-danger",
+            key: x.key,
+            before: x.baseline,
+            after: "(없음)",
+          })),
+          ...(cmp.headerDiff?.changed || []).map((x) => ({
+            kind: "~",
+            cls: "badge-warn",
+            key: x.key,
+            before: x.baseline,
+            after: x.current,
+          })),
+        ];
+        const headerDiffHtml = hdrRows.length
+          ? `
+            <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;">
+              <div style="padding:6px 10px;font-size:12px;font-weight:700;background:var(--surface-2);border-bottom:1px solid var(--border);">응답 헤더 차이 (${hdrRows.length}건 · CORS/Content-Type 등)</div>
+              <div style="max-height:130px;overflow:auto;">
+                <table style="width:100%;border-collapse:collapse;font-size:11.5px;font-family:var(--font-mono);">
+                  <thead>
+                    <tr style="text-align:left;border-bottom:1px solid var(--border);">
+                      <th style="padding:4px 8px;width:36px;">유형</th>
+                      <th style="padding:4px 8px;width:190px;">헤더</th>
+                      <th style="padding:4px 8px;">기준 응답</th>
+                      <th style="padding:4px 8px;">재전송 응답</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${hdrRows
+                      .slice(0, 30)
+                      .map(
+                        (r) => `
+                      <tr style="border-bottom:1px solid var(--border);">
+                        <td style="padding:3px 8px;"><span class="badge ${r.cls}">${r.kind}</span></td>
+                        <td style="padding:3px 8px;font-weight:700;">${App.escapeHtml(r.key)}</td>
+                        <td style="padding:3px 8px;color:var(--muted);word-break:break-all;">${App.escapeHtml(String(r.before).slice(0, 90))}</td>
+                        <td style="padding:3px 8px;word-break:break-all;">${App.escapeHtml(String(r.after).slice(0, 90))}</td>
+                      </tr>`,
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+          : "";
+
         const historyHtml = compareHistory.length
           ? `
             <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;">
-              <div style="padding:6px 10px;font-size:12px;font-weight:700;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+              <div style="padding:6px 10px;font-size:12px;font-weight:700;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span>단건 비교 누적 이력 (${compareHistory.length}건)</span>
-                <button type="button" class="btn btn-sm" id="btn-api-compare-clear-hist">이력 비우기</button>
+                <div style="display:flex;gap:5px;">
+                  <button type="button" class="btn btn-sm" id="btn-api-compare-export-md">📋 MD 복사</button>
+                  <button type="button" class="btn btn-sm" id="btn-api-compare-export-json">💾 JSON 저장</button>
+                  <button type="button" class="btn btn-sm" id="btn-api-compare-clear-hist">이력 비우기</button>
+                </div>
               </div>
               <div style="max-height:132px;overflow:auto;">
                 <table style="width:100%;border-collapse:collapse;font-size:11.5px;font-family:var(--font-mono);">
@@ -1751,6 +1866,7 @@
                 <strong>재전송:</strong> ${App.escapeHtml(currentReq?.method || "")} ${App.escapeHtml(currentReq?.url || "")}
               </div>
             </div>
+            ${headerDiffHtml}
             ${fieldHtml}
             <div style="border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:240px;">
               <table style="width:100%;border-collapse:collapse;font-size:11.5px;font-family:var(--font-mono);">
@@ -1789,6 +1905,47 @@
             ].join("\n");
             await App.copyText(report);
             UI.showToast("비교 요약을 클립보드에 복사했습니다.", "success");
+          };
+        }
+        const expMdBtn = resCompareEl.querySelector("#btn-api-compare-export-md");
+        if (expMdBtn) {
+          expMdBtn.onclick = async () => {
+            const md = formatCompareHistoryMarkdown(baseSnap, compareHistory);
+            await App.copyText(md);
+            UI.showToast("누적 비교 리포트(Markdown)를 클립보드에 복사했습니다.", "success");
+          };
+        }
+        const expJsonBtn = resCompareEl.querySelector("#btn-api-compare-export-json");
+        if (expJsonBtn) {
+          expJsonBtn.onclick = () => {
+            const payload = {
+              exportedAt: new Date().toISOString(),
+              baseline: {
+                method: baseSnap.req?.method || baseSnap.draft.method,
+                url: baseSnap.req?.url || baseSnap.draft.url,
+                status: baseSnap.result?.status ?? 0,
+              },
+              comparisons: compareHistory.map((it) => ({
+                at: new Date(it.at).toISOString(),
+                method: it.req?.method || "GET",
+                url: it.req?.url || "",
+                includeAuth: it.includeAuth !== false,
+                baselineStatus: it.cmp.baselineStatus,
+                currentStatus: it.cmp.currentStatus,
+                sizeDelta: it.cmp.sizeDelta,
+                summary: it.cmp.summaryText,
+              })),
+            };
+            const blob = new Blob([JSON.stringify(payload, null, 2)], {
+              type: "application/json;charset=utf-8",
+            });
+            const dlUrl = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = dlUrl;
+            a.download = `goodetc-api-compare-${Date.now()}.json`;
+            a.click();
+            URL.revokeObjectURL(dlUrl);
+            UI.showToast("누적 비교 이력을 JSON 파일로 저장했습니다.", "success");
           };
         }
         const clearCmpHistBtn = resCompareEl.querySelector("#btn-api-compare-clear-hist");
@@ -2686,6 +2843,7 @@
     setJsonBodyField,
     composeSingleRequest,
     compareApiResponses,
+    formatCompareHistoryMarkdown,
     normalizeExternalRequest,
     buildAiAnalysisPrompt,
   };
