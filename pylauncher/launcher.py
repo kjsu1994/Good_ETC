@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import webbrowser
 from pathlib import Path
 from urllib.parse import urlencode
@@ -37,10 +39,86 @@ APP_WIDTH = 1360
 APP_HEIGHT = 900
 
 
+def _launcher_log_path() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home())
+    log_dir = Path(base) / "GoodETC"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return log_dir / "launcher.log"
+
+
+def write_log(message: str, *, error: bool = False) -> None:
+    try:
+        log_path = _launcher_log_path()
+        if log_path.exists() and log_path.stat().st_size > 1024 * 1024:
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-200_000:]
+            log_path.write_text(tail, encoding="utf-8")
+        level = "ERROR" if error else "INFO"
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [{level}] {message}\n")
+    except Exception:
+        pass
+
+
 def safe_print(message: str, *, error: bool = False) -> None:
+    write_log(message, error=error)
     stream = sys.stderr if error else sys.stdout
     if stream:
-        print(message, file=stream)
+        try:
+            print(message, file=stream)
+        except Exception:
+            pass
+
+
+def show_error_dialog(title: str, message: str) -> None:
+    if os.name != "nt":
+        return
+    try:
+        # MB_OK (0x0) | MB_ICONERROR (0x10) | MB_SETFOREGROUND (0x10000)
+        ctypes.windll.user32.MessageBoxW(None, message, title, 0x00010010)
+    except Exception:
+        pass
+
+
+def ask_yes_no_dialog(title: str, message: str) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        # MB_YESNO (0x4) | MB_ICONWARNING (0x30) | MB_SETFOREGROUND (0x10000)
+        result = ctypes.windll.user32.MessageBoxW(None, message, title, 0x00010034)
+        return result == 6  # IDYES
+    except Exception:
+        return False
+
+
+def unblock_bundled_binaries() -> None:
+    """Remove Windows Mark-of-the-Web (Zone.Identifier) ADS from bundled DLLs.
+
+    When a portable folder is downloaded or copied from another PC, Windows attaches
+    ':Zone.Identifier' streams to DLLs, causing .NET (pythonnet) Assembly.LoadFrom
+    to fail with FileLoadException (HRESULT 0x80131515).
+    """
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return
+    roots = {APP_ROOT}
+    try:
+        roots.add(Path(sys.executable).resolve().parent)
+    except Exception:
+        pass
+    removed = 0
+    for root in roots:
+        if not root.exists():
+            continue
+        for ext in ("*.dll", "*.pyd", "*.exe", "*.config"):
+            for target in root.rglob(ext):
+                ads = f"{target}:Zone.Identifier"
+                try:
+                    if os.path.exists(ads):
+                        os.remove(ads)
+                        removed += 1
+                except Exception:
+                    pass
+    if removed:
+        write_log(f"Removed Zone.Identifier from {removed} bundled file(s).")
 
 
 def local_ip() -> str:
@@ -210,13 +288,23 @@ def resolve_icon_path() -> str | None:
     return None
 
 
+def _import_browser_host():
+    try:
+        from pylauncher.browser_host import run_browser_host
+
+        return run_browser_host
+    except ImportError:
+        from browser_host import run_browser_host  # type: ignore
+
+        return run_browser_host
+
+
 def run_native_browser(server: LauncherServer) -> None:
     if os.name != "nt":
         run_pywebview(server)
         return
     try:
-        from pylauncher.browser_host import run_browser_host
-
+        run_browser_host = _import_browser_host()
         run_browser_host(
             server.home_view_url,
             app_title=APP_TITLE,
@@ -226,10 +314,30 @@ def run_native_browser(server: LauncherServer) -> None:
         )
     except Exception as exc:
         safe_print(
-            f"[Good ETC] Native browser host fallback to classic window: {exc}",
+            f"[Good ETC] Native browser host fallback to classic window: {exc}\n{traceback.format_exc()}",
             error=True,
         )
-        run_pywebview(server)
+        try:
+            run_pywebview(server)
+        except Exception as fallback_exc:
+            safe_print(
+                f"[Good ETC] Classic pywebview fallback also failed: {fallback_exc}\n{traceback.format_exc()}",
+                error=True,
+            )
+            log_path = _launcher_log_path()
+            open_in_browser = ask_yes_no_dialog(
+                f"{APP_TITLE} 내장 브라우저 전환 안내",
+                "내장 WebView2 브라우저 창을 열지 못했습니다.\n"
+                "(Microsoft Edge WebView2 런타임 미설치 또는 .NET 보안 제한 가능성)\n\n"
+                f"원인: {exc}\n\n"
+                "대신 PC의 기본 웹 브라우저(Edge/Chrome)로 Good ETC를 바로 실행할까요?\n"
+                f"(상세 로그: {log_path})",
+            )
+            if open_in_browser:
+                webbrowser.open(server.home_view_url)
+                run_until_stopped()
+                return
+            raise fallback_exc from exc
 
 
 def run_until_stopped() -> None:
@@ -274,6 +382,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    unblock_bundled_binaries()
     args = parse_args()
     server = LauncherServer(args.host, args.port)
     try:
@@ -292,8 +401,20 @@ def main() -> None:
             run_pywebview(server)
         else:
             run_native_browser(server)
-    except OSError as exc:
-        safe_print(f"Failed to start launcher: {exc}", error=True)
+    except Exception as exc:
+        safe_print(
+            f"Failed to start launcher: {exc}\n{traceback.format_exc()}",
+            error=True,
+        )
+        if not args.no_window:
+            log_path = _launcher_log_path()
+            show_error_dialog(
+                f"{APP_TITLE} 실행 오류",
+                "런처를 시작하지 못했습니다.\n\n"
+                f"원인: {exc}\n\n"
+                "Microsoft Edge WebView2 런타임 설치 여부와\n"
+                f"로그 파일을 확인해 주세요:\n{log_path}",
+            )
         raise SystemExit(1)
     finally:
         server.stop()

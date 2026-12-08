@@ -16,6 +16,13 @@ $OneDirFolder = Join-Path $DistDir "GoodETC_Launcher"
 $OutputExe = if ($OneFile) { $OldOneFileExe } else { Join-Path $OneDirFolder "GoodETC_Launcher.exe" }
 $PortableZip = Join-Path $DistDir "GoodETC_Launcher_Portable.zip"
 
+$RunningProcs = Get-Process -Name "GoodETC_Launcher" -ErrorAction SilentlyContinue
+if ($RunningProcs) {
+  Write-Host "Stopping running GoodETC_Launcher process(es) before rebuild..."
+  $RunningProcs | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 1
+}
+
 if (Test-Path $PythonCache) {
   Remove-Item -LiteralPath $PythonCache -Recurse -Force
 }
@@ -71,6 +78,12 @@ if ($LASTEXITCODE -ne 0) {
   --name GoodETC_Launcher `
   @IconArgs `
   --paths "$RootDir" `
+  --paths "$LauncherDir" `
+  --hidden-import pylauncher.browser_host `
+  --hidden-import pylauncher.security_audit `
+  --hidden-import game.server `
+  --hidden-import clr `
+  --hidden-import webview `
   $HomeData `
   $AppData `
   $GameData `
@@ -82,6 +95,38 @@ if ($LASTEXITCODE -ne 0) {
 
 if ($LASTEXITCODE -ne 0) {
   throw "PyInstaller failed with exit code $LASTEXITCODE"
+}
+
+$ExeConfigContent = @"
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <loadFromRemoteSources enabled="true" />
+  </runtime>
+</configuration>
+"@
+$ExeConfigPath = "$OutputExe.config"
+[System.IO.File]::WriteAllText($ExeConfigPath, $ExeConfigContent, [System.Text.UTF8Encoding]::new($false))
+Write-Host "Generated .NET config: $ExeConfigPath"
+
+if (-not $OneFile -and (Test-Path $OneDirFolder)) {
+  $InternalDir = Join-Path $OneDirFolder "_internal"
+  $RequiredBundlePaths = @(
+    (Join-Path $InternalDir "index.html"),
+    (Join-Path $InternalDir "app"),
+    (Join-Path $InternalDir "game\index.html"),
+    (Join-Path $InternalDir "pylauncher\assets\inspector.html"),
+    (Join-Path $InternalDir "webview\lib\Microsoft.Web.WebView2.Core.dll"),
+    (Join-Path $InternalDir "webview\lib\Microsoft.Web.WebView2.WinForms.dll"),
+    (Join-Path $InternalDir "webview\lib\runtimes\win-x64\native\WebView2Loader.dll"),
+    (Join-Path $InternalDir "pythonnet\runtime\Python.Runtime.dll")
+  )
+  foreach ($reqPath in $RequiredBundlePaths) {
+    if (-not (Test-Path $reqPath)) {
+      throw "Build verification failed: missing bundled asset '$reqPath'"
+    }
+  }
+  Write-Host "Verified bundled assets in: $InternalDir"
 }
 
 if (-not $OneFile -and (Test-Path $OneDirFolder)) {

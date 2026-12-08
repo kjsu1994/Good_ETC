@@ -1515,6 +1515,23 @@ def run_browser_host(
     webview_pkg_dir = Path(_pywebview.__file__).resolve().parent
     lib_dir = webview_pkg_dir / "lib"
 
+    # Ensure native WebView2Loader.dll is discoverable on any Windows PC (portable/frozen)
+    arch_folder = "win-x64" if ctypes.sizeof(ctypes.c_void_p) == 8 else "win-x86"
+    native_dir = lib_dir / "runtimes" / arch_folder / "native"
+    for dll_dir in (native_dir, lib_dir):
+        if dll_dir.is_dir():
+            dll_dir_str = str(dll_dir)
+            try:
+                os.add_dll_directory(dll_dir_str)
+            except Exception:
+                pass
+            if dll_dir_str not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = dll_dir_str + os.pathsep + os.environ.get("PATH", "")
+    loader_dll = native_dir / "WebView2Loader.dll"
+    if loader_dll.is_file():
+        with contextlib.suppress(Exception):
+            ctypes.WinDLL(str(loader_dll))
+
     clr.AddReference("System")
     clr.AddReference("System.Drawing")
     clr.AddReference("System.Windows.Forms")
