@@ -885,6 +885,8 @@
     showClock: true,
     quality: "low",
     mute: true,
+    bgmTrack: "paperPiano",
+    paperSfx: false,
     night: false,
     idleMinutes: 0,
   };

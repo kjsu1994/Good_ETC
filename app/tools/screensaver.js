@@ -35,7 +35,12 @@
         params.set("autowalk", prefs.autoWalk !== false ? "1" : "0");
         params.set("hint", "0");
         params.set("quality", prefs.quality || "low");
-        params.set("mute", prefs.mute === false ? "0" : "1");
+        const wantNativePaperPiano =
+          prefs.mute === false &&
+          (!prefs.bgmTrack || prefs.bgmTrack === "paperPiano");
+        const wantPaperSfx = Boolean(prefs.paperSfx);
+        params.set("mute", wantNativePaperPiano || wantPaperSfx ? "0" : "1");
+        params.set("sfx", wantPaperSfx ? "1" : "0");
         if (prefs.night) params.set("night", "1");
         if (seedOverride !== null && Number.isFinite(seedOverride)) {
           params.set("seed", String(seedOverride));
@@ -81,6 +86,542 @@
     { mins: 10, label: "10분" },
     { mins: 15, label: "15분" },
   ];
+
+  const BGM_TRACKS = [
+    { id: "paperPiano", label: "종이 피아노" },
+    { id: "musicBox", label: "포근한 오르골" },
+    { id: "lofi", label: "따뜻한 로파이" },
+    { id: "rainPiano", label: "비 오는 창가" },
+    { id: "fireplace", label: "화덕 불멍" },
+    { id: "auto", label: "자동 순환" },
+  ];
+
+  const BGM_ROTATE_ORDER = [
+    "paperPiano",
+    "musicBox",
+    "lofi",
+    "rainPiano",
+    "fireplace",
+  ];
+  const BGM_AUTO_ROTATE_MS = 120000;
+
+  function resolveBgmTrack(id) {
+    return BGM_TRACKS.some((t) => t.id === id) ? id : "paperPiano";
+  }
+
+  /* ---- Zero-Asset Web Audio Healing BGM Synth Engine ---- */
+  function createScreensaverBgmEngine() {
+    let ctx = null;
+    let masterGain = null;
+    let dryGain = null;
+    let wetGain = null;
+    let currentTrack = null;
+    let stepTimer = null;
+    let ambientNodes = [];
+    let barIdx = 0;
+    let stepIdx = 0;
+
+    function midiToHz(midi) {
+      return 440 * Math.pow(2, (midi - 69) / 12);
+    }
+
+    function createSoftReverbBuffer(audioCtx) {
+      const rate = audioCtx.sampleRate;
+      const len = Math.floor(rate * 2.1);
+      const buf = audioCtx.createBuffer(2, len, rate);
+      for (let ch = 0; ch < 2; ch++) {
+        const data = buf.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < len; i++) {
+          const t = i / len;
+          const env = Math.pow(1 - t, 2.4) * Math.min(1, i / (rate * 0.025));
+          const white = Math.random() * 2 - 1;
+          lp = lp * 0.72 + white * 0.28;
+          data[i] = lp * env * 0.45;
+        }
+      }
+      return buf;
+    }
+
+    function createNoiseBuffer(audioCtx, seconds, mode) {
+      const rate = audioCtx.sampleRate;
+      const len = Math.floor(rate * seconds);
+      const buf = audioCtx.createBuffer(2, len, rate);
+      for (let ch = 0; ch < 2; ch++) {
+        const data = buf.getChannelData(ch);
+        let b0 = 0;
+        let b1 = 0;
+        let b2 = 0;
+        let last = 0;
+        for (let i = 0; i < len; i++) {
+          const w = Math.random() * 2 - 1;
+          if (mode === "brown") {
+            last = (last + 0.02 * w) / 1.02;
+            data[i] = last * 3.2;
+          } else {
+            b0 = 0.997 * b0 + w * 0.029;
+            b1 = 0.985 * b1 + w * 0.032;
+            b2 = 0.95 * b2 + w * 0.048;
+            data[i] = (b0 + b1 + b2 + w * 0.02) * 1.1;
+          }
+        }
+      }
+      return buf;
+    }
+
+    function ensureContext() {
+      if (ctx) {
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+        return true;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      ctx = new AC();
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -16;
+      comp.knee.value = 18;
+      comp.ratio.value = 3;
+      comp.connect(ctx.destination);
+
+      masterGain = ctx.createGain();
+      masterGain.gain.value = 0.0001;
+      masterGain.connect(comp);
+
+      dryGain = ctx.createGain();
+      dryGain.gain.value = 0.76;
+      dryGain.connect(masterGain);
+
+      const convolver = ctx.createConvolver();
+      convolver.buffer = createSoftReverbBuffer(ctx);
+      wetGain = ctx.createGain();
+      wetGain.gain.value = 0.36;
+      dryGain.connect(convolver);
+      convolver.connect(wetGain);
+      wetGain.connect(masterGain);
+
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
+      return true;
+    }
+
+    function playTone({
+      midi,
+      when,
+      dur = 1.6,
+      vel = 0.14,
+      wave = "sine",
+      overtone = 0,
+      cutoff = 1600,
+      attack = 0.018,
+      detune = 0,
+      pan = 0,
+    }) {
+      if (!ctx || !dryGain) return;
+      const freq = midiToHz(midi);
+      const t0 = Math.max(ctx.currentTime + 0.01, when);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(vel, t0 + attack);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(cutoff, t0);
+      filter.frequency.exponentialRampToValueAtTime(
+        Math.max(260, cutoff * 0.45),
+        t0 + dur,
+      );
+      filter.Q.value = 0.6;
+
+      const osc = ctx.createOscillator();
+      osc.type = wave;
+      osc.frequency.setValueAtTime(freq, t0);
+      if (detune) osc.detune.setValueAtTime(detune, t0);
+      osc.connect(filter);
+
+      let osc2 = null;
+      if (overtone > 0) {
+        osc2 = ctx.createOscillator();
+        const og = ctx.createGain();
+        osc2.type = "sine";
+        osc2.frequency.setValueAtTime(freq * overtone, t0);
+        og.gain.value = 0.24;
+        osc2.connect(og);
+        og.connect(filter);
+      }
+
+      filter.connect(env);
+      if (ctx.createStereoPanner) {
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-0.6, Math.min(0.6, pan));
+        env.connect(p);
+        p.connect(dryGain);
+      } else {
+        env.connect(dryGain);
+      }
+
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.06);
+      if (osc2) {
+        osc2.start(t0);
+        osc2.stop(t0 + dur + 0.06);
+      }
+    }
+
+    function playCrackle(when) {
+      if (!ctx || !dryGain) return;
+      const t0 = Math.max(ctx.currentTime + 0.01, when);
+      const len = Math.floor(ctx.sampleRate * (0.012 + Math.random() * 0.025));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const decay = Math.pow(1 - i / len, 3.2);
+        d[i] = (Math.random() * 2 - 1) * decay;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 1500 + Math.random() * 2600;
+      bp.Q.value = 2.2;
+      const g = ctx.createGain();
+      g.gain.value = 0.055 + Math.random() * 0.075;
+      src.connect(bp);
+      bp.connect(g);
+      if (ctx.createStereoPanner) {
+        const p = ctx.createStereoPanner();
+        p.pan.value = (Math.random() * 2 - 1) * 0.45;
+        g.connect(p);
+        p.connect(dryGain);
+      } else {
+        g.connect(dryGain);
+      }
+      src.start(t0);
+    }
+
+    function clearAmbient() {
+      ambientNodes.forEach((node) => {
+        try {
+          if (typeof node.stop === "function") node.stop();
+        } catch (_e) {}
+        try {
+          if (typeof node.disconnect === "function") node.disconnect();
+        } catch (_e) {}
+      });
+      ambientNodes = [];
+    }
+
+    function startAmbientLayer(kind) {
+      if (!ctx || !masterGain) return;
+      if (kind === "rain") {
+        const src = ctx.createBufferSource();
+        src.buffer = createNoiseBuffer(ctx, 4, "pink");
+        src.loop = true;
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.value = 1050;
+        bp.Q.value = 0.55;
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.value = 2400;
+        const g = ctx.createGain();
+        g.gain.value = 0.095;
+        src.connect(bp);
+        bp.connect(lp);
+        lp.connect(g);
+        g.connect(masterGain);
+        src.start();
+        ambientNodes.push(src, bp, lp, g);
+      } else if (kind === "vinyl") {
+        const src = ctx.createBufferSource();
+        src.buffer = createNoiseBuffer(ctx, 3, "pink");
+        src.loop = true;
+        const hp = ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.value = 1200;
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.value = 4200;
+        const g = ctx.createGain();
+        g.gain.value = 0.018;
+        src.connect(hp);
+        hp.connect(lp);
+        lp.connect(g);
+        g.connect(masterGain);
+        src.start();
+        ambientNodes.push(src, hp, lp, g);
+      } else if (kind === "hearth") {
+        const src = ctx.createBufferSource();
+        src.buffer = createNoiseBuffer(ctx, 4, "brown");
+        src.loop = true;
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.value = 165;
+        const g = ctx.createGain();
+        g.gain.value = 0.22;
+        src.connect(lp);
+        lp.connect(g);
+        g.connect(masterGain);
+        src.start();
+        ambientNodes.push(src, lp, g);
+      }
+    }
+
+    const CHORDS = {
+      paperPiano: [
+        [48, 55, 60, 64],
+        [45, 52, 57, 60],
+        [41, 48, 53, 57],
+        [43, 50, 55, 59],
+      ],
+      musicBox: [
+        [65, 69, 72, 76, 79],
+        [64, 67, 71, 74, 79],
+        [62, 65, 69, 72, 76],
+        [60, 64, 67, 71, 76],
+        [58, 62, 65, 69, 74],
+        [57, 60, 64, 67, 72],
+        [55, 58, 62, 65, 70],
+        [60, 64, 67, 70, 74],
+      ],
+      lofi: [
+        [50, 53, 57, 60, 64],
+        [43, 53, 57, 59, 64],
+        [48, 52, 55, 59, 62],
+        [45, 52, 55, 60, 62],
+        [41, 48, 52, 57, 60],
+        [40, 47, 50, 55, 59],
+        [50, 53, 57, 60, 64],
+        [43, 50, 53, 57, 60],
+      ],
+      rainPiano: [
+        [45, 52, 55, 59, 64],
+        [41, 48, 52, 57, 60],
+        [48, 55, 59, 62, 64],
+        [40, 47, 50, 55, 59],
+      ],
+      fireplace: [
+        [48, 55, 62, 64],
+        [45, 52, 59, 60],
+        [41, 48, 55, 57],
+        [43, 50, 55, 62],
+      ],
+    };
+
+    function scheduleStep() {
+      if (!ctx || !currentTrack) return;
+      const now = ctx.currentTime + 0.03;
+      const prog = CHORDS[currentTrack] || CHORDS.paperPiano;
+      const chord = prog[barIdx % prog.length];
+
+      if (currentTrack === "paperPiano") {
+        if (stepIdx % 4 === 0) {
+          chord.forEach((m, i) =>
+            playTone({
+              midi: m,
+              when: now + i * 0.055,
+              dur: 2.3,
+              vel: i === 0 ? 0.13 : 0.085,
+              wave: "triangle",
+              cutoff: 1150,
+              attack: 0.025,
+              pan: (i - 1.5) * 0.16,
+            }),
+          );
+        }
+        const arp = chord[stepIdx % chord.length] + 12;
+        if (stepIdx % 2 === 1 || Math.random() < 0.65) {
+          playTone({
+            midi: arp,
+            when: now + 0.02,
+            dur: 1.5,
+            vel: 0.075,
+            wave: "sine",
+            overtone: 2,
+            cutoff: 1500,
+            attack: 0.02,
+            pan: ((stepIdx % 4) - 1.5) * 0.2,
+          });
+        }
+        stepIdx = (stepIdx + 1) % 4;
+        if (stepIdx === 0) barIdx++;
+      } else if (currentTrack === "musicBox") {
+        const pattern = [0, 2, 4, 3, 1, 4];
+        const note = chord[pattern[stepIdx % pattern.length] % chord.length];
+        playTone({
+          midi: note + (stepIdx === 2 ? 12 : 0),
+          when: now,
+          dur: 1.75,
+          vel: stepIdx % 3 === 0 ? 0.11 : 0.08,
+          wave: "sine",
+          overtone: 3,
+          cutoff: 3200,
+          attack: 0.008,
+          pan: ((stepIdx % 5) - 2) * 0.16,
+        });
+        if (stepIdx === 0) {
+          playTone({
+            midi: chord[0] - 12,
+            when: now,
+            dur: 2.6,
+            vel: 0.085,
+            wave: "sine",
+            cutoff: 1200,
+            attack: 0.02,
+            pan: -0.1,
+          });
+        }
+        stepIdx = (stepIdx + 1) % 6;
+        if (stepIdx === 0) barIdx++;
+      } else if (currentTrack === "lofi") {
+        if (stepIdx === 0) {
+          chord.forEach((m, i) => {
+            playTone({
+              midi: m,
+              when: now + i * 0.032,
+              dur: 3.1,
+              vel: i === 0 ? 0.12 : 0.075,
+              wave: "triangle",
+              cutoff: 880,
+              attack: 0.03,
+              detune: i % 2 === 0 ? -4 : 4,
+              pan: (i - 2) * 0.14,
+            });
+          });
+        } else if (stepIdx === 2 || (stepIdx === 3 && Math.random() < 0.6)) {
+          const mel = chord[2 + (stepIdx % (chord.length - 2))] + 12;
+          playTone({
+            midi: mel,
+            when: now + 0.04,
+            dur: 1.4,
+            vel: 0.068,
+            wave: "sine",
+            overtone: 2,
+            cutoff: 1100,
+            attack: 0.025,
+            detune: 3,
+            pan: 0.18,
+          });
+        }
+        stepIdx = (stepIdx + 1) % 4;
+        if (stepIdx === 0) barIdx++;
+      } else if (currentTrack === "rainPiano") {
+        if (stepIdx === 0) {
+          chord.slice(0, 3).forEach((m, i) =>
+            playTone({
+              midi: m,
+              when: now + i * 0.09,
+              dur: 3.8,
+              vel: i === 0 ? 0.11 : 0.072,
+              wave: "triangle",
+              cutoff: 920,
+              attack: 0.045,
+              pan: (i - 1) * 0.2,
+            }),
+          );
+        }
+        if (stepIdx === 1 || stepIdx === 3) {
+          const hi = chord[(stepIdx + barIdx) % chord.length] + 12;
+          playTone({
+            midi: hi,
+            when: now + 0.08,
+            dur: 2.5,
+            vel: 0.068,
+            wave: "sine",
+            cutoff: 1250,
+            attack: 0.035,
+            pan: stepIdx === 1 ? -0.25 : 0.25,
+          });
+        }
+        stepIdx = (stepIdx + 1) % 4;
+        if (stepIdx === 0) barIdx++;
+      } else if (currentTrack === "fireplace") {
+        // Organic fireplace crackles + warm slow hearth drone
+        const pops = 1 + Math.floor(Math.random() * 3);
+        for (let k = 0; k < pops; k++) {
+          playCrackle(now + Math.random() * 0.68);
+        }
+        if (stepIdx === 0) {
+          chord.forEach((m, i) =>
+            playTone({
+              midi: m,
+              when: now + i * 0.14,
+              dur: 5.2,
+              vel: i === 0 ? 0.085 : 0.052,
+              wave: "sine",
+              cutoff: 720,
+              attack: 0.55,
+              detune: i % 2 === 0 ? -5 : 5,
+              pan: (i - 1.5) * 0.18,
+            }),
+          );
+        }
+        stepIdx = (stepIdx + 1) % 6;
+        if (stepIdx === 0) barIdx++;
+      }
+    }
+
+    function stopTimers() {
+      if (stepTimer) {
+        clearInterval(stepTimer);
+        stepTimer = null;
+      }
+    }
+
+    function play(trackId) {
+      const next = CHORDS[trackId] ? trackId : "lofi";
+      if (!ensureContext()) return;
+      if (currentTrack === next && stepTimer) {
+        masterGain.gain.setTargetAtTime(0.62, ctx.currentTime, 0.28);
+        return;
+      }
+      stopTimers();
+      clearAmbient();
+      currentTrack = next;
+      barIdx = 0;
+      stepIdx = 0;
+
+      if (next === "rainPiano") startAmbientLayer("rain");
+      else if (next === "lofi") startAmbientLayer("vinyl");
+      else if (next === "fireplace") startAmbientLayer("hearth");
+
+      masterGain.gain.cancelScheduledValues(ctx.currentTime);
+      masterGain.gain.setTargetAtTime(0.62, ctx.currentTime, 0.32);
+
+      const stepMsMap = {
+        paperPiano: 760,
+        musicBox: 470,
+        lofi: 830,
+        rainPiano: 1050,
+        fireplace: 720,
+      };
+      scheduleStep();
+      stepTimer = setInterval(scheduleStep, stepMsMap[next] || 800);
+    }
+
+    function stop() {
+      stopTimers();
+      clearAmbient();
+      currentTrack = null;
+      if (ctx && masterGain) {
+        masterGain.gain.cancelScheduledValues(ctx.currentTime);
+        masterGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.16);
+      }
+    }
+
+    return {
+      play,
+      stop,
+      get track() {
+        return currentTrack;
+      },
+    };
+  }
+
+  const bgmEngine = createScreensaverBgmEngine();
 
   function resolveScene(id) {
     return SCREENSAVER_SCENES[id] || SCREENSAVER_SCENES.papertrails;
@@ -316,13 +857,18 @@
       let currentSceneId = resolveScene(prefs.scene).id;
       let currentSeed = null;
       let isFullscreen = false;
+      let isStageActive = false;
       let hudHideTimer = null;
       let hudHovering = false;
       let clockTimer = null;
+      let autoBgmTimer = null;
+      let autoBgmIdx = 0;
       let liveState = {
         autoWalk: prefs.autoWalk !== false,
         night: Boolean(prefs.night),
         musicOn: prefs.mute === false,
+        bgmTrack: resolveBgmTrack(prefs.bgmTrack),
+        sfxOn: Boolean(prefs.paperSfx),
         autoOrbit: prefs.autoOrbit !== false,
         blaze: Boolean(prefs.boilerBlaze),
       };
@@ -405,11 +951,11 @@
               <button type="button" class="ss-hud-btn ss-ctrl-papertrails" id="btn-ss-view" title="카메라 시점 전환 (V)">
                 ${Icons.svg("eye", "svg-ic-sm")} <span>시점</span>
               </button>
-              <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.musicOn ? "is-on" : ""}" id="btn-ss-music" title="피아노 음악 ON/OFF (M)">
-                ${Icons.svg(liveState.musicOn ? "volume2" : "volumeX", "svg-ic-sm")} <span>음악</span>
-              </button>
-              <button type="button" class="ss-hud-btn ss-ctrl-papertrails" id="btn-ss-seed" title="새로운 종이 세계 생성">
+              <button type="button" class="ss-hud-btn ss-ctrl-papertrails" id="btn-ss-seed" title="다른 바이옴(사막 · 설원 · 벚꽃 · 소나무숲 · 초원)으로 즉시 이동">
                 ${Icons.svg("refresh", "svg-ic-sm")} <span>새 세계</span>
+              </button>
+              <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.sfxOn ? "is-on" : ""}" id="btn-ss-sfx" title="발자국 · 종이 접힘 효과음 ON/OFF">
+                ${Icons.svg("sparkles", "svg-ic-sm")} <span>효과음</span>
               </button>
 
               <!-- Boiler Room-Only Controls -->
@@ -424,6 +970,13 @@
               </button>
 
               <!-- Common Controls -->
+              <span class="ss-hud-sep"></span>
+              <button type="button" class="ss-hud-btn ${liveState.musicOn ? "is-on" : ""}" id="btn-ss-music" title="배경음악 ON/OFF (M)">
+                ${Icons.svg(liveState.musicOn ? "volume2" : "volumeX", "svg-ic-sm")} <span>음악</span>
+              </button>
+              <select id="sel-ss-bgm" class="ss-hud-select" title="배경음악 테마 선택">
+                ${BGM_TRACKS.map((tr) => `<option value="${tr.id}" ${liveState.bgmTrack === tr.id ? "selected" : ""}>BGM: ${tr.label}</option>`).join("")}
+              </select>
               <button type="button" class="ss-hud-btn ${prefs.showClock !== false ? "is-on" : ""}" id="btn-ss-clock" title="시계 오버레이 표시/숨김">
                 ${Icons.svg("clock", "svg-ic-sm")} <span>시계</span>
               </button>
@@ -467,6 +1020,7 @@
       const btnView = root.querySelector("#btn-ss-view");
       const btnMusic = root.querySelector("#btn-ss-music");
       const btnSeed = root.querySelector("#btn-ss-seed");
+      const btnSfx = root.querySelector("#btn-ss-sfx");
       const btnAutoOrbit = root.querySelector("#btn-ss-autoorbit");
       const btnBlaze = root.querySelector("#btn-ss-blaze");
       const btnResetCam = root.querySelector("#btn-ss-resetcam");
@@ -475,6 +1029,62 @@
       const btnFsTop = root.querySelector("#btn-ss-fullscreen-top");
       const selQuality = root.querySelector("#sel-ss-quality");
       const selIdle = root.querySelector("#sel-ss-idle");
+      const selBgm = root.querySelector("#sel-ss-bgm");
+
+      function getEffectiveTrack() {
+        if (liveState.bgmTrack === "auto") {
+          return BGM_ROTATE_ORDER[autoBgmIdx % BGM_ROTATE_ORDER.length];
+        }
+        return resolveBgmTrack(liveState.bgmTrack);
+      }
+
+      function clearAutoBgmTimer() {
+        if (autoBgmTimer) {
+          clearInterval(autoBgmTimer);
+          autoBgmTimer = null;
+        }
+      }
+
+      function syncAudioEngine() {
+        const activeNow = isStageActive && !document.hidden;
+        if (currentSceneId === "papertrails") {
+          sendCmd("setSfx", activeNow && Boolean(liveState.sfxOn));
+        }
+
+        const shouldPlay = activeNow && liveState.musicOn;
+        if (!shouldPlay) {
+          clearAutoBgmTimer();
+          bgmEngine.stop();
+          if (currentSceneId === "papertrails") {
+            sendCmd("setMusic", false);
+          }
+          return;
+        }
+
+        const effective = getEffectiveTrack();
+        const usePaperNative =
+          currentSceneId === "papertrails" && effective === "paperPiano";
+
+        if (usePaperNative) {
+          bgmEngine.stop();
+          sendCmd("setMusic", true);
+        } else {
+          if (currentSceneId === "papertrails") {
+            sendCmd("setMusic", false);
+          }
+          bgmEngine.play(effective);
+        }
+
+        if (liveState.bgmTrack === "auto" && !autoBgmTimer) {
+          autoBgmTimer = setInterval(() => {
+            if (!isStageActive || document.hidden || !liveState.musicOn) return;
+            autoBgmIdx = (autoBgmIdx + 1) % BGM_ROTATE_ORDER.length;
+            syncAudioEngine();
+          }, BGM_AUTO_ROTATE_MS);
+        } else if (liveState.bgmTrack !== "auto") {
+          clearAutoBgmTimer();
+        }
+      }
 
       function sendCmd(cmd, value) {
         if (!iframe || !iframe.contentWindow) return;
@@ -520,6 +1130,12 @@
         if (btnMusic) {
           btnMusic.classList.toggle("is-on", Boolean(liveState.musicOn));
           btnMusic.innerHTML = `${Icons.svg(liveState.musicOn ? "volume2" : "volumeX", "svg-ic-sm")} <span>음악</span>`;
+        }
+        if (btnSfx) {
+          btnSfx.classList.toggle("is-on", Boolean(liveState.sfxOn));
+        }
+        if (selBgm) {
+          selBgm.value = resolveBgmTrack(liveState.bgmTrack);
         }
         if (btnAutoOrbit) {
           btnAutoOrbit.classList.toggle("is-on", Boolean(liveState.autoOrbit));
@@ -570,6 +1186,8 @@
           autoWalk: prefs.autoWalk !== false,
           night: Boolean(prefs.night),
           musicOn: prefs.mute === false,
+          bgmTrack: resolveBgmTrack(prefs.bgmTrack),
+          sfxOn: Boolean(prefs.paperSfx),
           autoOrbit: prefs.autoOrbit !== false,
           blaze: Boolean(prefs.boilerBlaze),
         };
@@ -578,6 +1196,7 @@
         iframe.title = `${scene.fullTitle} 화면보호기`;
         iframe.src = scene.buildUrl(prefs, seedOverride);
         syncHudButtons();
+        syncAudioEngine();
         wakeHud();
       }
 
@@ -596,6 +1215,7 @@
       }
 
       function pauseScene() {
+        isStageActive = false;
         if (clockTimer) {
           clearInterval(clockTimer);
           clockTimer = null;
@@ -604,6 +1224,7 @@
           clearTimeout(hudHideTimer);
           hudHideTimer = null;
         }
+        syncAudioEngine();
         if (isFullscreen) exitFullscreen(false);
         sendCmd("pause");
       }
@@ -655,6 +1276,7 @@
         if (iframe.src && !iframe.src.endsWith("about:blank")) {
           if (loadingEl) loadingEl.classList.add("hidden");
           sendCmd("getState");
+          syncAudioEngine();
         }
       });
 
@@ -696,17 +1318,60 @@
         sendCmd("nextView");
       });
 
-      btnMusic?.addEventListener("click", () => {
+      function toggleMusic() {
         liveState.musicOn = !liveState.musicOn;
         prefs = App.setScreensaverPrefs({ mute: !liveState.musicOn });
-        sendCmd("toggleMusic");
         syncHudButtons();
+        syncAudioEngine();
+      }
+
+      btnMusic?.addEventListener("click", toggleMusic);
+
+      selBgm?.addEventListener("change", () => {
+        const nextTrack = resolveBgmTrack(selBgm.value);
+        liveState.bgmTrack = nextTrack;
+        if (nextTrack === "auto") {
+          autoBgmIdx = currentSceneId === "boilerRoom" ? 4 : 0;
+        }
+        liveState.musicOn = true;
+        prefs = App.setScreensaverPrefs({
+          bgmTrack: nextTrack,
+          mute: false,
+        });
+        syncHudButtons();
+        syncAudioEngine();
+        const found = BGM_TRACKS.find((t) => t.id === nextTrack);
+        if (found) {
+          UI.showToast(
+            nextTrack === "auto"
+              ? "배경음악 자동 순환(2분 간격)을 시작합니다."
+              : `배경음악: ${found.label}`,
+            "info",
+            1800,
+          );
+        }
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        syncAudioEngine();
       });
 
       btnSeed?.addEventListener("click", () => {
-        currentSeed = Math.floor(1000 + Math.random() * 899999);
-        loadCurrentScene(currentSeed);
-        UI.showToast(`새로운 종이 세계 (#${currentSeed})를 펼칩니다.`, "info");
+        sendCmd("jumpWorld");
+      });
+
+      btnSfx?.addEventListener("click", () => {
+        liveState.sfxOn = !liveState.sfxOn;
+        prefs = App.setScreensaverPrefs({ paperSfx: liveState.sfxOn });
+        syncHudButtons();
+        syncAudioEngine();
+        UI.showToast(
+          liveState.sfxOn
+            ? "발자국 · 종이 접힘 효과음을 켰습니다."
+            : "효과음을 껐습니다.",
+          "info",
+          1600,
+        );
       });
 
       btnAutoOrbit?.addEventListener("click", () => {
@@ -789,8 +1454,19 @@
         } else if (msg.type === "papertrails:state") {
           liveState.autoWalk = Boolean(msg.autoWalk);
           liveState.night = Boolean(msg.night);
-          liveState.musicOn = Boolean(msg.musicOn);
           syncHudButtons();
+        } else if (msg.type === "papertrails:toggleMusic") {
+          toggleMusic();
+        } else if (msg.type === "papertrails:jumped") {
+          const biomeNames = {
+            heartland: "초원 마을",
+            desert: "사막 오아시스",
+            snow: "설원 눈마을",
+            blossom: "벚꽃 정원",
+            pinewood: "소나무 숲",
+          };
+          const label = biomeNames[msg.biome] || "새로운 지역";
+          UI.showToast(`${label}로 이동했습니다.`, "info", 2000);
         } else if (msg.type === "screensaver:state") {
           if (typeof msg.autoOrbit === "boolean")
             liveState.autoOrbit = msg.autoOrbit;
@@ -801,6 +1477,7 @@
 
       root._ssActivate = (opts = {}) => {
         activeSection = root;
+        isStageActive = true;
         updateClock();
         if (!clockTimer) clockTimer = setInterval(updateClock, 1000);
         if (opts && opts.scene && SCREENSAVER_SCENES[opts.scene]) {
@@ -815,6 +1492,7 @@
           loadCurrentScene(currentSeed);
         } else {
           sendCmd("resume");
+          syncAudioEngine();
           wakeHud();
         }
         if (opts && opts.fullscreen) {
@@ -831,8 +1509,12 @@
 
       window.addEventListener("goodetc:screensaver-prefs-changed", () => {
         prefs = App.getScreensaverPrefs();
+        liveState.bgmTrack = resolveBgmTrack(prefs.bgmTrack);
+        liveState.musicOn = prefs.mute === false;
+        liveState.sfxOn = Boolean(prefs.paperSfx);
         if (selIdle) selIdle.value = String(Number(prefs.idleMinutes || 0));
         if (selQuality) selQuality.value = prefs.quality || "low";
+        if (selBgm) selBgm.value = liveState.bgmTrack;
         syncHudButtons();
       });
 
@@ -859,6 +1541,8 @@
 
   window.GoodEtcScreensaver = {
     SCREENSAVER_SCENES,
+    BGM_TRACKS,
+    bgmEngine,
     buildPapertrailsUrl,
     buildSceneUrl,
     launchQuick,
