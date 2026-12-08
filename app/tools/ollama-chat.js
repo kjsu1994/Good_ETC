@@ -2241,8 +2241,16 @@
           if (opts.role) selectRole(opts.role);
           if (typeof opts.prompt === "string" && opts.prompt.trim()) {
             inputEl.value = opts.prompt;
+            inputEl.dispatchEvent(new Event("input", { bubbles: true }));
             inputEl.focus();
             UI.flashElement(composerWrap);
+            if (opts.autoSend && !activeAbort) {
+              setTimeout(() => {
+                if (!activeAbort && inputEl.value.trim()) {
+                  sendBtn?.click();
+                }
+              }, 80);
+            }
           }
         },
       };
