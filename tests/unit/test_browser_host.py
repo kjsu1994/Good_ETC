@@ -16,6 +16,7 @@ from pylauncher.browser_host import (
     build_postman_collection_v21,
     build_ytdlp_command,
     classify_credential_change,
+    classify_media_content_type,
     dpapi_decrypt,
     dpapi_encrypt,
     extract_media_kind,
@@ -407,6 +408,44 @@ class BrowserHostHelpersTest(unittest.TestCase):
         self.assertEqual(
             normalize_media_url("https://cdn.example.com/movie.mp4?token=1"),
             "https://cdn.example.com/movie.mp4?token=1",
+        )
+
+    def test_classify_media_content_type_detects_extensionless_streams(self) -> None:
+        self.assertEqual(
+            classify_media_content_type(
+                "application/vnd.apple.mpegurl; charset=utf-8",
+                "https://cdn.example.com/stream/abc123?token=xyz",
+            ),
+            "HLS",
+        )
+        self.assertEqual(
+            classify_media_content_type(
+                "application/dash+xml",
+                "https://cdn.example.com/manifest?id=1",
+            ),
+            "DASH",
+        )
+        self.assertEqual(
+            classify_media_content_type(
+                "video/mp4",
+                "https://cdn.example.com/play?id=42",
+            ),
+            "VIDEO",
+        )
+        # Individual TS/M4S segments must be skipped
+        self.assertEqual(
+            classify_media_content_type(
+                "video/mp2t",
+                "https://cdn.example.com/seg01.ts",
+            ),
+            "",
+        )
+        self.assertEqual(
+            classify_media_content_type(
+                "video/mp4",
+                "https://cdn.example.com/chunk01.m4s",
+            ),
+            "",
         )
 
 

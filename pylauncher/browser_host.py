@@ -1232,6 +1232,54 @@ def extract_media_kind(url: str) -> str:
     return ""
 
 
+def classify_media_content_type(content_type: str, url: str = "") -> str:
+    """Classify an HTTP response Content-Type as HLS, DASH, VIDEO, AUDIO, or ''."""
+    ct = (content_type or "").split(";", 1)[0].strip().lower()
+    if not ct:
+        return ""
+    raw_url = (url or "").strip()
+    if raw_url and raw_url.startswith(("blob:", "data:", "javascript:")):
+        return ""
+    path_lower = ""
+    if raw_url:
+        try:
+            path_lower = (urlparse(raw_url).path or "").lower()
+        except Exception:
+            path_lower = ""
+    # Skip individual transport segments (.ts / .m4s) so only playlists or full videos appear
+    if path_lower.endswith(".ts") or path_lower.endswith(".m4s") or ct == "video/mp2t":
+        return ""
+    if ct in (
+        "application/vnd.apple.mpegurl",
+        "application/x-mpegurl",
+        "audio/mpegurl",
+        "audio/x-mpegurl",
+    ):
+        return "HLS"
+    if ct == "application/dash+xml":
+        return "DASH"
+    if ct in (
+        "video/mp4",
+        "video/webm",
+        "video/ogg",
+        "video/quicktime",
+        "video/x-matroska",
+        "video/x-m4v",
+    ):
+        return "VIDEO"
+    if ct in (
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/aac",
+        "audio/ogg",
+        "audio/webm",
+        "audio/wav",
+        "audio/flac",
+    ):
+        return "AUDIO"
+    return ""
+
+
 def suggest_media_filename(url: str, page_title: str = "", kind: str = "VIDEO") -> str:
     """Create a clean Windows-safe filename for a detected media item."""
     parsed = urlparse(url or "")
@@ -3307,6 +3355,9 @@ def run_browser_host(
                         core.WebResourceRequested += (
                             lambda s, ev, _t=tab: self._on_web_resource_requested(_t, ev)
                         )
+                        core.WebResourceResponseReceived += (
+                            lambda s, ev, _t=tab: self._on_web_resource_response(_t, ev)
+                        )
                     except Exception:
                         pass
 
@@ -3408,6 +3459,43 @@ def run_browser_host(
             )
             if tab.tab_id == self._active_tab_id:
                 self._sync_nav_buttons()
+
+        def _on_web_resource_response(self, tab: BrowserTab, ev: Any) -> None:
+            """Detect extension-less or iframe-embedded HLS/DASH/MP4 streams via HTTP Content-Type."""
+            try:
+                if tab.pinned:
+                    return
+                resp = getattr(ev, "Response", None)
+                req = getattr(ev, "Request", None)
+                if resp is None or req is None:
+                    return
+                status = int(getattr(resp, "StatusCode", 0) or 0)
+                if status < 200 or status >= 400:
+                    return
+                req_url = str(getattr(req, "Uri", "") or "").strip()
+                if not req_url.startswith(("http://", "https://")):
+                    return
+                headers = getattr(resp, "Headers", None)
+                if headers is None:
+                    return
+                ctype = ""
+                try:
+                    ctype = str(headers.GetHeader("Content-Type") or "")
+                except Exception:
+                    ctype = ""
+                kind = classify_media_content_type(ctype, req_url)
+                if not kind:
+                    return
+                if kind == "VIDEO":
+                    try:
+                        clen = int(str(headers.GetHeader("Content-Length") or "0") or 0)
+                        if 0 < clen < 4096:
+                            return
+                    except Exception:
+                        pass
+                self._record_media_item(tab, req_url, kind)
+            except Exception:
+                pass
 
         def _on_web_resource_requested(self, tab: BrowserTab, ev: Any) -> None:
             try:
@@ -6766,13 +6854,84 @@ def run_browser_host(
                             pct = int(m.group(1)) if m else None
                             _set_status(msg, progress=pct)
 
-                        if item["kind"] == "HLS":
-                            saved = download_hls_media(
-                                item["url"],
-                                dest,
-                                referer=item.get("referer") or tab.url or "",
-                                on_status=_on_st,
-                            )
+                        if item["kind"] in ("HLS", "DASH"):
+                            # Prefer yt-dlp + embedded ffmpeg so HLS/DASH converts cleanly into a playable MP4
+                            saved = None
+                            cookie_file: Optional[Path] = None
+                            try:
+                                import subprocess
+
+                                ytdlp_bin = ensure_ytdlp_binary(on_status=_on_st)
+                                ffmpeg_path = find_ffmpeg_binary()
+                                ref_url = item.get("referer") or tab.url or ""
+                                cookie_file = _export_tab_cookies_async(ref_url or item["url"])
+                                out_tpl = str(dl_dir / f"{dest.stem}.%(ext)s")
+                                cmd = [
+                                    str(ytdlp_bin),
+                                    "--newline",
+                                    "--no-playlist",
+                                    "--no-check-certificates",
+                                    "--user-agent",
+                                    BROWSER_UA,
+                                    "-o",
+                                    out_tpl,
+                                ]
+                                if ref_url:
+                                    cmd.extend(["--referer", ref_url])
+                                if cookie_file:
+                                    cmd.extend(["--cookies", str(cookie_file)])
+                                if ffmpeg_path:
+                                    cmd.extend(
+                                        [
+                                            "--ffmpeg-location",
+                                            str(ffmpeg_path.parent),
+                                            "--merge-output-format",
+                                            "mp4",
+                                            "--remux-video",
+                                            "mp4",
+                                        ]
+                                    )
+                                cmd.append(item["url"])
+                                _set_status("HLS/DASH 스트림을 MP4로 변환 다운로드 중...", progress=10)
+                                proc = subprocess.Popen(
+                                    cmd,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT,
+                                    text=True,
+                                    encoding="utf-8",
+                                    errors="replace",
+                                    creationflags=0x08000000 if os.name == "nt" else 0,
+                                )
+                                if proc.stdout:
+                                    for ln in proc.stdout:
+                                        clean = ln.strip()
+                                        prog = parse_ytdlp_progress(clean)
+                                        if prog:
+                                            _set_status(prog["text"], progress=prog["percent"])
+                                if proc.wait() == 0:
+                                    mp4_cand = dl_dir / f"{dest.stem}.mp4"
+                                    saved = mp4_cand if mp4_cand.is_file() else dest
+                            except Exception:
+                                saved = None
+                            finally:
+                                if cookie_file:
+                                    with contextlib.suppress(Exception):
+                                        cookie_file.unlink(missing_ok=True)
+                            if saved is None:
+                                if item["kind"] == "HLS":
+                                    saved = download_hls_media(
+                                        item["url"],
+                                        dest,
+                                        referer=item.get("referer") or tab.url or "",
+                                        on_status=_on_st,
+                                    )
+                                else:
+                                    saved = download_direct_media(
+                                        item["url"],
+                                        dest,
+                                        referer=item.get("referer") or tab.url or "",
+                                        on_status=_on_st,
+                                    )
                         else:
                             saved = download_direct_media(
                                 item["url"],
