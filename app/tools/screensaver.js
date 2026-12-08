@@ -41,6 +41,7 @@
         const wantPaperSfx = Boolean(prefs.paperSfx);
         params.set("mute", wantNativePaperPiano || wantPaperSfx ? "0" : "1");
         params.set("sfx", wantPaperSfx ? "1" : "0");
+        params.set("v", "405");
         if (prefs.night) params.set("night", "1");
         if (seedOverride !== null && Number.isFinite(seedOverride)) {
           params.set("seed", String(seedOverride));
@@ -860,9 +861,11 @@
       let isStageActive = false;
       let hudHideTimer = null;
       let hudHovering = false;
+      let settingsOpen = false;
       let clockTimer = null;
       let autoBgmTimer = null;
       let autoBgmIdx = 0;
+      let jumpAckTimer = null;
       let liveState = {
         autoWalk: prefs.autoWalk !== false,
         night: Boolean(prefs.night),
@@ -933,67 +936,99 @@
             <!-- Fullscreen ESC Exit Hint -->
             <div class="ss-esc-hint" id="ss-esc-hint">ESC 또는 닫기 버튼으로 작업 화면으로 돌아갑니다</div>
 
-            <!-- Auto-Hiding Context-Aware Glass HUD -->
+            <!-- Compact Glass Settings Popover (opens above the 1-row HUD) -->
+            <div class="ss-hud-panel hidden" id="ss-hud-panel" role="dialog" aria-label="화면보호기 세부 설정">
+              <div class="ss-panel-head">
+                <span>화면보호기 설정</span>
+                <button type="button" class="ss-panel-close" id="btn-ss-panel-close" aria-label="설정 닫기">
+                  ${Icons.svg("x", "svg-ic-sm")}
+                </button>
+              </div>
+
+              <div class="ss-panel-section">
+                <span class="ss-panel-label">배경음악 · 사운드</span>
+                <select id="sel-ss-bgm" class="ss-panel-select" title="배경음악 테마 선택">
+                  ${BGM_TRACKS.map((tr) => `<option value="${tr.id}" ${liveState.bgmTrack === tr.id ? "selected" : ""}>BGM: ${tr.label}</option>`).join("")}
+                </select>
+                <div class="ss-panel-chips ss-ctrl-papertrails">
+                  <button type="button" class="ss-hud-btn ${liveState.sfxOn ? "is-on" : ""}" id="btn-ss-sfx" title="발자국 · 종이 접힘 효과음 ON/OFF">
+                    ${Icons.svg("sparkles", "svg-ic-sm")} <span>발자국 · 종이 효과음</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="ss-panel-section">
+                <span class="ss-panel-label">씬 · 화면</span>
+                <div class="ss-panel-chips">
+                  <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.autoWalk ? "is-on" : ""}" id="btn-ss-autowalk" title="자동 산책 ON/OFF">
+                    ${Icons.svg("compass", "svg-ic-sm")} <span>자동 산책</span>
+                  </button>
+                  <button type="button" class="ss-hud-btn ss-ctrl-papertrails" id="btn-ss-view" title="카메라 시점 전환 (V)">
+                    ${Icons.svg("eye", "svg-ic-sm")} <span>시점 전환</span>
+                  </button>
+                  <button type="button" class="ss-hud-btn ss-ctrl-boiler ${liveState.autoOrbit ? "is-on" : ""}" id="btn-ss-autoorbit" title="부드러운 자동 카메라 ON/OFF">
+                    ${Icons.svg("eye", "svg-ic-sm")} <span>자동 카메라</span>
+                  </button>
+                  <button type="button" class="ss-hud-btn ${prefs.showClock !== false ? "is-on" : ""}" id="btn-ss-clock" title="시계 오버레이 표시/숨김">
+                    ${Icons.svg("clock", "svg-ic-sm")} <span>시계 표시</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="ss-panel-grid-2">
+                <label class="ss-panel-field">
+                  <span class="ss-panel-label">화질</span>
+                  <select id="sel-ss-quality" class="ss-panel-select" title="렌더링 품질">
+                    <option value="low" ${prefs.quality === "low" || !prefs.quality ? "selected" : ""}>저전력 (권장)</option>
+                    <option value="med" ${prefs.quality === "med" ? "selected" : ""}>균형</option>
+                    <option value="high" ${prefs.quality === "high" ? "selected" : ""}>고품질</option>
+                  </select>
+                </label>
+                <label class="ss-panel-field">
+                  <span class="ss-panel-label">자리비움 자동실행</span>
+                  <select id="sel-ss-idle" class="ss-panel-select" title="자리 비움 시 화면보호기 자동 실행">
+                    <option value="0" ${Number(prefs.idleMinutes) === 0 ? "selected" : ""}>끔</option>
+                    <option value="3" ${Number(prefs.idleMinutes) === 3 ? "selected" : ""}>3분</option>
+                    <option value="5" ${Number(prefs.idleMinutes) === 5 ? "selected" : ""}>5분</option>
+                    <option value="10" ${Number(prefs.idleMinutes) === 10 ? "selected" : ""}>10분</option>
+                    <option value="15" ${Number(prefs.idleMinutes) === 15 ? "selected" : ""}>15분</option>
+                    <option value="30" ${Number(prefs.idleMinutes) === 30 ? "selected" : ""}>30분</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <!-- Slim Single-Row Core Glass HUD (6 actions max on both PC & Mobile) -->
             <div class="ss-hud" id="ss-hud">
               <button type="button" class="ss-hud-btn" id="btn-ss-hud-scene" title="화면보호기 테마 전환">
                 ${Icons.svg(currentSceneId === "boilerRoom" ? "compass" : "flame", "svg-ic-sm")}
-                <span id="ss-hud-scene-label">${currentSceneId === "boilerRoom" ? "종이 마을로" : "보일러실로"}</span>
+                <span id="ss-hud-scene-label">${currentSceneId === "boilerRoom" ? "종이 마을" : "보일러실"}</span>
               </button>
               <span class="ss-hud-sep"></span>
 
-              <!-- Papertrails-Only Controls -->
-              <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.autoWalk ? "is-on" : ""}" id="btn-ss-autowalk" title="자동 산책 ON/OFF">
-                ${Icons.svg("compass", "svg-ic-sm")} <span>자동 산책</span>
-              </button>
+              <!-- Papertrails Core -->
               <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.night ? "is-on" : ""}" id="btn-ss-night" title="낮 / 밤 전환 (N)">
                 ${Icons.svg(liveState.night ? "sun" : "moon", "svg-ic-sm")} <span>${liveState.night ? "낮" : "밤"}</span>
-              </button>
-              <button type="button" class="ss-hud-btn ss-ctrl-papertrails" id="btn-ss-view" title="카메라 시점 전환 (V)">
-                ${Icons.svg("eye", "svg-ic-sm")} <span>시점</span>
               </button>
               <button type="button" class="ss-hud-btn ss-ctrl-papertrails" id="btn-ss-seed" title="다른 바이옴(사막 · 설원 · 벚꽃 · 소나무숲 · 초원)으로 즉시 이동">
                 ${Icons.svg("refresh", "svg-ic-sm")} <span>새 세계</span>
               </button>
-              <button type="button" class="ss-hud-btn ss-ctrl-papertrails ${liveState.sfxOn ? "is-on" : ""}" id="btn-ss-sfx" title="발자국 · 종이 접힘 효과음 ON/OFF">
-                ${Icons.svg("sparkles", "svg-ic-sm")} <span>효과음</span>
-              </button>
 
-              <!-- Boiler Room-Only Controls -->
-              <button type="button" class="ss-hud-btn ss-ctrl-boiler ${liveState.autoOrbit ? "is-on" : ""}" id="btn-ss-autoorbit" title="부드러운 자동 카메라 ON/OFF">
-                ${Icons.svg("eye", "svg-ic-sm")} <span>자동 카메라</span>
-              </button>
+              <!-- Boiler Room Core -->
               <button type="button" class="ss-hud-btn ss-ctrl-boiler ${liveState.blaze ? "is-on" : ""}" id="btn-ss-blaze" title="화덕 불꽃 화력 부스트">
-                ${Icons.svg("flame", "svg-ic-sm")} <span>불꽃 부스트</span>
+                ${Icons.svg("flame", "svg-ic-sm")} <span>불꽃</span>
               </button>
               <button type="button" class="ss-hud-btn ss-ctrl-boiler" id="btn-ss-resetcam" title="기본 시점으로 되돌리기">
-                ${Icons.svg("refresh", "svg-ic-sm")} <span>시점 리셋</span>
+                ${Icons.svg("refresh", "svg-ic-sm")} <span>리셋</span>
               </button>
 
-              <!-- Common Controls -->
-              <span class="ss-hud-sep"></span>
+              <!-- Common Core -->
               <button type="button" class="ss-hud-btn ${liveState.musicOn ? "is-on" : ""}" id="btn-ss-music" title="배경음악 ON/OFF (M)">
                 ${Icons.svg(liveState.musicOn ? "volume2" : "volumeX", "svg-ic-sm")} <span>음악</span>
               </button>
-              <select id="sel-ss-bgm" class="ss-hud-select" title="배경음악 테마 선택">
-                ${BGM_TRACKS.map((tr) => `<option value="${tr.id}" ${liveState.bgmTrack === tr.id ? "selected" : ""}>BGM: ${tr.label}</option>`).join("")}
-              </select>
-              <button type="button" class="ss-hud-btn ${prefs.showClock !== false ? "is-on" : ""}" id="btn-ss-clock" title="시계 오버레이 표시/숨김">
-                ${Icons.svg("clock", "svg-ic-sm")} <span>시계</span>
+              <button type="button" class="ss-hud-btn" id="btn-ss-settings" title="BGM · 효과음 · 화질 · 자동실행 설정" aria-expanded="false">
+                ${Icons.svg("sliders", "svg-ic-sm")} <span>설정</span>
               </button>
-              <span class="ss-hud-sep"></span>
-              <select id="sel-ss-quality" class="ss-hud-select" title="렌더링 품질">
-                <option value="low" ${prefs.quality === "low" || !prefs.quality ? "selected" : ""}>화질: 저전력 (권장)</option>
-                <option value="med" ${prefs.quality === "med" ? "selected" : ""}>화질: 균형</option>
-                <option value="high" ${prefs.quality === "high" ? "selected" : ""}>화질: 고품질</option>
-              </select>
-              <select id="sel-ss-idle" class="ss-hud-select" title="자리 비움 시 화면보호기 자동 실행">
-                <option value="0" ${Number(prefs.idleMinutes) === 0 ? "selected" : ""}>자동실행: 끔</option>
-                <option value="3" ${Number(prefs.idleMinutes) === 3 ? "selected" : ""}>자리비움 3분</option>
-                <option value="5" ${Number(prefs.idleMinutes) === 5 ? "selected" : ""}>자리비움 5분</option>
-                <option value="10" ${Number(prefs.idleMinutes) === 10 ? "selected" : ""}>자리비움 10분</option>
-                <option value="15" ${Number(prefs.idleMinutes) === 15 ? "selected" : ""}>자리비움 15분</option>
-                <option value="30" ${Number(prefs.idleMinutes) === 30 ? "selected" : ""}>자리비움 30분</option>
-              </select>
               <button type="button" class="ss-hud-btn is-accent" id="btn-ss-fullscreen" title="전체화면 전환">
                 ${Icons.svg("maximize", "svg-ic-sm")} <span>전체화면</span>
               </button>
@@ -1009,6 +1044,9 @@
       const loadingEl = root.querySelector("#ss-loading");
       const loadingTextEl = root.querySelector("#ss-loading-text");
       const hudEl = root.querySelector("#ss-hud");
+      const hudPanelEl = root.querySelector("#ss-hud-panel");
+      const btnSettings = root.querySelector("#btn-ss-settings");
+      const btnPanelClose = root.querySelector("#btn-ss-panel-close");
       const escHintEl = root.querySelector("#ss-esc-hint");
       const clockOverlay = root.querySelector("#ss-clock-overlay");
       const clockTimeEl = root.querySelector("#ss-clock-time");
@@ -1166,12 +1204,28 @@
         }
       }
 
+      function setSettingsOpen(open) {
+        settingsOpen = Boolean(open);
+        if (hudPanelEl) hudPanelEl.classList.toggle("hidden", !settingsOpen);
+        if (btnSettings) {
+          btnSettings.classList.toggle("is-on", settingsOpen);
+          btnSettings.setAttribute("aria-expanded", String(settingsOpen));
+        }
+        if (settingsOpen) {
+          if (hudEl) hudEl.classList.remove("is-hidden");
+          if (hudHideTimer) clearTimeout(hudHideTimer);
+        } else {
+          wakeHud();
+        }
+      }
+
       function wakeHud() {
         if (!hudEl) return;
         hudEl.classList.remove("is-hidden");
         if (hudHideTimer) clearTimeout(hudHideTimer);
+        if (settingsOpen) return;
         hudHideTimer = setTimeout(() => {
-          if (!hudHovering && hudEl) {
+          if (!hudHovering && !settingsOpen && hudEl) {
             hudEl.classList.add("is-hidden");
           }
         }, HUD_HIDE_DELAY_MS);
@@ -1216,6 +1270,11 @@
 
       function pauseScene() {
         isStageActive = false;
+        setSettingsOpen(false);
+        if (jumpAckTimer) {
+          clearTimeout(jumpAckTimer);
+          jumpAckTimer = null;
+        }
         if (clockTimer) {
           clearInterval(clockTimer);
           clockTimer = null;
@@ -1298,6 +1357,30 @@
         hudHovering = false;
         wakeHud();
       });
+      hudPanelEl?.addEventListener("pointerenter", () => {
+        hudHovering = true;
+        if (hudHideTimer) clearTimeout(hudHideTimer);
+      });
+      hudPanelEl?.addEventListener("pointerleave", () => {
+        hudHovering = false;
+        wakeHud();
+      });
+      btnSettings?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setSettingsOpen(!settingsOpen);
+      });
+      btnPanelClose?.addEventListener("click", () => setSettingsOpen(false));
+      document.addEventListener("pointerdown", (e) => {
+        if (
+          settingsOpen &&
+          hudPanelEl &&
+          hudEl &&
+          !hudPanelEl.contains(e.target) &&
+          !hudEl.contains(e.target)
+        ) {
+          setSettingsOpen(false);
+        }
+      });
       stage?.addEventListener("pointermove", wakeHud, { passive: true });
 
       btnAutoWalk?.addEventListener("click", () => {
@@ -1357,7 +1440,21 @@
       });
 
       btnSeed?.addEventListener("click", () => {
+        if (jumpAckTimer) {
+          clearTimeout(jumpAckTimer);
+          jumpAckTimer = null;
+        }
         sendCmd("jumpWorld");
+        jumpAckTimer = setTimeout(() => {
+          jumpAckTimer = null;
+          currentSeed = Math.floor(1000 + Math.random() * 899999);
+          loadCurrentScene(currentSeed);
+          UI.showToast(
+            `새로운 종이 세계 (#${currentSeed})를 펼칩니다.`,
+            "info",
+            2000,
+          );
+        }, 650);
       });
 
       btnSfx?.addEventListener("click", () => {
@@ -1430,9 +1527,15 @@
       });
 
       window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && isFullscreen) {
-          e.preventDefault();
-          exitFullscreen(true);
+        if (e.key === "Escape") {
+          if (isFullscreen) {
+            e.preventDefault();
+            setSettingsOpen(false);
+            exitFullscreen(true);
+          } else if (settingsOpen) {
+            e.preventDefault();
+            setSettingsOpen(false);
+          }
         }
       });
 
@@ -1458,6 +1561,10 @@
         } else if (msg.type === "papertrails:toggleMusic") {
           toggleMusic();
         } else if (msg.type === "papertrails:jumped") {
+          if (jumpAckTimer) {
+            clearTimeout(jumpAckTimer);
+            jumpAckTimer = null;
+          }
           const biomeNames = {
             heartland: "초원 마을",
             desert: "사막 오아시스",
