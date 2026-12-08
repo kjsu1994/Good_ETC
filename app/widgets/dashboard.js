@@ -236,7 +236,7 @@
     grid.innerHTML = favs
       .map(
         (f) => `
-      <a class="fav-card ${favMode ? "is-selecting" : ""}" href="${App.escapeHtml(App.normalizeUrl(f.url))}" target="_blank" rel="noopener noreferrer" data-fav-id="${App.escapeHtml(f.id)}" title="${App.escapeHtml(f.title)} (${App.escapeHtml(f.url)})">
+      <a class="fav-card ${favMode ? "is-selecting" : ""}" draggable="${favMode ? "false" : "true"}" href="${App.escapeHtml(App.normalizeUrl(f.url))}" target="_blank" rel="noopener noreferrer" data-fav-id="${App.escapeHtml(f.id)}" title="${App.escapeHtml(f.title)} (${App.escapeHtml(f.url)})">
         <span class="fav-card-ic">${Icons.svg(f.icon)}</span>
         <span class="fav-card-name">${App.escapeHtml(f.title)}</span>
       </a>
@@ -244,7 +244,44 @@
       )
       .join("");
 
+    let dragFavId = "";
     grid.querySelectorAll("[data-fav-id]").forEach((card) => {
+      card.addEventListener("dragstart", (e) => {
+        if (favMode) return;
+        dragFavId = card.dataset.favId || "";
+        card.style.opacity = "0.45";
+        e.dataTransfer?.setData("text/plain", dragFavId);
+      });
+      card.addEventListener("dragend", () => {
+        dragFavId = "";
+        card.style.opacity = "";
+        grid.querySelectorAll("[data-fav-id]").forEach((el) => {
+          el.style.outline = "";
+        });
+      });
+      card.addEventListener("dragover", (e) => {
+        if (!dragFavId || dragFavId === card.dataset.favId) return;
+        e.preventDefault();
+        card.style.outline = "2px solid var(--accent)";
+      });
+      card.addEventListener("dragleave", () => {
+        card.style.outline = "";
+      });
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        card.style.outline = "";
+        const targetId = card.dataset.favId || "";
+        if (!dragFavId || !targetId || dragFavId === targetId) return;
+        const list = loadFavorites();
+        const fromIdx = list.findIndex((x) => x.id === dragFavId);
+        const toIdx = list.findIndex((x) => x.id === targetId);
+        if (fromIdx < 0 || toIdx < 0) return;
+        const [moved] = list.splice(fromIdx, 1);
+        list.splice(toIdx, 0, moved);
+        saveFavorites(list);
+        renderQuickLaunch();
+      });
+
       card.addEventListener("click", async (e) => {
         if (!favMode) {
           if (
@@ -435,6 +472,30 @@
         (x) => App.normalizeUrl(x.url) !== targetUrl,
       );
       saveFavorites(list);
+      renderQuickLaunch();
+    });
+
+    window.addEventListener("goodetc:browser-reorder-favorites", (ev) => {
+      const urls = Array.isArray(ev.detail?.urls) ? ev.detail.urls : [];
+      if (!urls.length) return;
+      const list = loadFavorites();
+      const norm = (u) =>
+        App.normalizeUrl(u || "")
+          .replace(/\/+$/, "")
+          .toLowerCase();
+      const byUrl = new Map(list.map((item) => [norm(item.url), item]));
+      const reordered = [];
+      for (const u of urls) {
+        const key = norm(u);
+        if (byUrl.has(key)) {
+          reordered.push(byUrl.get(key));
+          byUrl.delete(key);
+        }
+      }
+      for (const rem of byUrl.values()) {
+        reordered.push(rem);
+      }
+      saveFavorites(reordered);
       renderQuickLaunch();
     });
 

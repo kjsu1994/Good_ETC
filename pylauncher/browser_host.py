@@ -759,7 +759,9 @@ def run_browser_host(
         Clipboard,
         ContextMenuStrip,
         Cursors,
+        DialogResult,
         DockStyle,
+        FolderBrowserDialog,
         Form,
         FormBorderStyle,
         FormStartPosition,
@@ -982,6 +984,11 @@ def run_browser_host(
             self._hover_bookmark_idx: int = -1
             self._hover_bookmark_overflow = False
             self._last_bookmark_tip = ""
+            self._drag_bookmark_idx: int = -1
+            self._drag_start_x: int = 0
+            self._dragging_bookmark: bool = False
+            self._drag_drop_idx: int = -1
+            self._download_dir: Path = self._load_download_dir()
             self._vault = PasswordVault()
             self._pending_cred: Optional[dict[str, str]] = None
 
@@ -1116,6 +1123,7 @@ def run_browser_host(
             self._bookmarks_bar.MouseMove += self._on_bookmarks_mouse_move
             self._bookmarks_bar.MouseLeave += self._on_bookmarks_mouse_leave
             self._bookmarks_bar.MouseDown += self._on_bookmarks_mouse_down
+            self._bookmarks_bar.MouseUp += self._on_bookmarks_mouse_up
             self._bookmarks_overflow_menu = ContextMenuStrip()
 
             # 3c. Password Save / Update Prompt Bar (Docked Top so it is NEVER behind WebView2)
@@ -1722,8 +1730,10 @@ def run_browser_host(
             if not tab.core:
                 return
             tab.url = str(tab.core.Source or tab.url)
-            if tab.tab_id == self._active_tab_id and not self._omni_focused:
-                self._sync_omnibox()
+            if tab.tab_id == self._active_tab_id:
+                if not self._omni_focused:
+                    self._sync_omnibox()
+                self._sync_nav_buttons()
 
         def _on_history_changed(self, tab: BrowserTab) -> None:
             if not tab.core:
@@ -1761,9 +1771,10 @@ def run_browser_host(
             try:
                 orig = str(ev.ResultFilePath or "")
                 fname = Path(orig).name if orig else f"download_{int(time.time())}"
-                target = _default_downloads_dir() / fname
+                dl_dir = self._get_download_dir()
+                target = dl_dir / fname
                 ev.ResultFilePath = str(target)
-                self._show_toast(f"다운로드 시작: {fname}")
+                self._show_toast(f"다운로드 시작: {fname} ({dl_dir.name})")
             except Exception:
                 pass
 
@@ -1795,6 +1806,7 @@ def run_browser_host(
                         self._bookmarks = cleaned
                         self._save_cached_bookmarks(cleaned)
                         self._bookmarks_bar.Invalidate()
+                        self._sync_nav_buttons()
             except Exception:
                 pass
 
@@ -1872,7 +1884,12 @@ def run_browser_host(
 
                 rect = Rectangle(x, 3, chip_w, 23)
                 self._bookmark_rects.append((rect, item))
-                if idx == self._hover_bookmark_idx:
+                is_drag_src = self._dragging_bookmark and idx == self._drag_bookmark_idx
+                if is_drag_src:
+                    with rounded_path(rect, 7) as path:
+                        g.FillPath(SolidBrush(rgb("accent_soft", self._theme)), path)
+                        g.DrawPath(Pen(rgb("accent", self._theme), 1.0), path)
+                elif idx == self._hover_bookmark_idx:
                     with rounded_path(rect, 7) as path:
                         g.FillPath(SolidBrush(rgb("btn_hover", self._theme)), path)
 
@@ -1890,11 +1907,26 @@ def run_browser_host(
                 g.DrawString(
                     title,
                     self._font_small,
-                    SolidBrush(rgb("text", self._theme) if idx == self._hover_bookmark_idx else rgb("text_muted", self._theme)),
+                    SolidBrush(rgb("text", self._theme) if (idx == self._hover_bookmark_idx or is_drag_src) else rgb("text_muted", self._theme)),
                     RectangleF(float(x + 19), 3.0, float(chip_w - 23), 23.0),
                     sf,
                 )
                 x += chip_w + 4
+
+            # Draw crisp 2px emerald insertion guide while dragging
+            if self._dragging_bookmark and 0 <= self._drag_drop_idx <= len(self._bookmark_rects):
+                if self._drag_drop_idx == len(self._bookmark_rects):
+                    ins_x = (
+                        self._bookmark_rects[-1][0].Right + 2
+                        if self._bookmark_rects
+                        else 10
+                    )
+                else:
+                    ins_x = self._bookmark_rects[self._drag_drop_idx][0].X - 2
+                g.FillRectangle(
+                    SolidBrush(rgb("accent", self._theme)),
+                    Rectangle(max(4, ins_x), 4, 2, 21),
+                )
 
             if self._bookmark_overflow:
                 ov_rect = Rectangle(self._bookmarks_bar.Width - 34, 3, 24, 23)
@@ -1914,12 +1946,27 @@ def run_browser_host(
                 )
 
         def _on_bookmarks_mouse_move(self, _s: Any, e: Any) -> None:
+            if self._drag_bookmark_idx >= 0 and e.Button == MouseButtons.Left:
+                if not self._dragging_bookmark and abs(e.X - self._drag_start_x) >= 6:
+                    self._dragging_bookmark = True
+                if self._dragging_bookmark:
+                    drop_idx = len(self._bookmark_rects)
+                    for idx, (rect, _item) in enumerate(self._bookmark_rects):
+                        mid = rect.X + rect.Width // 2
+                        if e.X < mid:
+                            drop_idx = idx
+                            break
+                    if drop_idx != self._drag_drop_idx:
+                        self._drag_drop_idx = drop_idx
+                        self._bookmarks_bar.Invalidate()
+                    return
+
             new_idx = -1
             tip = ""
             for idx, (rect, item) in enumerate(self._bookmark_rects):
                 if rect.Contains(e.X, e.Y):
                     new_idx = idx
-                    tip = f"{item['title']}\n{item['url']} (중간 클릭: 새 탭)"
+                    tip = f"{item['title']}\n{item['url']} (드래그: 순서 변경 · 우클릭: 메뉴)"
                     break
             new_ov = (
                 bool(self._bookmark_overflow)
@@ -1936,7 +1983,9 @@ def run_browser_host(
                 self._tooltip.SetToolTip(self._bookmarks_bar, tip)
 
         def _on_bookmarks_mouse_leave(self, _s: Any, _e: Any) -> None:
-            if self._hover_bookmark_idx != -1 or self._hover_bookmark_overflow:
+            if not self._dragging_bookmark and (
+                self._hover_bookmark_idx != -1 or self._hover_bookmark_overflow
+            ):
                 self._hover_bookmark_idx = -1
                 self._hover_bookmark_overflow = False
                 self._bookmarks_bar.Invalidate()
@@ -1953,18 +2002,56 @@ def run_browser_host(
                 menu.Show(self._bookmarks_bar, Point(self._bookmark_overflow_rect.X, self._bookmarks_bar.Height))
                 return
 
-            for rect, item in self._bookmark_rects:
+            for idx, (rect, item) in enumerate(self._bookmark_rects):
                 if rect.Contains(e.X, e.Y):
                     if e.Button == MouseButtons.Right:
                         self._show_bookmark_context_menu(item, Point(e.X, e.Y))
                         return
-                    force_new = e.Button == MouseButtons.Middle
-                    if e.Button in (MouseButtons.Left, MouseButtons.Middle):
-                        self._open_bookmark(item, force_new_tab=force_new)
+                    if e.Button == MouseButtons.Middle:
+                        self._open_bookmark(item, force_new_tab=True)
+                        return
+                    if e.Button == MouseButtons.Left:
+                        self._drag_bookmark_idx = idx
+                        self._drag_start_x = e.X
+                        self._dragging_bookmark = False
+                        self._drag_drop_idx = idx
                     return
 
             if e.Button == MouseButtons.Right:
                 self._show_bookmark_context_menu(None, Point(e.X, e.Y))
+
+        def _on_bookmarks_mouse_up(self, _s: Any, e: Any) -> None:
+            src_idx = self._drag_bookmark_idx
+            was_dragging = self._dragging_bookmark
+            drop_idx = self._drag_drop_idx
+            self._drag_bookmark_idx = -1
+            self._dragging_bookmark = False
+            self._drag_drop_idx = -1
+
+            if src_idx < 0 or src_idx >= len(self._bookmarks):
+                self._bookmarks_bar.Invalidate()
+                return
+
+            if was_dragging:
+                target_idx = drop_idx
+                if target_idx > src_idx:
+                    target_idx -= 1
+                target_idx = max(0, min(len(self._bookmarks) - 1, target_idx))
+                if target_idx != src_idx:
+                    moved = self._bookmarks.pop(src_idx)
+                    self._bookmarks.insert(target_idx, moved)
+                    self._save_cached_bookmarks(self._bookmarks)
+                    self._dispatch_home_event(
+                        "goodetc:browser-reorder-favorites",
+                        {"urls": [b["url"] for b in self._bookmarks]},
+                    )
+                    self._show_toast(f"즐겨찾기 순서 변경됨: {moved['title']}")
+                self._bookmarks_bar.Invalidate()
+                return
+
+            if e.Button == MouseButtons.Left:
+                item = self._bookmarks[src_idx]
+                self._open_bookmark(item, force_new_tab=False)
 
         def _dispatch_home_event(self, event_name: str, detail: dict[str, Any]) -> None:
             home_tab = next((t for t in self._tabs if t.pinned and t.core), None)
@@ -2041,6 +2128,7 @@ def run_browser_host(
             self._bookmarks = [b for b in self._bookmarks if b.get("url") != target_url]
             self._save_cached_bookmarks(self._bookmarks)
             self._bookmarks_bar.Invalidate()
+            self._sync_nav_buttons()
             self._dispatch_home_event("goodetc:browser-delete-favorite", {"url": target_url})
             self._show_toast(f"'{item.get('title', '')}' 즐겨찾기에서 삭제됨")
 
@@ -2537,12 +2625,72 @@ def run_browser_host(
                 self._show_toast("이미 모든 비활성 탭이 절전 상태입니다")
 
         # ---- Navigation & Toolbar Actions ----
+        def _norm_fav_url(self, url: str) -> str:
+            return normalize_navigation_input(url or "").rstrip("/").lower()
+
+        def _is_url_bookmarked(self, url: str) -> bool:
+            target = self._norm_fav_url(url)
+            if not target or target == "about:blank":
+                return False
+            return any(self._norm_fav_url(b.get("url", "")) == target for b in self._bookmarks)
+
+        def _prefs_path(self) -> Path:
+            return _default_profile_dir().parent / "browser_prefs.json"
+
+        def _load_download_dir(self) -> Path:
+            try:
+                p = self._prefs_path()
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    custom = str(data.get("download_dir") or "").strip()
+                    if custom:
+                        cp = Path(custom)
+                        if cp.exists() and cp.is_dir():
+                            return cp
+            except Exception:
+                pass
+            return _default_downloads_dir()
+
+        def _get_download_dir(self) -> Path:
+            try:
+                if self._download_dir and self._download_dir.exists():
+                    return self._download_dir
+            except Exception:
+                pass
+            return _default_downloads_dir()
+
+        def _set_download_dir(self, new_dir: Path) -> None:
+            new_dir.mkdir(parents=True, exist_ok=True)
+            self._download_dir = new_dir
+            try:
+                p = self._prefs_path()
+                data = {}
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8")) or {}
+                data["download_dir"] = str(new_dir)
+                p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            self._tooltip.SetToolTip(
+                self._btn_dl, f"다운로드 관리 / 경로 변경 (현재: {new_dir})"
+            )
+
         def _sync_nav_buttons(self) -> None:
             tab = self._active_tab()
             self._btn_back.set_state(enabled=bool(tab and tab.can_go_back))
             self._btn_fwd.set_state(enabled=bool(tab and tab.can_go_forward))
             self._btn_reload.set_state(label="✕" if (tab and tab.loading) else "↻")
-            self._btn_fav.set_state(enabled=bool(tab and not tab.pinned and tab.url))
+            can_fav = bool(tab and not tab.pinned and tab.url and tab.url != "about:blank")
+            is_saved = can_fav and self._is_url_bookmarked(tab.url if tab else "")
+            self._btn_fav.set_state(
+                label="★" if is_saved else "☆",
+                active=is_saved,
+                enabled=can_fav,
+            )
+            self._tooltip.SetToolTip(
+                self._btn_fav,
+                "즐겨찾기에 저장됨 (클릭하여 해제)" if is_saved else "Good ETC 즐겨찾기에 추가",
+            )
             self._btn_adblock.set_state(active=self._adblock_on)
             self._btn_ram.set_state(label=f"🧹 {self._ram_label}")
 
@@ -2598,38 +2746,82 @@ def run_browser_host(
             self._focus_omnibox()
 
         def _open_downloads(self) -> None:
-            t = self._active_tab()
-            if t and t.core and hasattr(t.core, "OpenDefaultDownloadDialog"):
+            dl_dir = self._get_download_dir()
+            menu = ContextMenuStrip()
+
+            def _show_list(_s: Any, _e: Any) -> None:
+                t = self._active_tab()
+                if t and t.core and hasattr(t.core, "OpenDefaultDownloadDialog"):
+                    try:
+                        t.core.OpenDefaultDownloadDialog()
+                        return
+                    except Exception:
+                        pass
                 try:
-                    t.core.OpenDefaultDownloadDialog()
-                    return
+                    os.startfile(str(dl_dir))
                 except Exception:
                     pass
-            try:
-                os.startfile(str(_default_downloads_dir()))
-            except Exception:
-                pass
+
+            def _open_folder(_s: Any, _e: Any) -> None:
+                try:
+                    os.startfile(str(self._get_download_dir()))
+                except Exception:
+                    pass
+
+            def _change_dir(_s: Any, _e: Any) -> None:
+                fbd = FolderBrowserDialog()
+                fbd.Description = "다운로드 파일을 저장할 폴더를 선택하세요."
+                fbd.SelectedPath = str(self._get_download_dir())
+                if fbd.ShowDialog(self) == DialogResult.OK and fbd.SelectedPath:
+                    chosen = Path(str(fbd.SelectedPath))
+                    self._set_download_dir(chosen)
+                    self._show_toast(f"다운로드 경로 변경: {chosen}")
+
+            def _reset_dir(_s: Any, _e: Any) -> None:
+                default_dl = _default_downloads_dir()
+                self._set_download_dir(default_dl)
+                self._show_toast(f"기본 다운로드 경로 복원: {default_dl}")
+
+            mi_list = ToolStripMenuItem("다운로드 목록 보기")
+            mi_list.Click += _show_list
+            mi_open = ToolStripMenuItem(f"저장 폴더 열기 ({dl_dir.name})")
+            mi_open.Click += _open_folder
+            mi_change = ToolStripMenuItem("다운로드 저장 경로 변경...")
+            mi_change.Click += _change_dir
+            mi_reset = ToolStripMenuItem("기본 경로(Downloads)로 초기화")
+            mi_reset.Click += _reset_dir
+
+            menu.Items.Add(mi_list)
+            menu.Items.Add(mi_open)
+            menu.Items.Add(ToolStripSeparator())
+            menu.Items.Add(mi_change)
+            menu.Items.Add(mi_reset)
+            menu.Show(self._btn_dl, Point(0, self._btn_dl.Height))
 
         def _add_current_to_favorites(self) -> None:
             tab = self._active_tab()
             if not tab or tab.pinned or not tab.url or tab.url == "about:blank":
                 return
-            home_tab = self._tabs[0] if self._tabs else None
-            if not home_tab or not home_tab.core:
+            if self._is_url_bookmarked(tab.url):
+                target = self._norm_fav_url(tab.url)
+                matched = next(
+                    (b for b in self._bookmarks if self._norm_fav_url(b.get("url", "")) == target),
+                    None,
+                )
+                if matched:
+                    self._delete_bookmark(matched)
+                    self._sync_nav_buttons()
                 return
-            payload = json.dumps(
-                {"title": tab.title or _extract_host(tab.url), "url": tab.url},
-                ensure_ascii=False,
+            title = tab.title or _extract_host(tab.url) or tab.url
+            self._bookmarks.append({"title": title, "url": tab.url})
+            self._save_cached_bookmarks(self._bookmarks)
+            self._bookmarks_bar.Invalidate()
+            self._dispatch_home_event(
+                "goodetc:browser-add-favorite",
+                {"title": title, "url": tab.url},
             )
-            js = (
-                "window.dispatchEvent(new CustomEvent('goodetc:browser-add-favorite',"
-                f"{{detail:{payload}}}));"
-            )
-            try:
-                home_tab.core.ExecuteScriptAsync(js)
-                self._show_toast(f"즐겨찾기 추가: {tab.title[:24]}")
-            except Exception:
-                pass
+            self._sync_nav_buttons()
+            self._show_toast(f"★ 즐겨찾기 추가: {title[:24]}")
 
         def _focus_omnibox(self) -> None:
             self._omni_input.Focus()
