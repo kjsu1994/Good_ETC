@@ -28,7 +28,7 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import parse_qsl, quote_plus, urljoin, urlparse
 
 
 # =========================================================================
@@ -874,6 +874,242 @@ def ensure_ytdlp_binary(on_status: Optional[Callable[[str], None]] = None) -> Pa
 
 
 # =========================================================================
+# Developer Network Inspector Helpers (100% Local HTTP/HTTPS, Zero Deps)
+# =========================================================================
+
+SENSITIVE_HEADER_KEYS = {
+    "cookie",
+    "set-cookie",
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "x-auth-token",
+    "x-access-token",
+}
+STATIC_ASSET_EXTS = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".ico",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".eot",
+    ".css",
+    ".map",
+    ".mp4",
+    ".webm",
+    ".mp3",
+)
+
+
+def sanitize_headers_for_export(headers: dict[str, Any] | None) -> dict[str, str]:
+    """Mask sensitive authentication/session headers with safe placeholders."""
+    if not isinstance(headers, dict):
+        return {}
+    clean: dict[str, str] = {}
+    for k, v in headers.items():
+        key = str(k or "").strip()
+        if not key or key.startswith(":"):
+            continue
+        low = key.lower()
+        if low in ("cookie", "set-cookie"):
+            clean[key] = "{{cookie}}"
+        elif low in SENSITIVE_HEADER_KEYS or "token" in low or "secret" in low:
+            clean[key] = "{{auth_token}}"
+        else:
+            clean[key] = str(v if v is not None else "")
+    return clean
+
+
+def is_relevant_dev_request(
+    url: str, resource_type: str = "", mime_type: str = ""
+) -> bool:
+    """Filter out noisy static image/font/CSS requests for API/XHR view."""
+    raw = (url or "").strip()
+    if not raw.startswith(("http://", "https://")):
+        return False
+    rt = (resource_type or "").lower()
+    if rt in ("xhr", "fetch", "document"):
+        return True
+    mt = (mime_type or "").lower()
+    if any(t in mt for t in ("json", "xml", "form-urlencoded", "graphql")):
+        return True
+    try:
+        path_lower = (urlparse(raw).path or "").lower()
+        if any(path_lower.endswith(ext) for ext in STATIC_ASSET_EXTS):
+            return False
+    except Exception:
+        pass
+    return rt in ("", "other")
+
+
+def pretty_format_body(text: str) -> str:
+    """Pretty-print JSON bodies; return raw text otherwise."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith(("{", "[")):
+        try:
+            return json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+    return raw
+
+
+def format_request_detail_text(entry: dict[str, Any]) -> str:
+    """Build a complete, selectable, copy-ready text summary of a captured request."""
+    method = str(entry.get("method") or "GET").upper()
+    status = entry.get("status")
+    status_str = str(status) if status else "대기 중"
+    url = str(entry.get("url") or "")
+    mime = str(entry.get("mime_type") or "")
+    parsed = urlparse(url)
+    query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    req_headers = sanitize_headers_for_export(entry.get("request_headers"))
+    resp_headers = sanitize_headers_for_export(entry.get("response_headers"))
+    req_body = pretty_format_body(str(entry.get("request_body") or ""))
+    resp_body = pretty_format_body(str(entry.get("response_body") or ""))
+
+    lines = [
+        f"=== 요청 요약 ===",
+        f"Method : {method}",
+        f"Status : {status_str}",
+        f"URL    : {url}",
+    ]
+    if mime:
+        lines.append(f"MIME   : {mime}")
+    if query_pairs:
+        lines.append("")
+        lines.append("=== Query Parameters ===")
+        for k, v in query_pairs:
+            lines.append(f"{k} = {v}")
+    lines.append("")
+    lines.append("=== Request Headers (민감 헤더 보호됨) ===")
+    if req_headers:
+        for k, v in req_headers.items():
+            lines.append(f"{k}: {v}")
+    else:
+        lines.append("(없음)")
+
+    if req_body:
+        lines.append("")
+        lines.append("=== Request Body ===")
+        lines.append(req_body)
+
+    lines.append("")
+    lines.append("=== Response Headers ===")
+    if resp_headers:
+        for k, v in resp_headers.items():
+            lines.append(f"{k}: {v}")
+    else:
+        lines.append("(없음)")
+
+    lines.append("")
+    lines.append("=== Response Body ===")
+    lines.append(resp_body if resp_body else "(응답 본문 없음 또는 바이너리)")
+    return "\r\n".join(lines)
+
+
+def build_curl_command(entry: dict[str, Any]) -> str:
+    """Generate a standard cURL command compatible with terminal, Postman, Insomnia, etc."""
+    method = str(entry.get("method") or "GET").upper()
+    url = str(entry.get("url") or "")
+    headers = sanitize_headers_for_export(entry.get("request_headers"))
+    body = str(entry.get("request_body") or "")
+
+    def _q(s: str) -> str:
+        return "'" + s.replace("'", "'\\''") + "'"
+
+    parts = ["curl", "-X", method, _q(url)]
+    skip_curl = {"content-length", "host", "connection", "accept-encoding"}
+    for k, v in headers.items():
+        if k.lower() in skip_curl:
+            continue
+        parts.extend(["-H", _q(f"{k}: {v}")])
+    if body:
+        parts.extend(["--data-raw", _q(body)])
+    return " ".join(parts)
+
+
+def build_postman_collection_v21(
+    entries: list[dict[str, Any]], name: str = "Good ETC Network Capture"
+) -> dict[str, Any]:
+    """Export captured requests as a standard Postman Collection v2.1 JSON dict."""
+    items: list[dict[str, Any]] = []
+    for idx, entry in enumerate(entries, 1):
+        method = str(entry.get("method") or "GET").upper()
+        url = str(entry.get("url") or "")
+        if not url.startswith(("http://", "https://")):
+            continue
+        parsed = urlparse(url)
+        host_parts = [p for p in (parsed.hostname or "").split(".") if p]
+        path_parts = [p for p in (parsed.path or "").split("/") if p]
+        query_list = [
+            {"key": k, "value": v}
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        ]
+        url_obj: dict[str, Any] = {
+            "raw": url,
+            "protocol": parsed.scheme,
+            "host": host_parts,
+            "path": path_parts,
+        }
+        if parsed.port:
+            url_obj["port"] = str(parsed.port)
+        if query_list:
+            url_obj["query"] = query_list
+
+        headers = sanitize_headers_for_export(entry.get("request_headers"))
+        header_list = [
+            {"key": k, "value": v, "type": "text"}
+            for k, v in headers.items()
+            if k.lower() not in ("content-length", "host")
+        ]
+        req_obj: dict[str, Any] = {
+            "method": method,
+            "header": header_list,
+            "url": url_obj,
+        }
+        body = str(entry.get("request_body") or "")
+        if body:
+            ct = next(
+                (v.lower() for k, v in headers.items() if k.lower() == "content-type"),
+                "",
+            )
+            if "application/x-www-form-urlencoded" in ct:
+                req_obj["body"] = {
+                    "mode": "urlencoded",
+                    "urlencoded": [
+                        {"key": k, "value": v, "type": "text"}
+                        for k, v in parse_qsl(body, keep_blank_values=True)
+                    ],
+                }
+            else:
+                req_obj["body"] = {
+                    "mode": "raw",
+                    "raw": body,
+                    "options": {
+                        "raw": {"language": "json" if "json" in ct or body.strip().startswith(("{", "[")) else "text"}
+                    },
+                }
+
+        short_path = parsed.path or "/"
+        items.append({"name": f"{idx}. [{method}] {short_path}", "request": req_obj})
+
+    return {
+        "info": {
+            "name": name,
+            "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+        },
+        "item": items,
+    }
+
+
+# =========================================================================
 # Native WinForms + WebView2 Multi-Tab Browser Host
 # =========================================================================
 
@@ -944,6 +1180,9 @@ class BrowserTab:
     reveal_hidden_ui: bool = False
     auto_refresh_sec: int = 0
     next_refresh_at: float = 0.0
+    dev_cdp_enabled: bool = False
+    dev_requests: list[dict[str, Any]] = field(default_factory=list)
+    dev_req_by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def run_browser_host(
@@ -1015,6 +1254,7 @@ def run_browser_host(
         MouseButtons,
         Padding,
         Panel,
+        ScrollBars,
         TextBox,
         Timer as WinTimer,
         ToolStripMenuItem,
@@ -3443,6 +3683,12 @@ def run_browser_host(
                         lambda: self._open_media_downloader(),
                     )
                 )
+                sub_items.Add(
+                    _mk_cmd(
+                        "🛠 개발자 네트워크 인스펙터 (Ctrl+Shift+D)",
+                        lambda: self._open_dev_inspector(),
+                    )
+                )
                 items.Insert(insert_at, sub)
                 items.Insert(insert_at + 1, _mk_sep())
             except Exception:
@@ -3542,6 +3788,17 @@ def run_browser_host(
             mi_pw = ToolStripMenuItem("🔑 저장된 비밀번호 관리 (DPAPI)")
             mi_pw.Click += lambda _s, _e: self._open_password_manager()
             menu.Items.Add(mi_pw)
+
+            menu.Items.Add(ToolStripSeparator())
+
+            mi_dev = ToolStripMenuItem("🛠 개발자 네트워크 인스펙터 (Ctrl+Shift+D)")
+            mi_dev.Click += lambda _s, _e: self._open_dev_inspector()
+            menu.Items.Add(mi_dev)
+
+            mi_f12 = ToolStripMenuItem("⚙ Chromium 기본 DevTools 열기 (F12)")
+            mi_f12.Enabled = bool(tab and tab.core)
+            mi_f12.Click += lambda _s, _e: self._open_builtin_devtools()
+            menu.Items.Add(mi_f12)
 
             menu.Show(self._btn_studio, Point(0, self._btn_studio.Height))
 
@@ -3805,94 +4062,121 @@ def run_browser_host(
                 return
             js = r"""
 (() => {
-  if (window.__goodetcXrayObserver) {
-    try { window.__goodetcXrayObserver.disconnect(); } catch (_e) {}
-    window.__goodetcXrayObserver = null;
-  }
-  const skip = new Set(['SCRIPT','STYLE','META','LINK','TITLE','HEAD','NOSCRIPT','TEMPLATE','BASE','BR','HR','SOURCE','TRACK','PARAM','SLOT']);
-  const interactiveSel = 'button, a, input:not([type="hidden"]), select, textarea, [role="button"], [role="menuitem"], [role="tab"], [onclick]';
+  const skipTags = new Set(['SCRIPT','STYLE','META','LINK','TITLE','HEAD','NOSCRIPT','TEMPLATE','BASE','BR','HR','SOURCE','TRACK','PARAM','SLOT','IFRAME']);
+  const interactiveSel = 'button, a, input:not([type="hidden"]), select, textarea, [role="button"], [role="menuitem"], [role="tab"], [onclick], [ng-click]';
+  const overlayRe = /(backdrop|overlay|dimmed|dimmer|mask|loading|spinner|loader|curtain|blocker|splash|modal-bg)/i;
 
-  let st = document.getElementById('__goodetc_xray_css');
-  if (!st) {
-    st = document.createElement('style');
+  function isBlockingOverlay(el, cs) {
+    if (!el || el.nodeType !== 1) return false;
+    const idCls = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '')).trim();
+    if (overlayRe.test(idCls)) return true;
+    const pos = cs.position || '';
+    if (pos === 'fixed' || pos === 'absolute') {
+      const z = parseInt(cs.zIndex || '0', 10);
+      if (z >= 100 && el.tagName === 'DIV') {
+        const w = parseFloat(cs.width || '0');
+        const h = parseFloat(cs.height || '0');
+        if (w >= window.innerWidth * 0.65 && h >= window.innerHeight * 0.65) return true;
+      }
+    }
+    return false;
+  }
+
+  function ensureStyle(doc) {
+    if (!doc || !doc.createElement) return;
+    if (doc.getElementById('__goodetc_xray_css')) return;
+    const st = doc.createElement('style');
     st.id = '__goodetc_xray_css';
     st.textContent = [
       '[data-goodetc-xray="1"] { outline: 2px dashed #f59e0b; outline-offset: 1px; }',
       '[data-goodetc-xray-disabled="1"] { outline: 2px dotted #38bdf8; outline-offset: 1px; }'
     ].join('\n');
-    (document.head || document.documentElement).appendChild(st);
+    (doc.head || doc.documentElement).appendChild(st);
   }
 
-  function revealOne(el, asAncestor) {
-    if (!el || el.nodeType !== 1 || skip.has(el.tagName) || el === document.body || el === document.documentElement) return false;
+  function revealEl(el, win, asAncestor) {
+    if (!el || el.nodeType !== 1 || skipTags.has(el.tagName)) return false;
+    if (el === el.ownerDocument.body || el === el.ownerDocument.documentElement) return false;
     if (el.closest && el.closest('head, script, style, template')) return false;
-    const cs = window.getComputedStyle(el);
+    const cs = win.getComputedStyle(el);
+    if (asAncestor && isBlockingOverlay(el, cs)) return false;
     const hiddenByStyle = (
       el.hidden ||
       cs.display === 'none' ||
       cs.visibility === 'hidden' ||
       parseFloat(cs.opacity || '1') === 0 ||
-      (cs.overflow === 'hidden' && (parseFloat(cs.height || '1') === 0 || parseFloat(cs.width || '1') === 0))
+      (el.classList && (el.classList.contains('ng-hide') || el.classList.contains('hidden') || el.classList.contains('d-none')))
     );
     if (!hiddenByStyle) return false;
     if (!asAncestor) el.dataset.goodetcXray = '1';
     if (el.hidden) el.hidden = false;
     if (el.getAttribute('aria-hidden') === 'true') el.setAttribute('aria-hidden', 'false');
     if (el.classList) {
-      el.classList.remove('hidden', 'd-none', 'invisible', 'sr-only');
+      el.classList.remove('ng-hide', 'hidden', 'd-none', 'invisible', 'sr-only');
     }
-    if (cs.display === 'none') {
+    if (win.getComputedStyle(el).display === 'none') {
       const inlineTags = new Set(['BUTTON','A','INPUT','SELECT','SPAN','LABEL']);
       el.style.display = inlineTags.has(el.tagName) ? 'inline-flex' : 'block';
     }
-    if (cs.visibility === 'hidden') el.style.visibility = 'visible';
-    if (parseFloat(cs.opacity || '1') === 0) el.style.opacity = '1';
-    if (cs.overflow === 'hidden' && parseFloat(cs.height || '1') === 0) {
-      el.style.height = 'auto';
-      el.style.overflow = 'visible';
-    }
-    if (cs.overflow === 'hidden' && parseFloat(cs.width || '1') === 0) {
-      el.style.width = 'auto';
-      el.style.overflow = 'visible';
-    }
+    if (win.getComputedStyle(el).visibility === 'hidden') el.style.visibility = 'visible';
+    if (parseFloat(win.getComputedStyle(el).opacity || '1') === 0) el.style.opacity = '1';
     return true;
   }
 
-  function scanRoot(root) {
+  function scanDoc(root, win) {
     let count = 0;
     if (!root || !root.querySelectorAll) return 0;
-    const nodes = root.querySelectorAll(interactiveSel + ', [hidden], .hidden, .d-none, [aria-hidden="true"]');
-    nodes.forEach((el) => {
-      if (revealOne(el, false)) {
-        count += 1;
-        let p = el.parentElement;
-        while (p && p !== document.body && p !== document.documentElement) {
-          revealOne(p, true);
-          p = p.parentElement;
+    if (root.nodeType === 9) ensureStyle(root);
+    const controls = root.querySelectorAll(interactiveSel);
+    controls.forEach((el) => {
+      const cs = win.getComputedStyle(el);
+      if (isBlockingOverlay(el, cs)) return;
+      let revealed = revealEl(el, win, false);
+      // Safely reveal non-overlay ancestor chain if control is hidden inside a container
+      let p = el.parentElement;
+      let chain = [];
+      let blockedByOverlay = false;
+      while (p && p !== root.body && p !== root.documentElement) {
+        const pcs = win.getComputedStyle(p);
+        if (isBlockingOverlay(p, pcs)) {
+          blockedByOverlay = true;
+          break;
         }
-      } else if (el.matches && el.matches(interactiveSel)) {
-        let p = el.parentElement;
+        chain.push(p);
+        p = p.parentElement;
+      }
+      if (!blockedByOverlay) {
         let ancRevealed = false;
-        while (p && p !== document.body && p !== document.documentElement) {
-          if (revealOne(p, true)) ancRevealed = true;
-          p = p.parentElement;
-        }
-        if (ancRevealed) {
+        chain.forEach((anc) => {
+          if (revealEl(anc, win, true)) ancRevealed = true;
+        });
+        if (ancRevealed && !revealed) {
           el.dataset.goodetcXray = '1';
-          count += 1;
+          revealed = true;
         }
       }
+      if (revealed) count += 1;
       if ('disabled' in el && el.disabled) {
         el.dataset.goodetcXrayDisabled = '1';
       }
     });
+
+    // Traverse open Shadow DOMs
     root.querySelectorAll('*').forEach((el) => {
-      if (el.shadowRoot) count += scanRoot(el.shadowRoot);
+      if (el.shadowRoot) count += scanDoc(el.shadowRoot, win);
+    });
+    // Traverse same-origin iframes (common in groupware / ERP)
+    root.querySelectorAll('iframe, frame').forEach((fr) => {
+      try {
+        if (fr.contentDocument && fr.contentWindow) {
+          count += scanDoc(fr.contentDocument, fr.contentWindow);
+        }
+      } catch (_e) {}
     });
     return count;
   }
 
-  return scanRoot(document);
+  return scanDoc(document, window);
 })()
 """
             try:
@@ -4023,6 +4307,432 @@ def run_browser_host(
                 activate=True,
             )
             self._focus_omnibox()
+
+        def _open_builtin_devtools(self) -> None:
+            tab = self._active_tab()
+            if tab and tab.core:
+                try:
+                    tab.core.OpenDevToolsWindow()
+                except Exception:
+                    pass
+
+        def _enable_dev_network_capture(self, tab: BrowserTab) -> None:
+            if not tab.core or tab.dev_cdp_enabled:
+                return
+            tab.dev_cdp_enabled = True
+            try:
+                tab.core.CallDevToolsProtocolMethodAsync("Network.enable", "{}")
+
+                rx_req = tab.core.GetDevToolsProtocolEventReceiver("Network.requestWillBeSent")
+
+                def _on_req(_s: Any, ev: Any, _t: BrowserTab = tab) -> None:
+                    try:
+                        payload = json.loads(str(ev.ParameterObjectAsJson or "{}"))
+                        req_id = str(payload.get("requestId") or "")
+                        req = payload.get("request") or {}
+                        url = str(req.get("url") or "")
+                        if not req_id or not url.startswith(("http://", "https://")):
+                            return
+                        entry: dict[str, Any] = {
+                            "request_id": req_id,
+                            "method": str(req.get("method") or "GET").upper(),
+                            "url": url,
+                            "resource_type": str(payload.get("type") or ""),
+                            "request_headers": req.get("headers") or {},
+                            "request_body": str(req.get("postData") or ""),
+                            "status": 0,
+                            "mime_type": "",
+                            "response_headers": {},
+                            "response_body": "",
+                            "body_loaded": False,
+                            "ts": time.strftime("%H:%M:%S"),
+                        }
+                        _t.dev_req_by_id[req_id] = entry
+                        _t.dev_requests.append(entry)
+                        if len(_t.dev_requests) > 200:
+                            old = _t.dev_requests.pop(0)
+                            _t.dev_req_by_id.pop(str(old.get("request_id") or ""), None)
+                    except Exception:
+                        pass
+
+                rx_req.DevToolsProtocolEventReceived += _on_req
+
+                rx_resp = tab.core.GetDevToolsProtocolEventReceiver("Network.responseReceived")
+
+                def _on_resp(_s: Any, ev: Any, _t: BrowserTab = tab) -> None:
+                    try:
+                        payload = json.loads(str(ev.ParameterObjectAsJson or "{}"))
+                        req_id = str(payload.get("requestId") or "")
+                        resp = payload.get("response") or {}
+                        entry = _t.dev_req_by_id.get(req_id)
+                        if not entry:
+                            return
+                        entry["status"] = int(resp.get("status") or 0)
+                        entry["mime_type"] = str(resp.get("mimeType") or "")
+                        entry["response_headers"] = resp.get("headers") or {}
+                    except Exception:
+                        pass
+
+                rx_resp.DevToolsProtocolEventReceived += _on_resp
+            except Exception:
+                tab.dev_cdp_enabled = False
+
+        def _open_dev_inspector(self) -> None:
+            tab = self._active_tab()
+            if not tab or not tab.core:
+                self._show_toast("활성 탭이 준비된 뒤 개발자 인스펙터를 열어주세요.")
+                return
+            self._enable_dev_network_capture(tab)
+
+            dlg = Form()
+            dlg.Text = f"Good ETC 개발자 네트워크 인스펙터 — {tab.title or tab.url}"
+            dlg.Width = 960
+            dlg.Height = 640
+            dlg.MinimumSize = Size(780, 500)
+            dlg.StartPosition = FormStartPosition.CenterParent
+            dlg.BackColor = rgb("nav_bg", self._theme)
+            dlg.ForeColor = rgb("text", self._theme)
+            _apply_windows_dark_titlebar(_hwnd_int(dlg), self._theme == "dark")
+
+            state: dict[str, Any] = {
+                "recording": True,
+                "filter_mode": "api",
+                "search": "",
+                "filtered": [],
+                "selected_id": "",
+                "last_count": -1,
+            }
+
+            # Top toolbar inside popup
+            btn_rec = Button()
+            btn_rec.Text = "● 기록 중"
+            btn_rec.Location = Point(12, 10)
+            btn_rec.Size = Size(86, 28)
+            btn_rec.Font = self._font_small
+            btn_rec.BackColor = rgb("accent", self._theme)
+            btn_rec.ForeColor = Color.FromArgb(11, 18, 34)
+            btn_rec.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+            dlg.Controls.Add(btn_rec)
+
+            cmb_filter = ComboBox()
+            cmb_filter.DropDownStyle = ComboBoxStyle.DropDownList
+            cmb_filter.Location = Point(106, 12)
+            cmb_filter.Size = Size(134, 26)
+            cmb_filter.Font = self._font_small
+            for opt in ("API / XHR만", "전체 요청", "오류 (4xx/5xx)"):
+                cmb_filter.Items.Add(opt)
+            cmb_filter.SelectedIndex = 0
+            dlg.Controls.Add(cmb_filter)
+
+            txt_search = TextBox()
+            txt_search.Location = Point(248, 12)
+            txt_search.Size = Size(300, 24)
+            txt_search.Font = self._font_small
+            txt_search.BackColor = rgb("omni_bg", self._theme)
+            txt_search.ForeColor = rgb("text", self._theme)
+            dlg.Controls.Add(txt_search)
+
+            btn_clear = Button()
+            btn_clear.Text = "목록 비우기"
+            btn_clear.Location = Point(556, 10)
+            btn_clear.Size = Size(90, 28)
+            btn_clear.Font = self._font_small
+            btn_clear.BackColor = rgb("tab_active", self._theme)
+            btn_clear.ForeColor = rgb("text", self._theme)
+            btn_clear.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+            dlg.Controls.Add(btn_clear)
+
+            lbl_hint = Label()
+            lbl_hint.Text = "브라우저에서 버튼을 누르면 HTTP/HTTPS 요청이 실시간 기록됩니다 (민감 헤더 안전 보호)"
+            lbl_hint.Location = Point(654, 15)
+            lbl_hint.Size = Size(290, 20)
+            lbl_hint.Font = self._font_small
+            lbl_hint.ForeColor = rgb("text_muted", self._theme)
+            dlg.Controls.Add(lbl_hint)
+
+            # Left: Live request list
+            lb = ListBox()
+            lb.Location = Point(12, 46)
+            lb.Size = Size(350, 495)
+            lb.Font = self._font_small
+            lb.BackColor = rgb("omni_bg", self._theme)
+            lb.ForeColor = rgb("text", self._theme)
+            lb.BorderStyle = BorderStyle.FixedSingle
+            dlg.Controls.Add(lb)
+
+            # Right: Selectable, copyable full detail panel
+            txt_detail = TextBox()
+            txt_detail.Multiline = True
+            txt_detail.ReadOnly = True
+            txt_detail.WordWrap = False
+            txt_detail.ScrollBars = ScrollBars.Both
+            txt_detail.Location = Point(372, 46)
+            txt_detail.Size = Size(560, 495)
+            txt_detail.Font = Font("Consolas", 9.0, FontStyle.Regular)
+            txt_detail.BackColor = rgb("omni_bg", self._theme)
+            txt_detail.ForeColor = rgb("text", self._theme)
+            txt_detail.BorderStyle = BorderStyle.FixedSingle
+            txt_detail.Text = (
+                "왼쪽 목록에서 요청을 선택하면 URL · Query · 헤더 · 요청 바디 · 응답 바디가 여기에 그대로 표시됩니다.\r\n"
+                "필요한 부분을 드래그해 Ctrl+C로 바로 복사하거나, 아래 버튼으로 한 번에 복사/내보내기 할 수 있습니다."
+            )
+            dlg.Controls.Add(txt_detail)
+
+            def _get_selected() -> Optional[dict[str, Any]]:
+                idx = lb.SelectedIndex
+                if 0 <= idx < len(state["filtered"]):
+                    return state["filtered"][idx]
+                return None
+
+            def _render_detail(entry: Optional[dict[str, Any]]) -> None:
+                if not entry:
+                    return
+                txt_detail.Text = format_request_detail_text(entry)
+                if not entry.get("body_loaded") and tab.core:
+                    entry["body_loaded"] = True
+                    req_id = str(entry.get("request_id") or "")
+                    if req_id:
+                        try:
+                            task = tab.core.CallDevToolsProtocolMethodAsync(
+                                "Network.getResponseBody",
+                                json.dumps({"requestId": req_id}),
+                            )
+                            awaiter = task.GetAwaiter()
+
+                            def _on_body() -> None:
+                                try:
+                                    res = json.loads(str(awaiter.GetResult() or "{}"))
+                                    body_str = str(res.get("body") or "")
+                                    if res.get("base64Encoded"):
+                                        body_str = "(바이너리 Base64 응답)"
+                                    elif len(body_str) > 80000:
+                                        body_str = body_str[:80000] + "\n... (80KB 초과 생략)"
+                                    entry["response_body"] = body_str
+                                    if (
+                                        not dlg.IsDisposed
+                                        and state["selected_id"] == req_id
+                                    ):
+                                        dlg.BeginInvoke(
+                                            System.Action(
+                                                lambda: setattr(
+                                                    txt_detail,
+                                                    "Text",
+                                                    format_request_detail_text(entry),
+                                                )
+                                            )
+                                        )
+                                except Exception:
+                                    pass
+
+                            awaiter.OnCompleted(System.Action(_on_body))
+                        except Exception:
+                            pass
+
+            def _refresh_list(force: bool = False) -> None:
+                if not state["recording"] and not force:
+                    return
+                cur_tab = self._active_tab() or tab
+                if cur_tab and cur_tab.core and not cur_tab.dev_cdp_enabled:
+                    self._enable_dev_network_capture(cur_tab)
+                src = list(cur_tab.dev_requests if cur_tab else [])
+                q = str(txt_search.Text or "").strip().lower()
+                mode_idx = cmb_filter.SelectedIndex
+                filtered: list[dict[str, Any]] = []
+                for item in src:
+                    if mode_idx == 0 and not is_relevant_dev_request(
+                        item.get("url", ""),
+                        item.get("resource_type", ""),
+                        item.get("mime_type", ""),
+                    ):
+                        continue
+                    if mode_idx == 2 and int(item.get("status") or 0) < 400:
+                        continue
+                    if q and q not in str(item.get("url") or "").lower() and q not in str(item.get("method") or "").lower():
+                        continue
+                    filtered.append(item)
+
+                sig = (len(filtered), filtered[-1]["request_id"] if filtered else "", filtered[-1]["status"] if filtered else 0)
+                if not force and sig == state["last_count"]:
+                    return
+                state["last_count"] = sig
+                state["filtered"] = filtered
+                prev_id = state["selected_id"]
+                lb.BeginUpdate()
+                lb.Items.Clear()
+                sel_idx = -1
+                for idx, item in enumerate(filtered):
+                    st = item.get("status") or "..."
+                    p_obj = urlparse(str(item.get("url") or ""))
+                    short = (p_obj.path or "/") + (f"?{p_obj.query[:24]}" if p_obj.query else "")
+                    lb.Items.Add(f"[{st}] {item['method']:<4} {short}")
+                    if item.get("request_id") == prev_id:
+                        sel_idx = idx
+                if sel_idx >= 0:
+                    lb.SelectedIndex = sel_idx
+                lb.EndUpdate()
+
+            def _on_sel_changed(_s: Any, _e: Any) -> None:
+                entry = _get_selected()
+                if entry:
+                    state["selected_id"] = str(entry.get("request_id") or "")
+                    _render_detail(entry)
+
+            lb.SelectedIndexChanged += _on_sel_changed
+
+            def _toggle_rec(_s: Any, _e: Any) -> None:
+                state["recording"] = not state["recording"]
+                btn_rec.Text = "● 기록 중" if state["recording"] else "⏸ 일시정지"
+                btn_rec.BackColor = (
+                    rgb("accent", self._theme)
+                    if state["recording"]
+                    else rgb("tab_active", self._theme)
+                )
+                btn_rec.ForeColor = (
+                    Color.FromArgb(11, 18, 34)
+                    if state["recording"]
+                    else rgb("text", self._theme)
+                )
+
+            btn_rec.Click += _toggle_rec
+            cmb_filter.SelectedIndexChanged += lambda _s, _e: _refresh_list(force=True)
+            txt_search.TextChanged += lambda _s, _e: _refresh_list(force=True)
+
+            def _do_clear(_s: Any, _e: Any) -> None:
+                cur_tab = self._active_tab() or tab
+                if cur_tab:
+                    cur_tab.dev_requests.clear()
+                    cur_tab.dev_req_by_id.clear()
+                state["selected_id"] = ""
+                txt_detail.Text = ""
+                _refresh_list(force=True)
+
+            btn_clear.Click += _do_clear
+
+            # Bottom general-purpose copy & export action bar
+            def _copy_all(_s: Any, _e: Any) -> None:
+                entry = _get_selected()
+                if not entry:
+                    return
+                Clipboard.SetText(format_request_detail_text(entry))
+                self._show_toast("📋 요청/응답 전체 정보를 클립보드에 복사했습니다")
+
+            def _copy_req_body(_s: Any, _e: Any) -> None:
+                entry = _get_selected()
+                if not entry:
+                    return
+                body = pretty_format_body(str(entry.get("request_body") or ""))
+                if not body:
+                    self._show_toast("복사할 요청 바디가 없습니다")
+                    return
+                Clipboard.SetText(body)
+                self._show_toast("📋 요청 바디를 클립보드에 복사했습니다")
+
+            def _copy_resp_body(_s: Any, _e: Any) -> None:
+                entry = _get_selected()
+                if not entry:
+                    return
+                body = pretty_format_body(str(entry.get("response_body") or ""))
+                if not body:
+                    self._show_toast("복사할 응답 바디가 없습니다")
+                    return
+                Clipboard.SetText(body)
+                self._show_toast("📋 응답 바디를 클립보드에 복사했습니다")
+
+            def _copy_curl(_s: Any, _e: Any) -> None:
+                entry = _get_selected()
+                if not entry:
+                    return
+                Clipboard.SetText(build_curl_command(entry))
+                self._show_toast("📋 cURL 명령어를 클립보드에 복사했습니다")
+
+            def _export_postman(_s: Any, _e: Any) -> None:
+                sel = _get_selected()
+                targets = [sel] if sel else list(state["filtered"])
+                if not targets:
+                    self._show_toast("내보낼 요청이 없습니다")
+                    return
+                col = build_postman_collection_v21(
+                    targets, name=f"GoodETC_{time.strftime('%Y%m%d_%H%M%S')}"
+                )
+                fname = f"goodetc_capture_{time.strftime('%Y%m%d_%H%M%S')}.postman_collection.json"
+                out_path = self._get_download_dir() / fname
+                out_path.write_text(
+                    json.dumps(col, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                self._show_toast(f"📦 Postman JSON 저장 완료: {fname}", 3.5)
+
+            def _send_to_api_studio(_s: Any, _e: Any) -> None:
+                entry = _get_selected()
+                if not entry:
+                    return
+                headers = sanitize_headers_for_export(entry.get("request_headers"))
+                header_lines = "\n".join(
+                    f"{k}: {v}"
+                    for k, v in headers.items()
+                    if k.lower() not in ("content-length", "host")
+                )
+                self._dispatch_home_event(
+                    "goodetc:browser-send-api",
+                    {
+                        "method": entry.get("method", "GET"),
+                        "url": entry.get("url", ""),
+                        "headers": header_lines,
+                        "body": pretty_format_body(str(entry.get("request_body") or "")),
+                    },
+                )
+                self._focus_home_tab()
+                self._show_toast("🚀 Good ETC API 스튜디오로 요청을 전송했습니다")
+
+            bottom_specs = [
+                ("전체 정보 복사", 12, 114, _copy_all, True),
+                ("요청 바디 복사", 132, 110, _copy_req_body, False),
+                ("응답 바디 복사", 248, 110, _copy_resp_body, False),
+                ("cURL 복사", 364, 88, _copy_curl, False),
+                ("Postman JSON 저장", 458, 134, _export_postman, False),
+                ("Good ETC API 스튜디오", 598, 152, _send_to_api_studio, False),
+                ("F12 DevTools", 756, 108, lambda _s, _e: self._open_builtin_devtools(), False),
+            ]
+            bottom_btns = []
+            for lbl_txt, bx, bw, handler, is_primary in bottom_specs:
+                b = Button()
+                b.Text = lbl_txt
+                b.Location = Point(bx, 554)
+                b.Size = Size(bw, 32)
+                b.Font = self._font_small
+                if is_primary:
+                    b.BackColor = rgb("accent", self._theme)
+                    b.ForeColor = Color.FromArgb(11, 18, 34)
+                else:
+                    b.BackColor = rgb("tab_active", self._theme)
+                    b.ForeColor = rgb("text", self._theme)
+                b.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+                b.Click += handler
+                dlg.Controls.Add(b)
+                bottom_btns.append(b)
+
+            def _on_resize(_s: Any, _e: Any) -> None:
+                cw = max(760, dlg.ClientSize.Width)
+                ch = max(460, dlg.ClientSize.Height)
+                list_w = max(260, int(cw * 0.37))
+                body_h = max(200, ch - 102)
+                lb.Size = Size(list_w, body_h)
+                txt_detail.Location = Point(list_w + 22, 46)
+                txt_detail.Size = Size(max(260, cw - list_w - 34), body_h)
+                btn_y = ch - 44
+                for b in bottom_btns:
+                    b.Location = Point(b.Location.X, btn_y)
+
+            dlg.Resize += _on_resize
+
+            poll_timer = WinTimer()
+            poll_timer.Interval = 500
+            poll_timer.Tick += lambda _s, _e: _refresh_list(force=False)
+            poll_timer.Start()
+            dlg.FormClosing += lambda _s, _e: poll_timer.Stop()
+
+            _refresh_list(force=True)
+            _on_resize(None, None)
+            dlg.Show(self)
 
         def _open_media_downloader(self) -> None:
             tab = self._active_tab()
@@ -4530,6 +5240,12 @@ def run_browser_host(
             if e.Control and e.Shift and e.KeyCode == Keys.N:
                 e.SuppressKeyPress = True
                 self._open_incognito_tab()
+            elif e.KeyCode == Keys.F12 or (e.Control and e.Shift and e.KeyCode == Keys.I):
+                e.SuppressKeyPress = True
+                self._open_builtin_devtools()
+            elif e.Control and e.Shift and e.KeyCode == Keys.D:
+                e.SuppressKeyPress = True
+                self._open_dev_inspector()
             elif e.Control and e.Shift and e.KeyCode == Keys.P:
                 e.SuppressKeyPress = True
                 self._toggle_always_on_top()

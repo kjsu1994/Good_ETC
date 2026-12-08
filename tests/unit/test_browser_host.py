@@ -10,19 +10,24 @@ if str(ROOT) not in sys.path:
 
 from pylauncher.browser_host import (
     PasswordVault,
+    build_curl_command,
+    build_postman_collection_v21,
     classify_credential_change,
     dpapi_decrypt,
     dpapi_encrypt,
     extract_media_kind,
     format_ram_mb,
+    format_request_detail_text,
     get_process_tree_ram_bytes,
     is_blocked_resource,
     is_local_or_private_host,
+    is_relevant_dev_request,
     is_suspicious_redirect,
     normalize_credential_origin,
     normalize_navigation_input,
     parse_hls_master_best_variant,
     parse_hls_segments,
+    sanitize_headers_for_export,
     suggest_media_filename,
     upsert_credential,
 )
@@ -163,6 +168,53 @@ class BrowserHostHelpersTest(unittest.TestCase):
                 "https://cdn.example.com/live/hd/seg2.ts",
             ],
         )
+
+    def test_dev_network_inspector_helpers_and_masking(self) -> None:
+        raw_headers = {
+            "Content-Type": "application/json",
+            "Cookie": "JSESSIONID=secret123",
+            "Authorization": "Bearer super-secret-jwt",
+            "X-Custom": "hello",
+            ":authority": "example.com",
+        }
+        safe = sanitize_headers_for_export(raw_headers)
+        self.assertEqual(safe["Content-Type"], "application/json")
+        self.assertEqual(safe["X-Custom"], "hello")
+        self.assertEqual(safe["Cookie"], "{{cookie}}")
+        self.assertEqual(safe["Authorization"], "{{auth_token}}")
+        self.assertNotIn(":authority", safe)
+
+        self.assertTrue(is_relevant_dev_request("https://api.example.com/v1/items", "Fetch", "application/json"))
+        self.assertFalse(is_relevant_dev_request("https://cdn.example.com/logo.png", "Image", "image/png"))
+
+        entry = {
+            "method": "POST",
+            "status": 200,
+            "url": "https://api.example.com/v1/items?page=2&sort=asc",
+            "mime_type": "application/json",
+            "request_headers": raw_headers,
+            "request_body": '{"name":"GoodETC","qty":3}',
+            "response_headers": {"Content-Type": "application/json"},
+            "response_body": '{"ok":true}',
+        }
+        detail = format_request_detail_text(entry)
+        self.assertIn("page = 2", detail)
+        self.assertIn("{{cookie}}", detail)
+        self.assertNotIn("secret123", detail)
+        self.assertIn('"name": "GoodETC"', detail)
+
+        curl = build_curl_command(entry)
+        self.assertIn("curl -X POST", curl)
+        self.assertIn("--data-raw", curl)
+        self.assertNotIn("super-secret-jwt", curl)
+
+        col = build_postman_collection_v21([entry], name="LocalTest")
+        self.assertEqual(col["info"]["name"], "LocalTest")
+        self.assertEqual(len(col["item"]), 1)
+        req = col["item"][0]["request"]
+        self.assertEqual(req["method"], "POST")
+        self.assertEqual(req["url"]["query"][0]["key"], "page")
+        self.assertEqual(req["body"]["mode"], "raw")
 
 
 if __name__ == "__main__":

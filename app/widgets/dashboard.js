@@ -1074,6 +1074,34 @@
       }, 180);
     });
 
+    window.addEventListener("goodetc:browser-send-api", (ev) => {
+      const d = ev.detail || {};
+      const navBtn = document.querySelector('[data-view="api"]');
+      navBtn?.click();
+      setTimeout(() => {
+        const methodEl = document.getElementById("api-method");
+        const urlEl = document.getElementById("api-url");
+        const headersEl = document.getElementById("api-headers");
+        const bodyEl = document.getElementById("api-body");
+        if (methodEl && d.method) {
+          methodEl.value = String(d.method).toUpperCase();
+        }
+        if (urlEl && d.url) {
+          urlEl.value = String(d.url);
+        }
+        if (headersEl && typeof d.headers === "string") {
+          headersEl.value = d.headers;
+        }
+        if (bodyEl && typeof d.body === "string") {
+          bodyEl.value = d.body;
+        }
+        UI.showToast(
+          "개발자 인스펙터에서 요청을 API 스튜디오로 불러왔습니다.",
+          "success",
+        );
+      }, 180);
+    });
+
     const wideBtn = document.getElementById("btn-memo-wide");
     const focusBtn = document.getElementById("btn-memo-focus");
     wideBtn?.addEventListener("click", () => {
