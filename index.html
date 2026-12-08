@@ -131,6 +131,62 @@
           </button>
 
           <div class="topbar-actions">
+            <div class="topbar-ss-wrap" id="topbar-ss-wrap">
+              <button
+                type="button"
+                class="btn btn-icon topbar-ss-launch"
+                id="btn-topbar-screensaver"
+                data-tip="화면보호기 바로 실행 (Alt+S)"
+                data-tip-pos="bottom"
+                aria-label="화면보호기 바로 실행"
+              >
+                <svg
+                  class="svg-ic"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <path d="M8 21h8M12 17v4" />
+                </svg>
+                <span
+                  class="topbar-ss-dot hidden"
+                  id="topbar-ss-dot"
+                  aria-hidden="true"
+                ></span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-icon topbar-ss-caret"
+                id="btn-topbar-ss-menu"
+                data-tip="화면보호기 테마 · 자동실행"
+                data-tip-pos="bottom"
+                aria-label="화면보호기 빠른 메뉴"
+                aria-haspopup="true"
+                aria-expanded="false"
+              >
+                <svg
+                  class="svg-ic svg-ic-sm"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </button>
+              <div
+                class="topbar-ss-popover hidden"
+                id="topbar-ss-popover"
+                role="menu"
+                aria-label="화면보호기 빠른 메뉴"
+              ></div>
+            </div>
             <button
               type="button"
               class="btn btn-icon"

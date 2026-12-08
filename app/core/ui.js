@@ -445,6 +445,10 @@
     return [...openTabs];
   }
 
+  function getActiveView() {
+    return activeView;
+  }
+
   function closeOtherTabs(keepId) {
     if (!openTabs.includes(keepId)) return;
     openTabs.splice(0, openTabs.length, keepId);
@@ -508,6 +512,7 @@
     document.getElementById("mobile-hub-sheet")?.classList.remove("is-open");
     closeCommandPalette();
     window.GoodEtcContextMenu?.close();
+    window.GoodEtcScreensaver?.closeTopbarPopover?.();
   }
 
   /* ---- UI Settings Drawer Wiring ---- */
@@ -1006,6 +1011,14 @@
         },
       },
       {
+        icon: "monitor",
+        title: "화면보호기 바로 실행 (전체화면)",
+        sub: "현재 선택된 3D 씬으로 즉시 전환 · ESC로 복귀 (Alt+S)",
+        keywords: "screensaver 화면보호기 전체화면 종이마을 보일러실 불멍 휴식",
+        badge: "Alt+S",
+        run: () => window.GoodEtcScreensaver?.launchQuick?.(),
+      },
+      {
         icon: "sliders",
         title: "UI 설정 · 백업 열기",
         sub: "테마, 포인트 컬러, 폰트 크기, 레이아웃, 백업/복원",
@@ -1296,6 +1309,9 @@
       } else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         App.toggleTheme();
+      } else if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        window.GoodEtcScreensaver?.launchQuick?.();
       } else if (e.key === "Escape") {
         if (cmdState.open) closeCommandPalette();
         else closeOverlays();
@@ -1321,6 +1337,7 @@
     closeOtherTabs,
     closeTabsToRight,
     getOpenTabs,
+    getActiveView,
     goHome,
     openSettingsDrawer,
     openMobileToolSheet,

@@ -290,6 +290,189 @@ body.rail-collapsed .rail-collapse-btn {
   flex: 0 0 auto;
 }
 
+/* Topbar Quick Screensaver Split Control & Glass Popover */
+.topbar-ss-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.topbar-ss-launch {
+  position: relative;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 0;
+}
+
+.topbar-ss-caret {
+  width: 24px;
+  min-width: 24px;
+  padding: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  color: var(--text-3);
+}
+
+.topbar-ss-caret[aria-expanded="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.topbar-ss-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface-2);
+  pointer-events: none;
+}
+
+.topbar-ss-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 75;
+  width: 256px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-2);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: popIn 0.16s var(--ease-spring) both;
+}
+
+.topbar-ss-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--text-3);
+}
+
+.topbar-ss-pop-head kbd {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font: 700 0.68rem/1 var(--font-mono);
+}
+
+.topbar-ss-scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.topbar-ss-scene-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-1);
+  background: var(--surface-2);
+  color: var(--text-1);
+  font: 700 0.82rem/1.2 var(--font-sans);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    transform 0.12s var(--ease-spring);
+}
+
+.topbar-ss-scene-item:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+.topbar-ss-scene-item.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.topbar-ss-scene-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.topbar-ss-scene-sub {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-3);
+}
+
+.topbar-ss-scene-item.is-active .topbar-ss-scene-sub {
+  color: var(--accent);
+}
+
+.topbar-ss-idle-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-1);
+}
+
+.topbar-ss-idle-chips {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.topbar-ss-idle-chip {
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border-1);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 700 0.72rem/1 var(--font-sans);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.topbar-ss-idle-chip:hover {
+  border-color: var(--border-2);
+  color: var(--text-1);
+}
+
+.topbar-ss-idle-chip.is-active {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--text-on-accent);
+}
+
+.topbar-ss-pop-foot {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-1);
+}
+
+.topbar-ss-pop-foot .btn {
+  width: 100%;
+  min-height: 30px;
+  font-size: 0.76rem;
+}
+
 /* Open Workspace Tabs Strip */
 .workspace-tabs {
   display: flex;

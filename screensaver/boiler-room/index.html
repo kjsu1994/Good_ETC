@@ -39,27 +39,43 @@
           d="M36 8 C28 22 27 32 31 42 C33 48 35 52 36 54 C37 52 39 48 41 42 C45 32 44 22 36 8 Z"
         />
       </svg>
-    </div>
+    </div>
     <script>
       (function () {
         var root = document.documentElement;
         var timer = null;
+        var lastPing = 0;
+        function notifyParent(type) {
+          if (window.parent && window.parent !== window) {
+            try {
+              window.parent.postMessage({ type: type }, "*");
+            } catch (_e) {}
+          }
+        }
         function armHide() {
           if (timer) clearTimeout(timer);
           timer = setTimeout(function () {
-            root.classList.add('cursor-idle');
+            root.classList.add("cursor-idle");
           }, 3200);
         }
         function wake() {
-          root.classList.remove('cursor-idle');
+          root.classList.remove("cursor-idle");
           armHide();
+          var now = Date.now();
+          if (now - lastPing > 120) {
+            lastPing = now;
+            notifyParent("screensaver:activity");
+          }
         }
-        ['pointermove', 'pointerdown', 'wheel'].forEach(function (ev) {
+        ["pointermove", "pointerdown", "wheel"].forEach(function (ev) {
           window.addEventListener(ev, wake, { passive: true });
         });
-        window.addEventListener('pointerleave', function () {
+        window.addEventListener("keydown", function (ev) {
+          if (ev.key === "Escape") notifyParent("screensaver:escape");
+        });
+        window.addEventListener("pointerleave", function () {
           if (timer) clearTimeout(timer);
-          root.classList.remove('cursor-idle');
+          root.classList.remove("cursor-idle");
         });
         armHide();
       })();

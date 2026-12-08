@@ -70,7 +70,17 @@
   let activeSection = null;
   let idleLastActivity = Date.now();
   let idleTimerId = null;
-  let isIdleTriggered = false;
+  let returnView = null;
+  let topbarPopoverOpen = false;
+  let syncTopbarUi = null;
+
+  const QUICK_IDLE_OPTIONS = [
+    { mins: 0, label: "끔" },
+    { mins: 3, label: "3분" },
+    { mins: 5, label: "5분" },
+    { mins: 10, label: "10분" },
+    { mins: 15, label: "15분" },
+  ];
 
   function resolveScene(id) {
     return SCREENSAVER_SCENES[id] || SCREENSAVER_SCENES.papertrails;
@@ -98,6 +108,162 @@
     return { timeStr: `${hh}:${mm}`, dateStr, weatherStr: cleanWeather };
   }
 
+  function closeTopbarPopover() {
+    topbarPopoverOpen = false;
+    const pop = document.getElementById("topbar-ss-popover");
+    const menuBtn = document.getElementById("btn-topbar-ss-menu");
+    if (pop) pop.classList.add("hidden");
+    if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function launchQuick(opts = {}) {
+    closeTopbarPopover();
+    const curView =
+      typeof UI.getActiveView === "function" ? UI.getActiveView() : "home";
+    if (curView && curView !== "screensaver") {
+      returnView = curView;
+    } else if (opts.fromIdle && !returnView) {
+      returnView = "home";
+    }
+    idleLastActivity = Date.now();
+    const openOpts = {
+      fullscreen: true,
+      fromIdle: Boolean(opts.fromIdle),
+    };
+    if (opts.scene && SCREENSAVER_SCENES[opts.scene]) {
+      openOpts.scene = opts.scene;
+    }
+    UI.openTool("screensaver", openOpts);
+  }
+
+  function initTopbarQuickScreensaver() {
+    const wrap = document.getElementById("topbar-ss-wrap");
+    const launchBtn = document.getElementById("btn-topbar-screensaver");
+    const menuBtn = document.getElementById("btn-topbar-ss-menu");
+    const popover = document.getElementById("topbar-ss-popover");
+    const dotEl = document.getElementById("topbar-ss-dot");
+    if (!wrap || !launchBtn || !menuBtn || !popover) return;
+
+    const renderPopover = () => {
+      const prefs = App.getScreensaverPrefs();
+      const curScene = resolveScene(prefs.scene);
+      const idleMins = Number(prefs.idleMinutes || 0);
+
+      if (dotEl) dotEl.classList.toggle("hidden", idleMins <= 0);
+      const tipText =
+        idleMins > 0
+          ? `화면보호기 바로 실행 · ${curScene.label} · ${idleMins}분 자동 (Alt+S)`
+          : `화면보호기 바로 실행 · ${curScene.label} (Alt+S)`;
+      launchBtn.setAttribute("data-tip", tipText);
+      launchBtn.setAttribute("aria-label", tipText);
+
+      const sceneRows = Object.values(SCREENSAVER_SCENES)
+        .map((sc) => {
+          const isCur = sc.id === curScene.id;
+          return `
+            <button type="button" class="topbar-ss-scene-item ${isCur ? "is-active" : ""}" data-top-ss-launch="${sc.id}" role="menuitem">
+              <span class="topbar-ss-scene-main">
+                ${Icons.svg(sc.icon, "svg-ic-sm")}
+                <span>${App.escapeHtml(sc.label)}</span>
+              </span>
+              <span class="topbar-ss-scene-sub">${isCur ? "기본 · 실행" : "실행"}</span>
+            </button>
+          `;
+        })
+        .join("");
+
+      const idleChips = QUICK_IDLE_OPTIONS.map(
+        (opt) => `
+          <button type="button" class="topbar-ss-idle-chip ${idleMins === opt.mins ? "is-active" : ""}" data-top-ss-idle="${opt.mins}">
+            ${opt.label}
+          </button>
+        `,
+      ).join("");
+
+      popover.innerHTML = `
+        <div class="topbar-ss-pop-head">
+          <span>화면보호기 바로 실행</span>
+          <kbd>Alt+S</kbd>
+        </div>
+        <div class="topbar-ss-scene-list">${sceneRows}</div>
+        <div class="topbar-ss-idle-block">
+          <div class="topbar-ss-pop-head">
+            <span>자리비움 자동실행</span>
+            <span>${idleMins > 0 ? `${idleMins}분` : "꺼짐"}</span>
+          </div>
+          <div class="topbar-ss-idle-chips">${idleChips}</div>
+        </div>
+        <div class="topbar-ss-pop-foot">
+          <button type="button" class="btn btn-sm" id="btn-top-ss-open-tab">
+            ${Icons.svg("monitor", "svg-ic-sm")} <span>화면보호기 탭에서 열기</span>
+          </button>
+        </div>
+      `;
+
+      popover.querySelectorAll("[data-top-ss-launch]").forEach((btn) => {
+        btn.onclick = () => launchQuick({ scene: btn.dataset.topSsLaunch });
+      });
+
+      popover.querySelectorAll("[data-top-ss-idle]").forEach((btn) => {
+        btn.onclick = () => {
+          const mins = Number(btn.dataset.topSsIdle) || 0;
+          App.setScreensaverPrefs({ idleMinutes: mins });
+          idleLastActivity = Date.now();
+          UI.showToast(
+            mins
+              ? `${mins}분 동안 자리 비움 시 화면보호기가 자동 실행됩니다.`
+              : "자리 비움 자동 실행을 껐습니다.",
+            "info",
+          );
+          renderPopover();
+        };
+      });
+
+      const openTabBtn = popover.querySelector("#btn-top-ss-open-tab");
+      if (openTabBtn) {
+        openTabBtn.onclick = () => {
+          closeTopbarPopover();
+          returnView = null;
+          UI.openTool("screensaver");
+        };
+      }
+    };
+
+    syncTopbarUi = renderPopover;
+
+    const togglePopover = () => {
+      if (topbarPopoverOpen) {
+        closeTopbarPopover();
+        return;
+      }
+      UI.closeOverlays();
+      renderPopover();
+      topbarPopoverOpen = true;
+      popover.classList.remove("hidden");
+      menuBtn.setAttribute("aria-expanded", "true");
+    };
+
+    launchBtn.addEventListener("click", () => launchQuick());
+    launchBtn.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      togglePopover();
+    });
+    menuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePopover();
+    });
+
+    document.addEventListener("pointerdown", (e) => {
+      if (topbarPopoverOpen && !wrap.contains(e.target)) {
+        closeTopbarPopover();
+      }
+    });
+
+    window.addEventListener("goodetc:screensaver-prefs-changed", renderPopover);
+    renderPopover();
+  }
+
   function initIdleWatcher() {
     if (idleTimerId) return;
     const markActive = () => {
@@ -116,8 +282,7 @@
       if (activeSection && !activeSection.classList.contains("hidden")) return;
       const elapsedMin = (Date.now() - idleLastActivity) / 60000;
       if (elapsedMin >= mins) {
-        isIdleTriggered = true;
-        UI.openTool("screensaver", { fullscreen: true, fromIdle: true });
+        launchQuick({ fromIdle: true });
       }
     }, 10000);
   }
@@ -466,7 +631,7 @@
         wakeHud();
       }
 
-      function exitFullscreen(returnHomeIfIdle = true) {
+      function exitFullscreen(returnToOrigin = true) {
         isFullscreen = false;
         stage?.classList.remove("is-fullscreen");
         document.body.classList.remove("ss-fullscreen-open");
@@ -474,10 +639,15 @@
           document.exitFullscreen().catch(() => {});
         }
         syncHudButtons();
-        if (returnHomeIfIdle && isIdleTriggered) {
-          isIdleTriggered = false;
-          idleLastActivity = Date.now();
-          UI.goHome();
+        idleLastActivity = Date.now();
+        const targetView = returnView;
+        returnView = null;
+        if (returnToOrigin && targetView && targetView !== "screensaver") {
+          if (targetView === "home") {
+            UI.goHome();
+          } else {
+            UI.openTool(targetView);
+          }
         }
       }
 
@@ -659,6 +829,13 @@
         }
       };
 
+      window.addEventListener("goodetc:screensaver-prefs-changed", () => {
+        prefs = App.getScreensaverPrefs();
+        if (selIdle) selIdle.value = String(Number(prefs.idleMinutes || 0));
+        if (selQuality) selQuality.value = prefs.quality || "low";
+        syncHudButtons();
+      });
+
       syncHudButtons();
     },
     onActivate(section, opts) {
@@ -669,16 +846,23 @@
     },
   });
 
-  // Start global idle watcher once shell is ready
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initIdleWatcher);
-  } else {
+  // Start global idle watcher & topbar quick switcher once shell is ready
+  function bootScreensaverShell() {
     initIdleWatcher();
+    initTopbarQuickScreensaver();
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootScreensaverShell);
+  } else {
+    bootScreensaverShell();
   }
 
   window.GoodEtcScreensaver = {
     SCREENSAVER_SCENES,
     buildPapertrailsUrl,
     buildSceneUrl,
+    launchQuick,
+    closeTopbarPopover,
+    syncTopbarUi: () => syncTopbarUi?.(),
   };
 })();
