@@ -772,6 +772,7 @@ def run_browser_host(
         TextBox,
         Timer as WinTimer,
         ToolStripMenuItem,
+        ToolStripSeparator,
         ToolTip,
     )
     from Microsoft.Web.WebView2.Core import (  # type: ignore
@@ -1954,10 +1955,221 @@ def run_browser_host(
 
             for rect, item in self._bookmark_rects:
                 if rect.Contains(e.X, e.Y):
+                    if e.Button == MouseButtons.Right:
+                        self._show_bookmark_context_menu(item, Point(e.X, e.Y))
+                        return
                     force_new = e.Button == MouseButtons.Middle
                     if e.Button in (MouseButtons.Left, MouseButtons.Middle):
                         self._open_bookmark(item, force_new_tab=force_new)
                     return
+
+            if e.Button == MouseButtons.Right:
+                self._show_bookmark_context_menu(None, Point(e.X, e.Y))
+
+        def _dispatch_home_event(self, event_name: str, detail: dict[str, Any]) -> None:
+            home_tab = next((t for t in self._tabs if t.pinned and t.core), None)
+            if not home_tab or not home_tab.core:
+                return
+            payload = json.dumps(detail, ensure_ascii=False)
+            home_tab.core.ExecuteScriptAsync(
+                f"window.dispatchEvent(new CustomEvent({json.dumps(event_name)}, {{detail: {payload}}}));"
+            )
+
+        def _show_bookmark_context_menu(
+            self, item: Optional[dict[str, str]], location: Any
+        ) -> None:
+            menu = ContextMenuStrip()
+            if item is not None:
+                mi_new = ToolStripMenuItem("새 탭에서 열기")
+                mi_new.Click += lambda _s, _e, _it=item: self._open_bookmark(
+                    _it, force_new_tab=True
+                )
+                mi_incog = ToolStripMenuItem("시크릿 탭에서 열기")
+                mi_incog.Click += lambda _s, _e, _it=item: self._create_tab(
+                    _it["url"],
+                    title=_it.get("title") or _extract_host(_it["url"]) or "시크릿 탭",
+                    incognito=True,
+                    activate=True,
+                )
+                mi_copy = ToolStripMenuItem("주소 복사")
+
+                def _copy_url(_s: Any, _e: Any, _u: str = item["url"]) -> None:
+                    try:
+                        Clipboard.SetText(_u)
+                        self._show_toast("즐겨찾기 주소를 복사했습니다.")
+                    except Exception:
+                        pass
+
+                mi_copy.Click += _copy_url
+
+                mi_edit = ToolStripMenuItem("이름 / 주소 수정...")
+                mi_edit.Click += lambda _s, _e, _it=item: self._open_bookmark_editor(_it)
+
+                mi_del = ToolStripMenuItem("삭제")
+                mi_del.Click += lambda _s, _e, _it=item: self._delete_bookmark(_it)
+
+                menu.Items.Add(mi_new)
+                menu.Items.Add(mi_incog)
+                menu.Items.Add(ToolStripSeparator())
+                menu.Items.Add(mi_copy)
+                menu.Items.Add(mi_edit)
+                menu.Items.Add(mi_del)
+                menu.Items.Add(ToolStripSeparator())
+            else:
+                mi_add_cur = ToolStripMenuItem("현재 페이지 즐겨찾기에 추가")
+                mi_add_cur.Click += lambda _s, _e: self._add_current_to_favorites()
+                mi_add_manual = ToolStripMenuItem("새 즐겨찾기 직접 추가...")
+                mi_add_manual.Click += lambda _s, _e: self._open_bookmark_editor(None)
+                menu.Items.Add(mi_add_cur)
+                menu.Items.Add(mi_add_manual)
+                menu.Items.Add(ToolStripSeparator())
+
+            mi_hide = ToolStripMenuItem("즐겨찾기 바 숨기기 (Ctrl+Shift+B)")
+
+            def _hide_bar(_s: Any, _e: Any) -> None:
+                self._bookmarks_bar.Visible = False
+                self._show_toast("즐겨찾기 바 숨김 (Ctrl+Shift+B로 다시 표시)")
+
+            mi_hide.Click += _hide_bar
+            menu.Items.Add(mi_hide)
+            menu.Show(self._bookmarks_bar, location)
+
+        def _delete_bookmark(self, item: dict[str, str]) -> None:
+            target_url = str(item.get("url") or "")
+            if not target_url:
+                return
+            self._bookmarks = [b for b in self._bookmarks if b.get("url") != target_url]
+            self._save_cached_bookmarks(self._bookmarks)
+            self._bookmarks_bar.Invalidate()
+            self._dispatch_home_event("goodetc:browser-delete-favorite", {"url": target_url})
+            self._show_toast(f"'{item.get('title', '')}' 즐겨찾기에서 삭제됨")
+
+        def _open_bookmark_editor(self, existing: Optional[dict[str, str]]) -> None:
+            dlg = Form()
+            dlg.Text = "즐겨찾기 수정" if existing else "새 즐겨찾기 추가"
+            dlg.Width = 440
+            dlg.Height = 225
+            dlg.StartPosition = FormStartPosition.CenterParent
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog
+            dlg.MaximizeBox = False
+            dlg.MinimizeBox = False
+            dlg.BackColor = rgb("nav_bg", self._theme)
+            dlg.ForeColor = rgb("text", self._theme)
+            _apply_windows_dark_titlebar(_hwnd_int(dlg), self._theme == "dark")
+
+            lbl_t = Label()
+            lbl_t.Text = "이름"
+            lbl_t.Location = Point(16, 18)
+            lbl_t.Size = Size(60, 22)
+            lbl_t.Font = self._font_small
+            lbl_t.ForeColor = rgb("text_muted", self._theme)
+            dlg.Controls.Add(lbl_t)
+
+            txt_t = TextBox()
+            txt_t.Location = Point(16, 40)
+            txt_t.Size = Size(392, 24)
+            txt_t.Font = self._font_tab
+            txt_t.BackColor = rgb("omni_bg", self._theme)
+            txt_t.ForeColor = rgb("text", self._theme)
+            txt_t.Text = str(existing.get("title") or "") if existing else ""
+            dlg.Controls.Add(txt_t)
+
+            lbl_u = Label()
+            lbl_u.Text = "주소 (URL)"
+            lbl_u.Location = Point(16, 76)
+            lbl_u.Size = Size(100, 22)
+            lbl_u.Font = self._font_small
+            lbl_u.ForeColor = rgb("text_muted", self._theme)
+            dlg.Controls.Add(lbl_u)
+
+            txt_u = TextBox()
+            txt_u.Location = Point(16, 98)
+            txt_u.Size = Size(392, 24)
+            txt_u.Font = self._font_tab
+            txt_u.BackColor = rgb("omni_bg", self._theme)
+            txt_u.ForeColor = rgb("text", self._theme)
+            txt_u.Text = str(existing.get("url") or "") if existing else "https://"
+            dlg.Controls.Add(txt_u)
+
+            def _save(_s: Any, _e: Any) -> None:
+                title = str(txt_t.Text or "").strip()
+                url = normalize_navigation_input(str(txt_u.Text or "").strip())
+                if not title or not url or url == "about:blank":
+                    return
+                if existing:
+                    old_url = str(existing.get("url") or "")
+                    for b in self._bookmarks:
+                        if b.get("url") == old_url:
+                            b["title"] = title
+                            b["url"] = url
+                            break
+                    self._save_cached_bookmarks(self._bookmarks)
+                    self._bookmarks_bar.Invalidate()
+                    self._dispatch_home_event(
+                        "goodetc:browser-edit-favorite",
+                        {"oldUrl": old_url, "title": title, "url": url},
+                    )
+                    self._show_toast(f"'{title}' 즐겨찾기 수정됨")
+                else:
+                    self._bookmarks.append({"title": title, "url": url})
+                    self._save_cached_bookmarks(self._bookmarks)
+                    self._bookmarks_bar.Invalidate()
+                    self._dispatch_home_event(
+                        "goodetc:browser-add-favorite",
+                        {"title": title, "url": url},
+                    )
+                    self._show_toast(f"'{title}' 즐겨찾기 추가됨")
+                dlg.Close()
+
+            btn_ok = Button()
+            btn_ok.Text = "저장"
+            btn_ok.Location = Point(242, 140)
+            btn_ok.Size = Size(80, 30)
+            btn_ok.Font = self._font_small
+            btn_ok.BackColor = rgb("accent", self._theme)
+            btn_ok.ForeColor = Color.FromArgb(11, 18, 34)
+            btn_ok.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+            btn_ok.Click += _save
+            dlg.Controls.Add(btn_ok)
+
+            btn_cancel = Button()
+            btn_cancel.Text = "취소"
+            btn_cancel.Location = Point(328, 140)
+            btn_cancel.Size = Size(80, 30)
+            btn_cancel.Font = self._font_small
+            btn_cancel.BackColor = rgb("tab_active", self._theme)
+            btn_cancel.ForeColor = rgb("text", self._theme)
+            btn_cancel.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+            btn_cancel.Click += lambda _s, _e: dlg.Close()
+            dlg.Controls.Add(btn_cancel)
+
+            dlg.AcceptButton = btn_ok
+            dlg.CancelButton = btn_cancel
+            dlg.ShowDialog(self)
+
+        def _navigate_active(self, raw_url: str) -> None:
+            url = normalize_navigation_input(raw_url)
+            if not url or url == "about:blank":
+                return
+            tab = self._active_tab()
+            if not tab or tab.pinned:
+                self._create_tab(url, title=_extract_host(url) or "새 탭", activate=True)
+                return
+            if tab.suspended and tab.core:
+                try:
+                    tab.core.Resume()
+                except Exception:
+                    pass
+                tab.suspended = False
+            tab.url = url
+            tab.last_active = time.monotonic()
+            if tab.core:
+                try:
+                    tab.core.Navigate(url)
+                except Exception:
+                    pass
+            self._sync_omnibox()
+            self._tab_strip.Invalidate()
 
         def _open_bookmark(self, item: dict[str, str], *, force_new_tab: bool = False) -> None:
             url = item.get("url", "")

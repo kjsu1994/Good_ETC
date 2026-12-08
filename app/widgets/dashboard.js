@@ -409,6 +409,35 @@
       UI.showToast(`'${title}' 즐겨찾기에 추가했습니다.`, "success");
     });
 
+    window.addEventListener("goodetc:browser-edit-favorite", (ev) => {
+      const detail = ev.detail || {};
+      const oldUrl = App.normalizeUrl(detail.oldUrl || "");
+      const url = App.normalizeUrl(detail.url || "");
+      const title =
+        String(detail.title || url)
+          .trim()
+          .slice(0, 40) || url;
+      if (!oldUrl || !url) return;
+      const list = loadFavorites();
+      const idx = list.findIndex((x) => App.normalizeUrl(x.url) === oldUrl);
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], title, url };
+        saveFavorites(list);
+        renderQuickLaunch();
+      }
+    });
+
+    window.addEventListener("goodetc:browser-delete-favorite", (ev) => {
+      const detail = ev.detail || {};
+      const targetUrl = App.normalizeUrl(detail.url || "");
+      if (!targetUrl) return;
+      const list = loadFavorites().filter(
+        (x) => App.normalizeUrl(x.url) !== targetUrl,
+      );
+      saveFavorites(list);
+      renderQuickLaunch();
+    });
+
     document.getElementById("btn-fav-add")?.addEventListener("click", () => {
       favMode = "";
       openFavEditor(null);
