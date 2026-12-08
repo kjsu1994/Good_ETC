@@ -30,6 +30,7 @@ from pylauncher.browser_host import (
     is_suspicious_redirect,
     is_youtube_ad_request,
     normalize_credential_origin,
+    normalize_media_url,
     normalize_navigation_input,
     parse_hls_master_best_variant,
     parse_hls_segments,
@@ -395,6 +396,18 @@ class BrowserHostHelpersTest(unittest.TestCase):
         if (ROOT / "pylauncher" / "bin" / "ffmpeg.exe").is_file():
             self.assertIsNotNone(ff)
             self.assertTrue(Path(ff).is_file())
+
+    def test_normalize_media_url_strips_cdn_byte_ranges(self) -> None:
+        raw = "https://scontent-gmp1-1.cdninstagram.com/o1/v/t16/f2/m86/vid.mp4?efg=abc&bytestart=0&byteend=524287&oe=1234"
+        norm = normalize_media_url(raw)
+        self.assertNotIn("bytestart=", norm)
+        self.assertNotIn("byteend=", norm)
+        self.assertIn("efg=abc", norm)
+        self.assertIn("oe=1234", norm)
+        self.assertEqual(
+            normalize_media_url("https://cdn.example.com/movie.mp4?token=1"),
+            "https://cdn.example.com/movie.mp4?token=1",
+        )
 
 
 if __name__ == "__main__":

@@ -1025,28 +1025,186 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
 )
 
-DOM_MEDIA_SCAN_JS = r"""
-(() => {
-  const out = [];
-  const seen = new Set();
-  const add = (u, kind) => {
-    if (!u || typeof u !== 'string') return;
-    const clean = u.trim();
-    if (!clean || clean.startsWith('blob:') || clean.startsWith('data:') || seen.has(clean)) return;
-    seen.add(clean);
-    out.push({ url: clean, kind });
-  };
-  document.querySelectorAll('video').forEach((v) => {
-    add(v.currentSrc || v.src, 'VIDEO');
-    v.querySelectorAll('source').forEach((s) => add(s.src, 'VIDEO'));
-  });
-  document.querySelectorAll('audio').forEach((a) => {
-    add(a.currentSrc || a.src, 'AUDIO');
-    a.querySelectorAll('source').forEach((s) => add(s.src, 'AUDIO'));
-  });
-  return out;
+CONTEXT_VIDEO_TRACKER_JS = r"""
+(function () {
+  if (window.__GOOD_ETC_CTX_TRACKER__) return;
+  window.__GOOD_ETC_CTX_TRACKER__ = true;
+  window.__GOOD_ETC_LAST_CTX__ = { x: -1, y: -1, ts: 0 };
+  window.addEventListener("contextmenu", function (e) {
+    window.__GOOD_ETC_LAST_CTX__ = { x: e.clientX, y: e.clientY, ts: Date.now() };
+  }, true);
 })();
 """
+
+FIND_TARGET_VIDEO_JS = r"""
+(() => {
+  const ctx = window.__GOOD_ETC_LAST_CTX__ || { x: -1, y: -1, ts: 0 };
+  const videos = Array.from(document.querySelectorAll('video'));
+  const fmtDur = (sec) => {
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    const s = Math.floor(sec);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  };
+  const extractMetaFromVideo = (v) => {
+    const src = (v.currentSrc || v.src || '').trim();
+    const directUrl = src && !src.startsWith('blob:') && !src.startsWith('data:') ? src : '';
+    let postUrl = '';
+    let poster = (v.poster || '').trim();
+    let title = (v.getAttribute('aria-label') || v.title || '').trim();
+    let node = v;
+    for (let depth = 0; depth < 12 && node && node !== document.body; depth++) {
+      if (!postUrl && node.querySelectorAll) {
+        const links = Array.from(node.querySelectorAll('a[href]'));
+        for (const a of links) {
+          const href = a.href || '';
+          if (!href || href.startsWith('javascript:')) continue;
+          if (/\/(reel|reels|p|watch|shorts|status|video|videos|tv)\b/i.test(href) || a.querySelector('time')) {
+            postUrl = href;
+            break;
+          }
+        }
+      }
+      if (!poster && node.querySelector) {
+        const img = node.querySelector('img[src^="http"]');
+        if (img && img.src && img.naturalWidth >= 80) poster = img.src;
+      }
+      if (!title && node.querySelector) {
+        const cap = node.querySelector('h1, h2, [dir="auto"], span[dir="auto"]');
+        const t = (cap && cap.textContent || '').replace(/\s+/g, ' ').trim();
+        if (t && t.length >= 3) title = t.slice(0, 80);
+      }
+      if (postUrl && poster && title) break;
+      node = node.parentElement;
+    }
+    return {
+      directUrl,
+      postUrl,
+      poster,
+      title,
+      duration: fmtDur(v.duration),
+      playing: !v.paused && !v.ended && v.readyState >= 2,
+    };
+  };
+
+  let picked = null;
+  if (ctx.x >= 0 && ctx.y >= 0 && (Date.now() - ctx.ts) < 15000) {
+    for (const v of videos) {
+      const r = v.getBoundingClientRect();
+      if (r.width >= 40 && r.height >= 40 && ctx.x >= r.left - 24 && ctx.x <= r.right + 24 && ctx.y >= r.top - 24 && ctx.y <= r.bottom + 24) {
+        picked = v;
+        break;
+      }
+    }
+  }
+  if (!picked) {
+    picked = videos.find((v) => !v.paused && !v.ended && v.readyState >= 2) || videos[0] || null;
+  }
+  if (!picked) return null;
+  return extractMetaFromVideo(picked);
+})();
+"""
+
+DOM_MEDIA_SCAN_JS = r"""
+(() => {
+  const direct = [];
+  const feedVideos = [];
+  const seenDirect = new Set();
+  const seenPosts = new Set();
+  const fmtDur = (sec) => {
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    const s = Math.floor(sec);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const addDirect = (u, kind, title, poster, duration, playing) => {
+    if (!u || typeof u !== 'string') return;
+    const clean = u.trim();
+    if (!clean || clean.startsWith('blob:') || clean.startsWith('data:') || seenDirect.has(clean)) return;
+    seenDirect.add(clean);
+    direct.push({ url: clean, kind, title: title || '', poster: poster || '', duration: duration || '', playing: !!playing });
+  };
+  document.querySelectorAll('video').forEach((v, idx) => {
+    const playing = !v.paused && !v.ended && v.readyState >= 2;
+    const dur = fmtDur(v.duration);
+    let poster = (v.poster || '').trim();
+    let title = (v.getAttribute('aria-label') || v.title || '').trim();
+    let postUrl = '';
+    let node = v;
+    for (let d = 0; d < 12 && node && node !== document.body; d++) {
+      if (!postUrl && node.querySelectorAll) {
+        for (const a of node.querySelectorAll('a[href]')) {
+          const href = a.href || '';
+          if (/\/(reel|reels|p|watch|shorts|status|video|videos|tv)\b/i.test(href) || a.querySelector('time')) {
+            postUrl = href;
+            break;
+          }
+        }
+      }
+      if (!poster && node.querySelector) {
+        const img = node.querySelector('img[src^="http"]');
+        if (img && img.src && img.naturalWidth >= 80) poster = img.src;
+      }
+      if (!title && node.querySelector) {
+        const cap = node.querySelector('h1, h2, [dir="auto"]');
+        const t = (cap && cap.textContent || '').replace(/\s+/g, ' ').trim();
+        if (t && t.length >= 3) title = t.slice(0, 72);
+      }
+      if (postUrl && poster && title) break;
+      node = node.parentElement;
+    }
+    addDirect(v.currentSrc || v.src, 'VIDEO', title, poster, dur, playing);
+    v.querySelectorAll('source').forEach((s) => addDirect(s.src, 'VIDEO', title, poster, dur, playing));
+    if (postUrl && !seenPosts.has(postUrl)) {
+      seenPosts.add(postUrl);
+      feedVideos.push({
+        url: postUrl,
+        title: title || `화면 영상 #${idx + 1}`,
+        poster,
+        duration: dur,
+        playing,
+      });
+    }
+  });
+  document.querySelectorAll('audio').forEach((a) => {
+    addDirect(a.currentSrc || a.src, 'AUDIO', '', '', '', false);
+    a.querySelectorAll('source').forEach((s) => addDirect(s.src, 'AUDIO', '', '', '', false));
+  });
+  feedVideos.sort((a, b) => (b.playing ? 1 : 0) - (a.playing ? 1 : 0));
+  return { direct, feedVideos: feedVideos.slice(0, 12) };
+})();
+"""
+
+
+def normalize_media_url(url: str) -> str:
+    """Strip byte-range query params (e.g. bytestart/byteend on Instagram/Facebook CDN) so the full stream is saved."""
+    raw = (url or "").strip()
+    if not raw or "?" not in raw:
+        return raw
+    try:
+        from urllib.parse import parse_qsl, urlencode, urlunparse
+
+        parsed = urlparse(raw)
+        pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        filtered = [
+            (k, v)
+            for k, v in pairs
+            if k.lower() not in ("bytestart", "byteend", "range")
+        ]
+        if len(filtered) == len(pairs):
+            return raw
+        return urlunparse(
+            (
+                parsed.scheme,
+                parsed.netloc,
+                parsed.path,
+                parsed.params,
+                urlencode(filtered, doseq=True),
+                parsed.fragment,
+            )
+        )
+    except Exception:
+        return raw
 
 
 def extract_media_kind(url: str) -> str:
@@ -3187,7 +3345,7 @@ def run_browser_host(
                     try:
                         ad_flag = "true" if self._adblock_on else "false"
                         core.AddScriptToExecuteOnDocumentCreatedAsync(
-                            f"window.__GOOD_ETC_ADBLOCK__ = {ad_flag};\n{YOUTUBE_ADBLOCK_JS}"
+                            f"window.__GOOD_ETC_ADBLOCK__ = {ad_flag};\n{YOUTUBE_ADBLOCK_JS}\n{CONTEXT_VIDEO_TRACKER_JS}"
                         )
                     except Exception:
                         pass
@@ -3209,19 +3367,43 @@ def run_browser_host(
             awaiter.OnCompleted(System.Action(_on_core_ready))
 
         # ---- WebView2 Event Handlers ----
-        def _record_media_item(self, tab: BrowserTab, url: str, kind: str) -> None:
+        def _record_media_item(
+            self,
+            tab: BrowserTab,
+            url: str,
+            kind: str,
+            *,
+            title: str = "",
+            poster: str = "",
+            duration: str = "",
+            playing: bool = False,
+        ) -> None:
             if not url or not kind:
                 return
-            if any(m.get("url") == url for m in tab.media_items):
-                return
+            norm_url = normalize_media_url(url)
+            for existing in tab.media_items:
+                if existing.get("url") == norm_url:
+                    if title and not existing.get("title"):
+                        existing["title"] = title
+                    if poster and not existing.get("poster"):
+                        existing["poster"] = poster
+                    if duration and not existing.get("duration"):
+                        existing["duration"] = duration
+                    if playing:
+                        existing["playing"] = True
+                    return
             if len(tab.media_items) >= 40:
                 return
             tab.media_items.append(
                 {
-                    "url": url,
+                    "url": norm_url,
                     "kind": kind,
                     "referer": tab.url or "",
-                    "name": Path(urlparse(url).path or "").name or kind.lower(),
+                    "name": title or Path(urlparse(norm_url).path or "").name or kind.lower(),
+                    "title": title,
+                    "poster": poster,
+                    "duration": duration,
+                    "playing": playing,
                 }
             )
             if tab.tab_id == self._active_tab_id:
@@ -4605,6 +4787,31 @@ def run_browser_host(
                     )
 
                 insert_at = 0
+                # Generic right-click video download (works across HTML5 <video>, Instagram, YouTube, X, TikTok, etc.)
+                target_kind_str = str(getattr(target, "Kind", "") or "")
+                target_src = str(getattr(target, "SourceUri", "") or "").strip()
+                target_link = str(getattr(target, "LinkUri", "") or "").strip()
+                is_video_ctx = (
+                    "video" in target_kind_str.lower()
+                    or bool(extract_media_kind(target_src))
+                    or bool(tab.media_items)
+                    or any(
+                        h in (_extract_host(tab.url) or "")
+                        for h in ("instagram.com", "youtube.com", "youtu.be", "tiktok.com", "x.com", "twitter.com", "facebook.com", "vimeo.com")
+                    )
+                )
+                if not tab.pinned and is_video_ctx:
+                    items.Insert(
+                        insert_at,
+                        _mk_cmd(
+                            "🎬 이 영상 다운로드 (미디어 스튜디오)",
+                            lambda _t=tab, _src=target_src, _lnk=target_link: self._download_context_video(_t, _src, _lnk),
+                        ),
+                    )
+                    insert_at += 1
+                    items.Insert(insert_at, _mk_sep())
+                    insert_at += 1
+
                 if sel_text:
                     items.Insert(
                         insert_at,
@@ -6151,7 +6358,67 @@ def run_browser_host(
                     return path.read_text(encoding="utf-8")
             return "<html><body style='background:#0b1222;color:#f1f5f9;font-family:sans-serif;padding:24px'>media_studio.html not found</body></html>"
 
-        def _open_media_downloader(self) -> None:
+        def _download_context_video(
+            self, tab: BrowserTab, target_src: str = "", target_link: str = ""
+        ) -> None:
+            """Generic right-click video handler: detects the exact <video> under cursor and opens Media Studio for it."""
+            if not tab or tab.pinned or not tab.core:
+                self._open_media_downloader()
+                return
+
+            def _launch_with_meta(meta: Optional[dict[str, Any]]) -> None:
+                direct_u = str((meta or {}).get("directUrl") or target_src or "").strip()
+                post_u = str((meta or {}).get("postUrl") or "").strip()
+                title = str((meta or {}).get("title") or "").strip()
+                poster = str((meta or {}).get("poster") or "").strip()
+                dur = str((meta or {}).get("duration") or "").strip()
+                if direct_u and extract_media_kind(direct_u):
+                    self._record_media_item(
+                        tab,
+                        direct_u,
+                        extract_media_kind(direct_u),
+                        title=title,
+                        poster=poster,
+                        duration=dur,
+                        playing=True,
+                    )
+                chosen_url = post_u
+                if not chosen_url and target_link and re.search(
+                    r"/(reel|reels|p|watch|shorts|status|video|videos|tv)\b",
+                    target_link,
+                    re.IGNORECASE,
+                ):
+                    chosen_url = target_link
+                self._open_media_downloader(
+                    override_url=chosen_url,
+                    override_title=title,
+                )
+
+            try:
+                task = tab.core.ExecuteScriptAsync(FIND_TARGET_VIDEO_JS)
+                awaiter = task.GetAwaiter()
+
+                def _on_done() -> None:
+                    meta_obj = None
+                    try:
+                        raw = str(awaiter.GetResult() or "")
+                        parsed = json.loads(raw) if raw else None
+                        if isinstance(parsed, dict):
+                            meta_obj = parsed
+                    except Exception:
+                        meta_obj = None
+                    try:
+                        self.BeginInvoke(System.Action(lambda: _launch_with_meta(meta_obj)))
+                    except Exception:
+                        pass
+
+                awaiter.OnCompleted(System.Action(_on_done))
+            except Exception:
+                _launch_with_meta(None)
+
+        def _open_media_downloader(
+            self, override_url: str = "", override_title: str = ""
+        ) -> None:
             tab = self._active_tab()
             if not tab or tab.pinned:
                 self._show_toast("웹 페이지 탭에서 영상 스튜디오를 실행해 주세요.")
@@ -6186,6 +6453,9 @@ def run_browser_host(
                 "last_direct_count": -1,
                 "ytdlp_item": None,
                 "direct_items": list(tab.media_items),
+                "feed_items": [],
+                "override_url": str(override_url or "").strip(),
+                "override_title": str(override_title or "").strip(),
             }
 
             def _push_ui(payload: dict[str, Any]) -> None:
@@ -6285,26 +6555,29 @@ def run_browser_host(
             def _scan_all() -> None:
                 if state["scanning"]:
                     return
-                page_url = tab.url or ""
+                page_url = state["override_url"] or (tab.url or "")
+                page_title = state["override_title"] or tab.title or "현재 웹 페이지"
                 state["scanning"] = True
-                state["last_url"] = page_url
+                state["last_url"] = tab.url or ""
                 state["direct_items"] = list(tab.media_items)
                 state["last_direct_count"] = len(state["direct_items"])
                 _push_ui(
                     {
                         "theme": self._theme,
-                        "pageTitle": tab.title or "현재 웹 페이지",
+                        "pageTitle": page_title,
                         "pageUrl": page_url,
                         "dlDir": str(self._get_download_dir()),
                         "scanning": True,
                         "directItems": state["direct_items"],
+                        "feedItems": state["feed_items"],
                         "status": "현재 페이지의 영상을 자동으로 분석하고 있습니다...",
                         "statusKind": "",
                         "progress": -1,
                     }
                 )
 
-                # 1. DOM media scan (direct mp4/m3u8/audio elements)
+                # 1. DOM media scan (direct mp4/m3u8/audio + visible feed video cards with thumbnails)
+                dom_done_ev = threading.Event()
                 if tab.core:
                     try:
                         task = tab.core.ExecuteScriptAsync(DOM_MEDIA_SCAN_JS)
@@ -6313,39 +6586,78 @@ def run_browser_host(
                         def _on_dom_done() -> None:
                             try:
                                 raw_res = str(awaiter.GetResult() or "")
-                                parsed = json.loads(raw_res) if raw_res else []
-                                if isinstance(parsed, list):
-                                    for entry in parsed:
-                                        if isinstance(entry, dict) and entry.get("url"):
-                                            u = str(entry["url"])
-                                            k = extract_media_kind(u) or str(entry.get("kind") or "VIDEO")
-                                            self._record_media_item(tab, u, k)
+                                parsed = json.loads(raw_res) if raw_res else {}
+                                direct_list = (
+                                    parsed.get("direct", [])
+                                    if isinstance(parsed, dict)
+                                    else (parsed if isinstance(parsed, list) else [])
+                                )
+                                feed_list = (
+                                    parsed.get("feedVideos", [])
+                                    if isinstance(parsed, dict)
+                                    else []
+                                )
+                                for entry in direct_list:
+                                    if isinstance(entry, dict) and entry.get("url"):
+                                        u = str(entry["url"])
+                                        k = extract_media_kind(u) or str(entry.get("kind") or "VIDEO")
+                                        self._record_media_item(
+                                            tab,
+                                            u,
+                                            k,
+                                            title=str(entry.get("title") or ""),
+                                            poster=str(entry.get("poster") or ""),
+                                            duration=str(entry.get("duration") or ""),
+                                            playing=bool(entry.get("playing", False)),
+                                        )
+                                if isinstance(feed_list, list):
+                                    state["feed_items"] = [
+                                        it for it in feed_list if isinstance(it, dict) and it.get("url")
+                                    ]
                             except Exception:
                                 pass
-                            state["direct_items"] = list(tab.media_items)
-                            _push_ui({"directItems": state["direct_items"]})
+                            finally:
+                                state["direct_items"] = list(tab.media_items)
+                                _push_ui(
+                                    {
+                                        "directItems": state["direct_items"],
+                                        "feedItems": state["feed_items"],
+                                    }
+                                )
+                                dom_done_ev.set()
 
                         awaiter.OnCompleted(System.Action(_on_dom_done))
                     except Exception:
-                        pass
+                        dom_done_ev.set()
+                else:
+                    dom_done_ev.set()
 
                 # 2. Background yt-dlp metadata auto-probe (YouTube / SNS / embedded players)
                 def _probe_worker() -> None:
-                    import shutil
                     import subprocess
 
+                    dom_done_ev.wait(timeout=2.0)
                     cookie_file: Optional[Path] = None
                     found_item: Optional[dict[str, Any]] = None
+                    last_probe_err = ""
+                    probe_url = page_url
+                    # If on an SNS feed root (e.g. instagram.com/ or /reels/), auto-pick the currently playing/top visible post URL
+                    if state["feed_items"] and not state["override_url"]:
+                        p_path = (urlparse(probe_url).path or "/").rstrip("/")
+                        if p_path in ("", "/reels", "/explore", "/home"):
+                            probe_url = str(state["feed_items"][0].get("url") or probe_url)
+                            state["override_url"] = probe_url
                     try:
-                        if page_url.startswith(("http://", "https://")):
+                        if probe_url.startswith(("http://", "https://")):
                             ytdlp_bin = ensure_ytdlp_binary(
                                 on_status=lambda m: _set_status(m)
                             )
-                            cookie_file = _export_tab_cookies_async(page_url)
+                            cookie_file = _export_tab_cookies_async(probe_url)
                             js_rt = detect_js_runtime()
                             ffmpeg_ok = bool(find_ffmpeg_binary())
 
                             def _probe_once(fallback: bool) -> Optional[dict[str, Any]]:
+                                nonlocal last_probe_err
                                 cmd = [
                                     str(ytdlp_bin),
                                     "--dump-single-json",
@@ -6355,7 +6667,7 @@ def run_browser_host(
                                     "--user-agent",
                                     BROWSER_UA,
                                     "--referer",
-                                    page_url,
+                                    probe_url,
                                 ]
                                 if cookie_file:
                                     cmd.extend(["--cookies", str(cookie_file)])
@@ -6363,10 +6675,10 @@ def run_browser_host(
                                     cmd.extend(["--js-runtimes", js_rt])
                                 if fallback:
                                     cmd.append("--no-check-certificates")
-                                    host = _extract_host(page_url)
+                                    host = _extract_host(probe_url)
                                     if host in YOUTUBE_HOSTS or host.endswith(".youtube.com") or host == "youtu.be":
                                         cmd.extend(["--extractor-args", "youtube:player_client=android,web"])
-                                cmd.append(page_url)
+                                cmd.append(probe_url)
                                 res = subprocess.run(
                                     cmd,
                                     capture_output=True,
@@ -6384,12 +6696,20 @@ def run_browser_host(
                                             meta = parse_ytdlp_metadata(data, ffmpeg_available=ffmpeg_ok)
                                             if meta:
                                                 return meta
+                                elif res.stderr.strip():
+                                    err_lines = [l.strip() for l in res.stderr.splitlines() if l.strip()]
+                                    last_probe_err = summarize_ytdlp_error(err_lines, res.returncode)
+                                    _append_launcher_log(
+                                        f"yt-dlp probe failed ({probe_url}): {' | '.join(err_lines[-3:])}",
+                                        error=True,
+                                    )
                                 return None
 
                             found_item = _probe_once(False)
                             if not found_item:
                                 found_item = _probe_once(True)
                     except Exception as exc:
+                        last_probe_err = str(exc)
                         _append_launcher_log(f"yt-dlp auto-probe error: {exc}", error=True)
                     finally:
                         if cookie_file:
@@ -6398,18 +6718,25 @@ def run_browser_host(
                         state["ytdlp_item"] = found_item
                         state["direct_items"] = list(tab.media_items)
                         state["scanning"] = False
-                        total = (1 if found_item else 0) + len(state["direct_items"])
+                        total = (1 if found_item else 0) + len(state["feed_items"]) + len(state["direct_items"])
+                        if total > 0:
+                            status_msg = f"총 {total}개의 영상을 감지했습니다. 원하는 영상을 선택해 다운로드하세요."
+                            status_kind = "ok"
+                        elif last_probe_err:
+                            status_msg = f"자동 추출 실패: {last_probe_err} (영상 위에서 우클릭 → '🎬 이 영상 다운로드'를 사용해 보세요)"
+                            status_kind = "error"
+                        else:
+                            status_msg = "감지된 영상이 없습니다. 영상을 재생하거나 영상 위에서 우클릭 → '🎬 이 영상 다운로드'를 눌러보세요."
+                            status_kind = ""
                         _push_ui(
                             {
                                 "scanning": False,
+                                "pageUrl": probe_url,
                                 "ytdlpItem": found_item,
+                                "feedItems": state["feed_items"],
                                 "directItems": state["direct_items"],
-                                "status": (
-                                    f"총 {total}개의 영상을 감지했습니다. 원하는 화질을 선택해 다운로드하세요."
-                                    if total > 0
-                                    else "자동 감지된 영상이 없습니다. 영상을 재생한 뒤 [다시 스캔]을 눌러보세요."
-                                ),
-                                "statusKind": "ok" if total > 0 else "",
+                                "status": status_msg,
+                                "statusKind": status_kind,
                             }
                         )
 
@@ -6460,10 +6787,15 @@ def run_browser_host(
 
                 threading.Thread(target=_worker, daemon=True).start()
 
-            def _download_ytdlp(format_spec: str = "", audio_only: bool = False, label: str = "") -> None:
+            def _download_ytdlp(
+                format_spec: str = "",
+                audio_only: bool = False,
+                label: str = "",
+                target_url: str = "",
+            ) -> None:
                 if state["busy"]:
                     return
-                page_url = tab.url or ""
+                page_url = str(target_url or state["override_url"] or tab.url or "").strip()
                 if not page_url.startswith(("http://", "https://")):
                     _set_status("유효한 웹 페이지 주소가 아닙니다.", kind="error")
                     return
@@ -6606,6 +6938,13 @@ def run_browser_host(
                             format_spec=str(msg.get("format_spec") or ""),
                             audio_only=bool(msg.get("audio_only", False)),
                             label=str(msg.get("label") or ""),
+                        )
+                    elif mtype == "download-feed-ytdlp":
+                        _download_ytdlp(
+                            format_spec="",
+                            audio_only=False,
+                            label=str(msg.get("title") or "선택 영상"),
+                            target_url=str(msg.get("url") or ""),
                         )
                     elif mtype == "download-direct":
                         _download_direct(int(msg.get("index", -1)))
