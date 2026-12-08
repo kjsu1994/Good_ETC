@@ -1222,9 +1222,6 @@ def build_api_spec_markdown(
 
 ACTION_TRACKER_JS = r"""
 (() => {
-  if (window.__GOOD_ETC_ACTION_TRACKER__) return;
-  window.__GOOD_ETC_ACTION_TRACKER__ = true;
-
   function describeEl(el) {
     if (!el) return '';
     const txt = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || el.id || '').trim();
@@ -1245,16 +1242,50 @@ ACTION_TRACKER_JS = r"""
     } catch (_e) {}
   }
 
-  document.addEventListener('click', (ev) => {
-    const target = ev.target && ev.target.closest
-      ? ev.target.closest('button, a, input[type="submit"], input[type="button"], [role="button"], [role="tab"], [role="menuitem"], [ng-click], [onclick]')
-      : null;
-    if (target) postAction('🖱 클릭:', target);
-  }, true);
+  function attachDoc(doc, win) {
+    if (!doc || doc.__GOOD_ETC_ACTION_BOUND__) return;
+    doc.__GOOD_ETC_ACTION_BOUND__ = true;
 
-  document.addEventListener('submit', (ev) => {
-    postAction('⌨ 폼 제출:', ev.target);
-  }, true);
+    doc.addEventListener('click', (ev) => {
+      const raw = ev.target && ev.target.nodeType === 1 ? ev.target : (ev.target && ev.target.parentElement);
+      if (!raw) return;
+      let target = raw.closest
+        ? raw.closest('button, a, input[type="submit"], input[type="button"], [role="button"], [role="tab"], [role="menuitem"], [ng-click], [onclick], label')
+        : null;
+      if (!target) {
+        // Also capture modern SPA clickable div/span/li elements (cursor: pointer)
+        let cur = raw;
+        for (let d = 0; d < 4 && cur && cur !== doc.body; d += 1) {
+          try {
+            const cs = win.getComputedStyle(cur);
+            if (cs && cs.cursor === 'pointer') {
+              target = cur;
+              break;
+            }
+          } catch (_e) {}
+          cur = cur.parentElement;
+        }
+      }
+      if (target) postAction('🖱 클릭:', target);
+    }, true);
+
+    doc.addEventListener('submit', (ev) => {
+      postAction('⌨ 폼 제출:', ev.target);
+    }, true);
+
+    // Attach to same-origin iframes (e.g. groupware / ERP)
+    try {
+      doc.querySelectorAll('iframe, frame').forEach((fr) => {
+        try {
+          if (fr.contentDocument && fr.contentWindow) {
+            attachDoc(fr.contentDocument, fr.contentWindow);
+          }
+        } catch (_e) {}
+      });
+    } catch (_e) {}
+  }
+
+  attachDoc(document, window);
 })();
 """
 
@@ -1333,6 +1364,7 @@ class BrowserTab:
     dev_cdp_enabled: bool = False
     dev_requests: list[dict[str, Any]] = field(default_factory=list)
     dev_req_by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
+    dev_actions: list[dict[str, str]] = field(default_factory=list)
     dev_action_seq: int = 0
     dev_cur_action_id: str = "init"
     dev_cur_action_label: str = "초기 페이지 로드"
@@ -2492,6 +2524,11 @@ def run_browser_host(
                 self._sync_omnibox()
             if not tab.pinned and not tab.incognito and tab.core:
                 self._try_autofill_tab(tab)
+            if tab.dev_cdp_enabled and tab.core:
+                try:
+                    tab.core.ExecuteScriptAsync(ACTION_TRACKER_JS)
+                except Exception:
+                    pass
 
         def _on_title_changed(self, tab: BrowserTab) -> None:
             if not tab.core:
@@ -3171,9 +3208,16 @@ def run_browser_host(
                     label = str(msg.get("label") or "").strip()
                     if label:
                         tab.dev_action_seq += 1
-                        tab.dev_cur_action_id = f"act_{tab.dev_action_seq}"
+                        aid = f"act_{tab.dev_action_seq}"
+                        ats = str(msg.get("ts") or time.strftime("%H:%M:%S"))
+                        tab.dev_cur_action_id = aid
                         tab.dev_cur_action_label = label[:60]
-                        tab.dev_cur_action_ts = str(msg.get("ts") or time.strftime("%H:%M:%S"))
+                        tab.dev_cur_action_ts = ats
+                        tab.dev_actions.append(
+                            {"id": aid, "label": tab.dev_cur_action_label, "ts": ats}
+                        )
+                        if len(tab.dev_actions) > 80:
+                            tab.dev_actions.pop(0)
                     return
                 if tab.incognito or mtype != "goodetc:cred-submit":
                     return
@@ -4701,8 +4745,11 @@ def run_browser_host(
                 if cur_tab and cur_tab.core and not cur_tab.dev_cdp_enabled:
                     self._enable_dev_network_capture(cur_tab)
                 reqs = list(cur_tab.dev_requests if cur_tab else [])
+                acts = list(cur_tab.dev_actions if cur_tab else [])
                 sig = (
                     len(reqs),
+                    len(acts),
+                    acts[-1]["id"] if acts else "",
                     reqs[-1]["request_id"] if reqs else "",
                     reqs[-1]["status"] if reqs else 0,
                     len(reqs[-1].get("response_body") or "") if reqs else 0,
@@ -4717,6 +4764,7 @@ def run_browser_host(
                         "theme": self._theme,
                         "recording": state["recording"],
                         "mask": state["mask_sensitive"],
+                        "actions": acts,
                         "requests": _serialize_requests(cur_tab) if cur_tab else [],
                     }
                 )
@@ -4833,13 +4881,22 @@ def run_browser_host(
                     elif mtype == "add-step" and cur_tab:
                         lbl = str(msg.get("label") or "수동 스텝").strip()
                         cur_tab.dev_action_seq += 1
-                        cur_tab.dev_cur_action_id = f"act_{cur_tab.dev_action_seq}"
+                        aid = f"act_{cur_tab.dev_action_seq}"
+                        ats = time.strftime("%H:%M:%S")
+                        cur_tab.dev_cur_action_id = aid
                         cur_tab.dev_cur_action_label = f"📌 {lbl[:50]}"
-                        cur_tab.dev_cur_action_ts = time.strftime("%H:%M:%S")
+                        cur_tab.dev_cur_action_ts = ats
+                        cur_tab.dev_actions.append(
+                            {"id": aid, "label": cur_tab.dev_cur_action_label, "ts": ats}
+                        )
+                        _sync_requests(force=True)
                         _push_ui({"toast": f"새 시나리오 스텝 추가: {lbl}"})
                     elif mtype == "clear" and cur_tab:
                         cur_tab.dev_requests.clear()
                         cur_tab.dev_req_by_id.clear()
+                        cur_tab.dev_actions.clear()
+                        cur_tab.dev_cur_action_id = "init"
+                        cur_tab.dev_cur_action_label = "초기 페이지 로드"
                         _sync_requests(force=True)
                     elif mtype == "select-req":
                         _load_resp_body(str(msg.get("request_id") or ""))

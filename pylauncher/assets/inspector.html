@@ -537,6 +537,7 @@
     filter: "api",
     search: "",
     activeTab: "summary",
+    actions: [],
     requests: [],
     selectedId: "",
     unchecked: new Set(),
@@ -631,7 +632,7 @@
     document.getElementById("sel-cnt").textContent = String(checkedIds.length);
     document.getElementById("chk-all").checked = list.length > 0 && checkedIds.length === list.length;
 
-    if (!list.length) {
+    if (!list.length && !S.actions.length) {
       document.getElementById("left-stats").textContent = "시나리오 0스텝 · 요청 0건";
       wrap.innerHTML = `
         <div class="empty-state">
@@ -642,9 +643,28 @@
       return;
     }
 
-    // Group by action_id preserving order
+    // Seed groups from recorded actions so every clicked button stays visible in timeline
     const groups = [];
     const byKey = new Map();
+    const q = S.search.trim().toLowerCase();
+    for (const r of list) {
+      const key = String(r.action_id || "init");
+      if (key === "init" && !byKey.has("init")) {
+        const g = { key: "init", label: r.action_label || "초기 페이지 로드", ts: r.action_ts || r.ts || "", items: [] };
+        byKey.set("init", g);
+        groups.push(g);
+      }
+    }
+    for (const a of S.actions) {
+      const key = String(a.id || "");
+      if (!key || byKey.has(key)) continue;
+      if (q && !String(a.label || "").toLowerCase().includes(q) && !list.some((r) => String(r.action_id) === key)) {
+        continue;
+      }
+      const g = { key, label: a.label || "동작", ts: a.ts || "", items: [] };
+      byKey.set(key, g);
+      groups.push(g);
+    }
     for (const r of list) {
       const key = String(r.action_id || "init");
       if (!byKey.has(key)) {
@@ -791,6 +811,9 @@
       b.textContent = S.mask ? "🛡 헤더 보호 ON" : "🔓 헤더 원본 표시";
       b.classList.toggle("is-active", S.mask);
       b.classList.toggle("is-warn", !S.mask);
+    }
+    if (Array.isArray(msg.actions)) {
+      S.actions = msg.actions;
     }
     if (Array.isArray(msg.requests)) {
       S.requests = msg.requests;
