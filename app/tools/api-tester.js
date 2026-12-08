@@ -417,13 +417,19 @@
   const DEFAULT_QA_INTERVAL_MS = 0;
   const QA_PARALLEL_CONCURRENCY = 10;
 
+  function normalizeQaInterval(rawVal) {
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === "") {
+      return DEFAULT_QA_INTERVAL_MS;
+    }
+    const n = Number(rawVal);
+    if (!Number.isFinite(n)) return DEFAULT_QA_INTERVAL_MS;
+    return Math.max(MIN_QA_INTERVAL_MS, Math.floor(n));
+  }
+
   async function runQaTasks(items, options = {}, workerFn) {
     const list = Array.isArray(items) ? items : [];
     const mode = options.executionMode === "parallel" ? "parallel" : "sequential";
-    const intervalMs = Math.max(
-      MIN_QA_INTERVAL_MS,
-      Number(options.intervalMs) || DEFAULT_QA_INTERVAL_MS,
-    );
+    const intervalMs = normalizeQaInterval(options.intervalMs);
     const concurrency = Math.max(
       1,
       Math.min(
@@ -455,7 +461,7 @@
     for (let i = 0; i < list.length; i++) {
       if (signal?.aborted) break;
       results[i] = await workerFn(list[i], i);
-      if (i < list.length - 1 && !signal?.aborted) {
+      if (intervalMs > 0 && i < list.length - 1 && !signal?.aborted) {
         await waitFn(intervalMs, signal);
       }
     }
@@ -503,10 +509,7 @@
     if (!values.length) {
       throw new Error("비교할 후보 값을 1개 이상 입력해 주세요.");
     }
-    const intervalMs = Math.max(
-      MIN_QA_INTERVAL_MS,
-      Number(options.intervalMs) || DEFAULT_QA_INTERVAL_MS,
-    );
+    const intervalMs = normalizeQaInterval(options.intervalMs);
 
     const segs = extractUrlPathSegments(rawUrl);
     const pathIndex = Number(options.pathIndex);
@@ -633,10 +636,7 @@
     }
     if (!authModes.length) authModes.push(true);
 
-    const intervalMs = Math.max(
-      MIN_QA_INTERVAL_MS,
-      Number(options.intervalMs) || DEFAULT_QA_INTERVAL_MS,
-    );
+    const intervalMs = normalizeQaInterval(options.intervalMs);
 
     const combos = [];
     for (const method of methods) {
@@ -1708,26 +1708,29 @@
             <textarea id="api-clone-headers" class="field is-mono" style="min-height:108px;" placeholder="Headers (Key: Value)"></textarea>
           </div>
           <textarea id="api-clone-body" class="field is-mono" style="min-height:110px;" placeholder="Body (GET/HEAD/OPTIONS 전송 시 자동 생략)"></textarea>
-          <details id="api-qa-batch-box" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2);">
-            <summary style="cursor:pointer;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;">
-              <span>🧪 QA 비교 (경로·쿼리 후보 값 / 메서드·헤더 호환성 · 최대 30건)</span>
-              <span id="api-qa-progress-badge" class="badge">대기 중</span>
+          <details id="api-qa-batch-box" class="api-qa-box">
+            <summary class="api-qa-summary">
+              <span>🧪 QA 비교 (경로·쿼리 후보 값 / 메서드·헤더 호환성 · 최대 ${MAX_QA_CANDIDATES}건)</span>
+              <span style="display:inline-flex;align-items:center;gap:8px;">
+                <span id="api-qa-progress-badge" class="badge">대기 중</span>
+                <span class="api-qa-chevron"></span>
+              </span>
             </summary>
-            <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+            <div class="api-qa-body">
               <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
                 <div class="pill-tabs" id="api-qa-mode-tabs">
                   <button type="button" class="pill-tab is-active" data-qamode="candidate" style="min-height:26px;padding:0 10px;font-size:11.5px;">경로·쿼리 후보 값</button>
                   <button type="button" class="pill-tab" data-qamode="compat" style="min-height:26px;padding:0 10px;font-size:11.5px;">메서드·헤더 호환성</button>
                 </div>
                 <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span id="api-qa-count-badge" class="muted" style="font-size:11.5px;">0 / 30개</span>
-                  <select id="api-qa-exec-mode" class="field" style="width:136px;padding:3px 6px;min-height:28px;font-size:11.5px;" title="순차 실행 또는 최대 4건 동시 병렬 실행 선택">
+                  <span id="api-qa-count-badge" class="muted" style="font-size:11.5px;">0 / ${MAX_QA_CANDIDATES}개</span>
+                  <select id="api-qa-exec-mode" class="field" style="width:142px;padding:3px 6px;min-height:28px;font-size:11.5px;" title="순차 실행 또는 최대 ${QA_PARALLEL_CONCURRENCY}건 동시 병렬 실행 선택">
                     <option value="sequential">순차 실행</option>
-                    <option value="parallel">병렬 실행 (동시 4)</option>
+                    <option value="parallel">병렬 실행 (동시 ${QA_PARALLEL_CONCURRENCY})</option>
                   </select>
-                  <label id="api-qa-interval-wrap" style="display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:11.5px;" title="순차 요청 간 간격 (기본 10ms, 최소 1ms)">
+                  <label id="api-qa-interval-wrap" style="display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:11.5px;" title="순차 요청 간 간격 (기본 ${DEFAULT_QA_INTERVAL_MS}ms, 최소 ${MIN_QA_INTERVAL_MS}ms)">
                     간격(ms)
-                    <input id="api-qa-interval" type="number" class="field is-mono" min="1" max="5000" step="1" value="10" style="width:70px;padding:3px 6px;font-size:11.5px;" />
+                    <input id="api-qa-interval" type="number" class="field is-mono" min="${MIN_QA_INTERVAL_MS}" max="5000" step="1" value="${DEFAULT_QA_INTERVAL_MS}" style="width:70px;padding:3px 6px;font-size:11.5px;" />
                   </label>
                 </div>
               </div>
@@ -1745,7 +1748,7 @@
                 </div>
                 <div style="display:flex;flex-direction:column;gap:4px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <span class="badge">2. 후보 값 입력 (쉼표 또는 줄바꿈 구분 · 최대 30개)</span>
+                    <span class="badge">2. 후보 값 입력 (쉼표 또는 줄바꿈 구분 · 최대 ${MAX_QA_CANDIDATES}개)</span>
                     <div style="display:inline-flex;gap:5px;">
                       <button type="button" class="btn btn-sm" id="btn-api-qa-autofill" style="padding:2px 8px;font-size:11px;" title="현재 선택된 경로/쿼리 값의 타입을 분석해 정상·경계 QA 후보 값을 자동 입력합니다">✨ 경계값 자동 채우기</button>
                       <button type="button" class="btn btn-sm btn-bridge" id="btn-api-qa-ai-suggest" style="padding:2px 8px;font-size:11px;" title="AI 어시스턴트에게 이 API의 회귀 테스트용 후보 값과 기대 응답 키 제안을 요청합니다">🤖 AI 케이스 제안</button>
@@ -2059,9 +2062,9 @@
             error: lastResponse.error,
             compareSummary: `${ev.summaryText}\n미포함 항목:\n${missing}`,
           });
-          UI.sendToTool("aiAssistant", {
+          UI.sendToTool("ai", {
+            role: "code",
             prompt,
-            title: `API 응답 검증 불일치 분석 (${ev.failedCount}건 미포함)`,
             autoSend: true,
           });
         });
@@ -2398,7 +2401,7 @@
           methods,
           contentTypes: contentTypes.length ? contentTypes : [""],
           authModes: authModes.length ? authModes : [true],
-          intervalMs: Number(qaIntervalEl?.value || MIN_QA_INTERVAL_MS),
+          intervalMs: normalizeQaInterval(qaIntervalEl?.value),
         };
       }
 
@@ -2418,7 +2421,7 @@
             pathIndex: Number(qaPathIndexEl?.value),
             queryKey: qaQueryKeyEl?.value.trim() || "",
             values: qaValuesEl?.value || "",
-            intervalMs: Number(qaIntervalEl?.value || MIN_QA_INTERVAL_MS),
+            intervalMs: normalizeQaInterval(qaIntervalEl?.value),
           },
           App.normalizeUrl,
         );
@@ -2633,9 +2636,9 @@
           ]
             .filter(Boolean)
             .join("\n");
-          UI.sendToTool("aiAssistant", {
+          UI.sendToTool("ai", {
+            role: "code",
             prompt,
-            title: `API QA 테스트 케이스 제안 (${draft.method})`,
             autoSend: true,
           });
         };

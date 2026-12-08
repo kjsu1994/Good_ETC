@@ -2407,6 +2407,7 @@ def run_browser_host(
             self._favicon_fetching: set[str] = set()
             self._download_dir: Path = self._load_download_dir()
             self._custom_home_url: str = self._load_custom_home_url()
+            self._allow_popups: bool = self._load_allow_popups()
             self._global_zoom: float = self._load_zoom_factor()
             self._syncing_zoom: bool = False
             self._always_on_top: bool = False
@@ -3310,6 +3311,10 @@ def run_browser_host(
             try:
                 uri = str(ev.Uri or "")
                 is_user = bool(getattr(ev, "IsUserInitiated", True))
+                if self._allow_popups:
+                    # Allow native WebView2 popup window (preserves window.opener & session cookies)
+                    ev.Handled = False
+                    return
                 ev.Handled = True
                 if not uri:
                     return
@@ -3319,7 +3324,7 @@ def run_browser_host(
                     or is_suspicious_redirect(uri, tab.url, is_user_initiated=False)
                 ):
                     self._blocked_count += 1
-                    self._show_toast("자동 팝업 차단됨")
+                    self._show_toast("자동 팝업 차단됨 (⚡ 메뉴에서 팝업 허용 가능)")
                     return
                 self._create_tab(
                     uri,
@@ -4353,6 +4358,35 @@ def run_browser_host(
                 self._btn_dl, f"다운로드 관리 / 경로 변경 (현재: {new_dir})"
             )
 
+        def _load_allow_popups(self) -> bool:
+            try:
+                p = self._prefs_path()
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    return bool(data.get("allow_popups", False))
+            except Exception:
+                pass
+            return False
+
+        def _toggle_allow_popups(self) -> None:
+            self._allow_popups = not self._allow_popups
+            try:
+                p = self._prefs_path()
+                data = {}
+                if p.is_file():
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                data["allow_popups"] = bool(self._allow_popups)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            self._show_toast(
+                "🪟 팝업 창 허용 ON (window.open 팝업 허용)"
+                if self._allow_popups
+                else "🪟 팝업 창 허용 OFF (광고 팝업 차단 · 새 탭 열기)",
+                2.6,
+            )
+
         def _load_custom_home_url(self) -> str:
             try:
                 p = self._prefs_path()
@@ -4693,6 +4727,12 @@ def run_browser_host(
             )
             mi_bbar.Click += lambda _s, _e: self._toggle_bookmarks_bar()
             menu.Items.Add(mi_bbar)
+
+            mi_popup = ToolStripMenuItem(
+                f"{'✓ ' if self._allow_popups else ''}🪟 팝업 창 허용 (SSO·결제·그룹웨어 팝업)"
+            )
+            mi_popup.Click += lambda _s, _e: self._toggle_allow_popups()
+            menu.Items.Add(mi_popup)
 
             menu.Items.Add(ToolStripSeparator())
 

@@ -314,6 +314,57 @@
   max-height: clamp(280px, 46dvh, 540px);
 }
 
+.api-qa-box {
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.api-qa-summary {
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--surface-solid);
+  color: var(--text-1);
+  transition: background 0.15s ease;
+}
+
+.api-qa-summary::-webkit-details-marker {
+  display: none;
+}
+
+.api-qa-summary:hover {
+  background: var(--surface-hover, rgba(99, 102, 241, 0.1));
+}
+
+.api-qa-chevron::before {
+  content: "▸ 펼치기";
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.api-qa-box[open] .api-qa-chevron::before {
+  content: "▾ 접기";
+}
+
+.api-qa-body {
+  border-top: 1px solid var(--border-1);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
 .api-history-list {
   display: flex;
   flex-direction: column;
