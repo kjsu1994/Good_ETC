@@ -215,3 +215,10 @@ test("executeAgentTool adds/lists todos and creates/searches memos", () => {
   assert.equal(openRes.ok, true);
   assert.equal(openRes.opened, "api");
 });
+
+test("resolveGeminiMaxOutputTokens allocates 65536 for Gemini 2.5/3.x+ thinking models", () => {
+  const { Ai } = loadAiSandbox();
+  assert.equal(Ai.resolveGeminiMaxOutputTokens("gemini-2.5-flash"), 65536);
+  assert.equal(Ai.resolveGeminiMaxOutputTokens("gemini-3.5-flash-lite"), 65536);
+  assert.equal(Ai.resolveGeminiMaxOutputTokens("gemini-2.0-flash"), 8192);
+});

@@ -320,6 +320,14 @@
     };
   }
 
+  function resolveGeminiMaxOutputTokens(modelName) {
+    const m = String(modelName || "").trim().toLowerCase();
+    if (/gemini-(?:2\.5|[3-9](?:\.\d+)?)/i.test(m)) {
+      return 65536;
+    }
+    return 8192;
+  }
+
   function parseGeminiError(status, rawText) {
     let message = String(rawText || "").trim();
     let retryDelay = "";
@@ -1869,7 +1877,9 @@
           const buildBody = () => {
             const b = {
               contents,
-              generationConfig: { maxOutputTokens: 8192 },
+              generationConfig: {
+                maxOutputTokens: resolveGeminiMaxOutputTokens(activeModel),
+              },
             };
             if (useSystemInstruction) {
               b.systemInstruction = { parts: [{ text: fullSystem }] };
@@ -2013,9 +2023,24 @@
           }
 
           turn.sources.forEach((s) => allSources.set(s.uri, s));
-          if (turn.finishReason === "MAX_TOKENS") {
+          const fr = String(turn.finishReason || "").toUpperCase();
+          if (fr === "MAX_TOKENS") {
             agentActions.push(
               "응답 최대 길이(MAX_TOKENS) 도달 — '계속'이라고 입력하면 이어서 답변합니다",
+            );
+            onMeta({ sources: Array.from(allSources.values()), agentActions });
+          } else if (
+            fr &&
+            fr !== "STOP" &&
+            !turn.functionCalls.length
+          ) {
+            agentActions.push(
+              `응답이 중간에 종료됨 (${fr}) — 질문을 나누거나 다시 시도해 보세요`,
+            );
+            onMeta({ sources: Array.from(allSources.values()), agentActions });
+          } else if (!fr && !turn.functionCalls.length) {
+            agentActions.push(
+              "스트림 연결이 중간에 종료되어 답변이 일부 잘렸을 수 있습니다 — '계속'이라고 입력하면 이어서 답변합니다",
             );
             onMeta({ sources: Array.from(allSources.values()), agentActions });
           } else if (turn.sources.length) {
@@ -2358,6 +2383,7 @@
     executeAgentTool,
     executeAgentToolAsync,
     fetchLiveWeather,
+    resolveGeminiMaxOutputTokens,
     parseGeminiError,
     createSmoothStreamer,
   };
