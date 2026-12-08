@@ -152,6 +152,23 @@ test("game/server.py HTTP static serving, MIME types, Cache-Control, LAN info & 
     },
   );
 
+  await t.test(
+    "serves screensaver MP3 tracks with audio/mpeg MIME, Range 206 & 24h Cache-Control",
+    async () => {
+      for (const name of ["RaindropFlower.mp3", "Title_2002.mp3"]) {
+        const mp3Url = `${base}/screensaver/bgm/${name}`;
+        const res = await fetch(mp3Url, {
+          headers: { Range: "bytes=0-511" },
+        });
+        assert.equal(res.status, 206);
+        assert.match(res.headers.get("content-type") || "", /audio\/mpeg/i);
+        assert.match(res.headers.get("cache-control") || "", /max-age=86400/i);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        assert.equal(bytes.byteLength, 512);
+      }
+    },
+  );
+
   await t.test("returns LAN peers JSON on /api/lan/peers", async () => {
     const res = await fetch(`${base}/api/lan/peers`);
     assert.equal(res.status, 200);

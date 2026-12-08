@@ -41,6 +41,9 @@ STATIC_MIME_TYPES: dict[str, str] = {
     ".rad": "application/octet-stream",
     ".bin": "application/octet-stream",
     ".wasm": "application/wasm",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
 }
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -4511,6 +4514,7 @@ class ArenaServer:
         is_ss_asset = (
             path.startswith("/screensaver/papertrails/")
             or path.startswith("/screensaver/boiler-room/")
+            or path.startswith("/screensaver/bgm/")
         ) and file_path.suffix.lower() in {
             ".glb",
             ".rad",
@@ -4519,6 +4523,9 @@ class ArenaServer:
             ".jpg",
             ".jpeg",
             ".webp",
+            ".mp3",
+            ".ogg",
+            ".wav",
             ".js",
             ".css",
             ".svg",

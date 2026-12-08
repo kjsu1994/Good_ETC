@@ -89,8 +89,23 @@
       const data = await res.json();
       const temp = Math.round(data.main?.temp ?? 0);
       const desc = data.weather?.[0]?.description || "";
+      const mainCond = String(data.weather?.[0]?.main || "").toLowerCase();
       const iconCode = data.weather?.[0]?.icon || "";
       weatherCache = { city: cityKey, fetchedAt: now };
+      window.GoodEtcWeatherState = {
+        cityKey,
+        cityName: city.name,
+        temp,
+        desc,
+        main: mainCond,
+        iconCode,
+        fetchedAt: now,
+      };
+      window.dispatchEvent(
+        new CustomEvent("goodetc:weather-updated", {
+          detail: window.GoodEtcWeatherState,
+        }),
+      );
       box.title = `${city.name} 현재 날씨: ${desc} (${temp}°C)`;
       box.innerHTML = iconCode
         ? `<img src="https://openweathermap.org/img/wn/${App.escapeHtml(iconCode)}.png" alt="" /> <span>${App.escapeHtml(city.name)} ${temp}°C</span>`

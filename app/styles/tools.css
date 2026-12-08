@@ -2024,6 +2024,36 @@ body.ss-fullscreen-open .mobile-bottombar {
   color: rgba(255, 242, 220, 0.86);
 }
 
+.ss-living-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(16, 14, 14, 0.56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(248, 250, 252, 0.92);
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-shadow: none;
+  max-width: min(320px, calc(100vw - 36px));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ss-living-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+  flex: 0 0 auto;
+}
+
 .ss-esc-hint {
   position: absolute;
   top: 24px;
@@ -2199,6 +2229,73 @@ body.ss-fullscreen-open .mobile-bottombar {
 .ss-panel-select option {
   background: #1e293b;
   color: #f8fafc;
+}
+
+.ss-panel-bgm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ss-panel-bgm-row .ss-panel-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.ss-panel-icon-btn {
+  width: 31px;
+  height: 31px;
+  flex: 0 0 auto;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.09);
+  color: #f8fafc;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.ss-panel-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: var(--accent);
+}
+
+.ss-panel-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.ss-panel-seg-btn {
+  height: 26px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(248, 250, 252, 0.72);
+  font: 700 0.72rem/1 var(--font-sans);
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.ss-panel-seg-btn:hover:not(.is-active) {
+  color: #f8fafc;
+}
+
+.ss-panel-seg-btn.is-active {
+  background: rgba(16, 185, 129, 0.3);
+  color: #a7f3d0;
+  box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.65);
 }
 
 .ss-hud-btn {

@@ -886,7 +886,9 @@
     quality: "low",
     mute: true,
     bgmTrack: "paperPiano",
+    bgmMode: "repeatOne",
     paperSfx: false,
+    livingSync: false,
     night: false,
     idleMinutes: 0,
   };

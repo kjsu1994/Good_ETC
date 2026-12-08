@@ -41,7 +41,7 @@
         const wantPaperSfx = Boolean(prefs.paperSfx);
         params.set("mute", wantNativePaperPiano || wantPaperSfx ? "0" : "1");
         params.set("sfx", wantPaperSfx ? "1" : "0");
-        params.set("v", "405");
+        params.set("v", "406");
         if (prefs.night) params.set("night", "1");
         if (seedOverride !== null && Number.isFinite(seedOverride)) {
           params.set("seed", String(seedOverride));
@@ -90,24 +90,128 @@
 
   const BGM_TRACKS = [
     { id: "paperPiano", label: "종이 피아노" },
+    {
+      id: "raindropFlower",
+      label: "Raindrop Flower",
+      file: "screensaver/bgm/RaindropFlower.mp3",
+    },
+    {
+      id: "title2002",
+      label: "Title 2002",
+      file: "screensaver/bgm/Title_2002.mp3",
+    },
     { id: "musicBox", label: "포근한 오르골" },
     { id: "lofi", label: "따뜻한 로파이" },
     { id: "rainPiano", label: "비 오는 창가" },
     { id: "fireplace", label: "화덕 불멍" },
-    { id: "auto", label: "자동 순환" },
   ];
 
-  const BGM_ROTATE_ORDER = [
-    "paperPiano",
-    "musicBox",
-    "lofi",
-    "rainPiano",
-    "fireplace",
+  const BGM_MODES = [
+    { id: "repeatOne", label: "한곡 반복" },
+    { id: "sequence", label: "연속 재생" },
+    { id: "shuffle", label: "랜덤" },
   ];
-  const BGM_AUTO_ROTATE_MS = 120000;
+
+  const BGM_SYNTH_ADVANCE_MS = 120000;
 
   function resolveBgmTrack(id) {
     return BGM_TRACKS.some((t) => t.id === id) ? id : "paperPiano";
+  }
+
+  function resolveBgmMode(id, legacyTrack) {
+    if (BGM_MODES.some((m) => m.id === id)) return id;
+    if (legacyTrack === "auto") return "sequence";
+    return "repeatOne";
+  }
+
+  function findBgmTrackMeta(id) {
+    return BGM_TRACKS.find((t) => t.id === id) || BGM_TRACKS[0];
+  }
+
+  /* ---- Living Desktop Sync: Real Time & Weather -> 3D Mood Profile ---- */
+  function computeLivingProfile(now = new Date(), weather = undefined) {
+    const dt = now instanceof Date ? now : new Date();
+    const hour = dt.getHours();
+    const night = hour >= 18 || hour < 6;
+    const w =
+      weather !== undefined ? weather : window.GoodEtcWeatherState || null;
+    const main = String(w?.main || "").toLowerCase();
+    const temp =
+      w &&
+      w.temp !== undefined &&
+      w.temp !== null &&
+      Number.isFinite(Number(w.temp))
+        ? Number(w.temp)
+        : null;
+
+    if (main === "snow" || (temp !== null && temp <= 0)) {
+      return {
+        night,
+        biome: "snow",
+        bgm: "musicBox",
+        boilerBlaze: true,
+        moodLabel: main === "snow" ? "눈 · 설원 마을" : "한파 · 설원 마을",
+      };
+    }
+    if (main === "rain" || main === "drizzle" || main === "thunderstorm") {
+      return {
+        night,
+        biome: "pinewood",
+        bgm: "raindropFlower",
+        boilerBlaze: true,
+        moodLabel: "비 · Raindrop Flower",
+      };
+    }
+    if (
+      main === "clouds" ||
+      main === "mist" ||
+      main === "fog" ||
+      main === "haze" ||
+      main === "smoke"
+    ) {
+      return {
+        night,
+        biome: "pinewood",
+        bgm: "lofi",
+        boilerBlaze: night || (temp !== null && temp <= 10),
+        moodLabel: "흐림 · 소나무 숲",
+      };
+    }
+    if (temp !== null && temp >= 27) {
+      return {
+        night,
+        biome: "desert",
+        bgm: "paperPiano",
+        boilerBlaze: false,
+        moodLabel: "더움 · 사막 오아시스",
+      };
+    }
+    if (temp !== null && temp >= 10 && temp < 22) {
+      return {
+        night,
+        biome: "blossom",
+        bgm: "paperPiano",
+        boilerBlaze: night,
+        moodLabel: "맑음 · 벚꽃 정원",
+      };
+    }
+    return {
+      night,
+      biome: "heartland",
+      bgm: "paperPiano",
+      boilerBlaze: night || (temp !== null && temp <= 10),
+      moodLabel: night ? "밤 · 등불 초원" : "맑음 · 초원 마을",
+    };
+  }
+
+  function countRemainingTodos() {
+    try {
+      const list = App.storage.getJson(App.STORAGE_KEYS.todos, []);
+      if (!Array.isArray(list)) return 0;
+      return list.filter((t) => t && !t.done && !t.completed).length;
+    } catch (_e) {
+      return 0;
+    }
   }
 
   /* ---- Zero-Asset Web Audio Healing BGM Synth Engine ---- */
@@ -121,6 +225,163 @@
     let ambientNodes = [];
     let barIdx = 0;
     let stepIdx = 0;
+    let fileDecks = [];
+    let activeDeckIdx = 0;
+    let fileLoopTimer = null;
+    let fileCrossfading = false;
+    let fileActiveUrl = "";
+    let fileLoopSingle = true;
+    let fileOnEnd = null;
+    const FILE_TARGET_VOL = 0.55;
+
+    function ensureFileDecks() {
+      if (fileDecks.length === 2) return;
+      fileDecks = [new Audio(), new Audio()];
+      fileDecks.forEach((a) => {
+        a.loop = false;
+        a.preload = "auto";
+        a.volume = 0;
+      });
+    }
+
+    function stopFileAudio() {
+      if (fileLoopTimer) {
+        clearInterval(fileLoopTimer);
+        fileLoopTimer = null;
+      }
+      fileCrossfading = false;
+      fileDecks.forEach((a) => {
+        try {
+          a.pause();
+          a.volume = 0;
+        } catch (_e) {}
+      });
+    }
+
+    function startFileDeck(deck, url, targetVol, fadeMs = 550) {
+      if (deck.src !== url) {
+        deck.src = url;
+      }
+      try {
+        deck.currentTime = 0;
+      } catch (_e) {}
+      deck.volume = 0.01;
+      const p = deck.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+      const startTs = performance.now();
+      const ramp = () => {
+        if (!fileLoopTimer || deck.paused) return;
+        const frac = Math.min(1, (performance.now() - startTs) / fadeMs);
+        deck.volume = Math.min(
+          targetVol,
+          Math.sin(frac * (Math.PI / 2)) * targetVol,
+        );
+        if (frac < 1) requestAnimationFrame(ramp);
+      };
+      requestAnimationFrame(ramp);
+    }
+
+    function playFileTrack(trackId, relPath, options = {}) {
+      stopTimers();
+      clearAmbient();
+      if (ctx && masterGain) {
+        masterGain.gain.cancelScheduledValues(ctx.currentTime);
+        masterGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.14);
+      }
+      ensureFileDecks();
+      fileLoopSingle = options.loopSingle !== false;
+      fileOnEnd = typeof options.onEnd === "function" ? options.onEnd : null;
+      const absUrl = new URL(relPath, window.location.href).toString();
+      const curDeck = fileDecks[activeDeckIdx];
+      if (
+        currentTrack === trackId &&
+        fileActiveUrl === absUrl &&
+        curDeck &&
+        !curDeck.paused
+      ) {
+        return;
+      }
+      stopFileAudio();
+      currentTrack = trackId;
+      fileActiveUrl = absUrl;
+      activeDeckIdx = 0;
+      const deckA = fileDecks[0];
+      const deckB = fileDecks[1];
+      if (deckB.src !== absUrl) deckB.src = absUrl;
+
+      // Monitor active deck: equal-power crossfade loop (repeatOne) OR smooth advance (sequence/shuffle)
+      fileLoopTimer = setInterval(() => {
+        if (currentTrack !== trackId) return;
+        const active = fileDecks[activeDeckIdx];
+        const nextIdx = 1 - activeDeckIdx;
+        const standby = fileDecks[nextIdx];
+        if (!active || active.paused) return;
+        const dur = active.duration;
+        if (!Number.isFinite(dur) || dur <= 0.6) return;
+        const fadeSec = Math.min(1.8, Math.max(0.25, dur * 0.12));
+        const remaining = dur - active.currentTime;
+        if (!fileCrossfading && remaining <= fadeSec) {
+          fileCrossfading = true;
+          const fadeMs = Math.max(250, Math.round(fadeSec * 1000));
+          const fadeStart = performance.now();
+
+          if (!fileLoopSingle && fileOnEnd) {
+            const finishCb = fileOnEnd;
+            const fadeOutOnly = () => {
+              if (!fileLoopTimer || currentTrack !== trackId) return;
+              const frac = Math.min(
+                1,
+                (performance.now() - fadeStart) / fadeMs,
+              );
+              active.volume = Math.max(
+                0,
+                Math.cos(frac * (Math.PI / 2)) * FILE_TARGET_VOL,
+              );
+              if (frac < 1) {
+                requestAnimationFrame(fadeOutOnly);
+              } else {
+                fileCrossfading = false;
+                finishCb();
+              }
+            };
+            requestAnimationFrame(fadeOutOnly);
+            return;
+          }
+
+          if (standby.src !== absUrl) standby.src = absUrl;
+          try {
+            standby.currentTime = 0;
+          } catch (_e) {}
+          standby.volume = 0.01;
+          const sp = standby.play();
+          if (sp && typeof sp.catch === "function") sp.catch(() => {});
+
+          const stepCrossfade = () => {
+            if (!fileLoopTimer || currentTrack !== trackId) return;
+            const frac = Math.min(1, (performance.now() - fadeStart) / fadeMs);
+            const outVol = Math.cos(frac * (Math.PI / 2)) * FILE_TARGET_VOL;
+            const inVol = Math.sin(frac * (Math.PI / 2)) * FILE_TARGET_VOL;
+            active.volume = Math.max(0, Math.min(FILE_TARGET_VOL, outVol));
+            standby.volume = Math.max(0, Math.min(FILE_TARGET_VOL, inVol));
+            if (frac < 1) {
+              requestAnimationFrame(stepCrossfade);
+            } else {
+              try {
+                active.pause();
+                active.currentTime = 0;
+                active.volume = 0;
+              } catch (_e) {}
+              standby.volume = FILE_TARGET_VOL;
+              activeDeckIdx = nextIdx;
+              fileCrossfading = false;
+            }
+          };
+          requestAnimationFrame(stepCrossfade);
+        }
+      }, 120);
+
+      startFileDeck(deckA, absUrl, FILE_TARGET_VOL, 550);
+    }
 
     function midiToHz(midi) {
       return 440 * Math.pow(2, (midi - 69) / 12);
@@ -572,7 +833,13 @@
       }
     }
 
-    function play(trackId) {
+    function play(trackId, options = {}) {
+      const meta = findBgmTrackMeta(trackId);
+      if (meta && meta.file) {
+        playFileTrack(meta.id, meta.file, options);
+        return;
+      }
+      stopFileAudio();
       const next = CHORDS[trackId] ? trackId : "lofi";
       if (!ensureContext()) return;
       if (currentTrack === next && stepTimer) {
@@ -606,6 +873,7 @@
     function stop() {
       stopTimers();
       clearAmbient();
+      stopFileAudio();
       currentTrack = null;
       if (ctx && masterGain) {
         masterGain.gain.cancelScheduledValues(ctx.currentTime);
@@ -618,6 +886,9 @@
       stop,
       get track() {
         return currentTrack;
+      },
+      get fileSrc() {
+        return fileDecks[activeDeckIdx] ? fileDecks[activeDeckIdx].src : "";
       },
     };
   }
@@ -863,15 +1134,19 @@
       let hudHovering = false;
       let settingsOpen = false;
       let clockTimer = null;
+      let livingTimer = null;
+      let lastLivingKey = "";
+      let silentJumpPending = false;
       let autoBgmTimer = null;
-      let autoBgmIdx = 0;
       let jumpAckTimer = null;
       let liveState = {
         autoWalk: prefs.autoWalk !== false,
         night: Boolean(prefs.night),
         musicOn: prefs.mute === false,
         bgmTrack: resolveBgmTrack(prefs.bgmTrack),
+        bgmMode: resolveBgmMode(prefs.bgmMode, prefs.bgmTrack),
         sfxOn: Boolean(prefs.paperSfx),
+        livingSync: Boolean(prefs.livingSync),
         autoOrbit: prefs.autoOrbit !== false,
         blaze: Boolean(prefs.boilerBlaze),
       };
@@ -931,6 +1206,10 @@
                 <span id="ss-clock-date"></span>
                 <span id="ss-clock-weather"></span>
               </div>
+              <div class="ss-living-pill ${liveState.livingSync ? "" : "hidden"}" id="ss-living-pill">
+                <span class="ss-living-dot" aria-hidden="true"></span>
+                <span id="ss-living-text">리빙 연동 활성</span>
+              </div>
             </div>
 
             <!-- Fullscreen ESC Exit Hint -->
@@ -947,9 +1226,17 @@
 
               <div class="ss-panel-section">
                 <span class="ss-panel-label">배경음악 · 사운드</span>
-                <select id="sel-ss-bgm" class="ss-panel-select" title="배경음악 테마 선택">
-                  ${BGM_TRACKS.map((tr) => `<option value="${tr.id}" ${liveState.bgmTrack === tr.id ? "selected" : ""}>BGM: ${tr.label}</option>`).join("")}
-                </select>
+                <div class="ss-panel-bgm-row">
+                  <select id="sel-ss-bgm" class="ss-panel-select" title="배경음악 테마 선택">
+                    ${BGM_TRACKS.map((tr) => `<option value="${tr.id}" ${liveState.bgmTrack === tr.id ? "selected" : ""}>BGM: ${tr.label}</option>`).join("")}
+                  </select>
+                  <button type="button" class="ss-panel-icon-btn" id="btn-ss-bgm-next" title="다음 곡으로 전환" aria-label="다음 곡">
+                    ${Icons.svg("chevronRight", "svg-ic-sm")}
+                  </button>
+                </div>
+                <div class="ss-panel-seg" role="group" aria-label="배경음악 재생 방식">
+                  ${BGM_MODES.map((m) => `<button type="button" class="ss-panel-seg-btn ${liveState.bgmMode === m.id ? "is-active" : ""}" data-ss-bgm-mode="${m.id}">${m.label}</button>`).join("")}
+                </div>
                 <div class="ss-panel-chips ss-ctrl-papertrails">
                   <button type="button" class="ss-hud-btn ${liveState.sfxOn ? "is-on" : ""}" id="btn-ss-sfx" title="발자국 · 종이 접힘 효과음 ON/OFF">
                     ${Icons.svg("sparkles", "svg-ic-sm")} <span>발자국 · 종이 효과음</span>
@@ -971,6 +1258,9 @@
                   </button>
                   <button type="button" class="ss-hud-btn ${prefs.showClock !== false ? "is-on" : ""}" id="btn-ss-clock" title="시계 오버레이 표시/숨김">
                     ${Icons.svg("clock", "svg-ic-sm")} <span>시계 표시</span>
+                  </button>
+                  <button type="button" class="ss-hud-btn ${liveState.livingSync ? "is-on" : ""}" id="btn-ss-living" title="현재 시간·실제 날씨에 맞춰 낮/밤·바이옴·BGM 자동 연동">
+                    ${Icons.svg("cloud", "svg-ic-sm")} <span>시간·날씨 연동</span>
                   </button>
                 </div>
               </div>
@@ -1052,6 +1342,8 @@
       const clockTimeEl = root.querySelector("#ss-clock-time");
       const clockDateEl = root.querySelector("#ss-clock-date");
       const clockWeatherEl = root.querySelector("#ss-clock-weather");
+      const livingPillEl = root.querySelector("#ss-living-pill");
+      const livingTextEl = root.querySelector("#ss-living-text");
       const btnHudScene = root.querySelector("#btn-ss-hud-scene");
       const btnAutoWalk = root.querySelector("#btn-ss-autowalk");
       const btnNight = root.querySelector("#btn-ss-night");
@@ -1063,22 +1355,40 @@
       const btnBlaze = root.querySelector("#btn-ss-blaze");
       const btnResetCam = root.querySelector("#btn-ss-resetcam");
       const btnClock = root.querySelector("#btn-ss-clock");
+      const btnLiving = root.querySelector("#btn-ss-living");
       const btnFs = root.querySelector("#btn-ss-fullscreen");
       const btnFsTop = root.querySelector("#btn-ss-fullscreen-top");
       const selQuality = root.querySelector("#sel-ss-quality");
       const selIdle = root.querySelector("#sel-ss-idle");
       const selBgm = root.querySelector("#sel-ss-bgm");
+      const btnBgmNext = root.querySelector("#btn-ss-bgm-next");
 
-      function getEffectiveTrack() {
-        if (liveState.bgmTrack === "auto") {
-          return BGM_ROTATE_ORDER[autoBgmIdx % BGM_ROTATE_ORDER.length];
+      function pickNextTrackId() {
+        const curId = resolveBgmTrack(liveState.bgmTrack);
+        const curIdx = BGM_TRACKS.findIndex((t) => t.id === curId);
+        if (liveState.bgmMode === "shuffle" && BGM_TRACKS.length > 1) {
+          const pool = BGM_TRACKS.filter((t) => t.id !== curId);
+          return pool[Math.floor(Math.random() * pool.length)].id;
         }
-        return resolveBgmTrack(liveState.bgmTrack);
+        return BGM_TRACKS[(curIdx + 1) % BGM_TRACKS.length].id;
+      }
+
+      function advanceBgmTrack(showNotice = false) {
+        const nextId = pickNextTrackId();
+        liveState.bgmTrack = nextId;
+        liveState.musicOn = true;
+        prefs = App.setScreensaverPrefs({ bgmTrack: nextId, mute: false });
+        syncHudButtons();
+        syncAudioEngine();
+        if (showNotice) {
+          const meta = findBgmTrackMeta(nextId);
+          UI.showToast(`다음 BGM: ${meta.label}`, "info", 1600);
+        }
       }
 
       function clearAutoBgmTimer() {
         if (autoBgmTimer) {
-          clearInterval(autoBgmTimer);
+          clearTimeout(autoBgmTimer);
           autoBgmTimer = null;
         }
       }
@@ -1099,28 +1409,48 @@
           return;
         }
 
-        const effective = getEffectiveTrack();
+        const effective = resolveBgmTrack(liveState.bgmTrack);
+        const meta = findBgmTrackMeta(effective);
+        const isRepeatOne = liveState.bgmMode === "repeatOne";
         const usePaperNative =
           currentSceneId === "papertrails" && effective === "paperPiano";
+
+        clearAutoBgmTimer();
 
         if (usePaperNative) {
           bgmEngine.stop();
           sendCmd("setMusic", true);
+          if (!isRepeatOne) {
+            autoBgmTimer = setTimeout(() => {
+              if (isStageActive && !document.hidden && liveState.musicOn) {
+                advanceBgmTrack(false);
+              }
+            }, BGM_SYNTH_ADVANCE_MS);
+          }
         } else {
           if (currentSceneId === "papertrails") {
             sendCmd("setMusic", false);
           }
-          bgmEngine.play(effective);
-        }
-
-        if (liveState.bgmTrack === "auto" && !autoBgmTimer) {
-          autoBgmTimer = setInterval(() => {
-            if (!isStageActive || document.hidden || !liveState.musicOn) return;
-            autoBgmIdx = (autoBgmIdx + 1) % BGM_ROTATE_ORDER.length;
-            syncAudioEngine();
-          }, BGM_AUTO_ROTATE_MS);
-        } else if (liveState.bgmTrack !== "auto") {
-          clearAutoBgmTimer();
+          bgmEngine.play(effective, {
+            loopSingle: isRepeatOne,
+            onEnd: () => {
+              if (
+                isStageActive &&
+                !document.hidden &&
+                liveState.musicOn &&
+                liveState.bgmMode !== "repeatOne"
+              ) {
+                advanceBgmTrack(false);
+              }
+            },
+          });
+          if (!meta.file && !isRepeatOne) {
+            autoBgmTimer = setTimeout(() => {
+              if (isStageActive && !document.hidden && liveState.musicOn) {
+                advanceBgmTrack(false);
+              }
+            }, BGM_SYNTH_ADVANCE_MS);
+          }
         }
       }
 
@@ -1175,6 +1505,12 @@
         if (selBgm) {
           selBgm.value = resolveBgmTrack(liveState.bgmTrack);
         }
+        root.querySelectorAll("[data-ss-bgm-mode]").forEach((btn) => {
+          btn.classList.toggle(
+            "is-active",
+            btn.dataset.ssBgmMode === liveState.bgmMode,
+          );
+        });
         if (btnAutoOrbit) {
           btnAutoOrbit.classList.toggle("is-on", Boolean(liveState.autoOrbit));
         }
@@ -1183,6 +1519,12 @@
         }
         if (btnClock) {
           btnClock.classList.toggle("is-on", prefs.showClock !== false);
+        }
+        if (btnLiving) {
+          btnLiving.classList.toggle("is-on", Boolean(liveState.livingSync));
+        }
+        if (livingPillEl) {
+          livingPillEl.classList.toggle("hidden", !liveState.livingSync);
         }
         if (clockOverlay) {
           clockOverlay.classList.toggle("hidden", prefs.showClock === false);
@@ -1194,6 +1536,61 @@
         }
       }
 
+      function updateLivingBadge(profile) {
+        if (!livingTextEl) return;
+        const p = profile || computeLivingProfile();
+        const todoLeft = countRemainingTodos();
+        const parts = ["리빙 연동", p.moodLabel];
+        if (todoLeft > 0) parts.push(`남은 할 일 ${todoLeft}개`);
+        livingTextEl.textContent = parts.join(" · ");
+      }
+
+      function applyLivingSync(force = false) {
+        if (!liveState.livingSync || !isStageActive) return;
+        const profile = computeLivingProfile();
+        updateLivingBadge(profile);
+        const key = `${currentSceneId}:${profile.night ? 1 : 0}:${profile.biome}:${profile.bgm}:${profile.boilerBlaze ? 1 : 0}`;
+        if (!force && key === lastLivingKey) return;
+        lastLivingKey = key;
+
+        if (currentSceneId === "papertrails") {
+          liveState.night = profile.night;
+          sendCmd("setNight", profile.night);
+          silentJumpPending = true;
+          sendCmd("jumpWorld", profile.biome);
+        } else if (currentSceneId === "boilerRoom") {
+          if (liveState.blaze !== profile.boilerBlaze) {
+            liveState.blaze = profile.boilerBlaze;
+            sendCmd("toggleBlaze");
+          }
+        }
+
+        if (liveState.bgmTrack !== profile.bgm) {
+          liveState.bgmTrack = profile.bgm;
+          prefs = App.setScreensaverPrefs({
+            bgmTrack: profile.bgm,
+            night: profile.night,
+          });
+          syncAudioEngine();
+        }
+        syncHudButtons();
+      }
+
+      function stopLivingWatcher() {
+        if (livingTimer) {
+          clearInterval(livingTimer);
+          livingTimer = null;
+        }
+      }
+
+      function startLivingWatcher() {
+        stopLivingWatcher();
+        if (!liveState.livingSync || !isStageActive) return;
+        livingTimer = setInterval(() => {
+          applyLivingSync(false);
+        }, 60000);
+      }
+
       function updateClock() {
         if (!clockTimeEl) return;
         const { timeStr, dateStr, weatherStr } = formatScreensaverClock();
@@ -1201,6 +1598,9 @@
         if (clockDateEl) clockDateEl.textContent = dateStr;
         if (clockWeatherEl) {
           clockWeatherEl.textContent = weatherStr ? `· ${weatherStr}` : "";
+        }
+        if (liveState.livingSync) {
+          updateLivingBadge();
         }
       }
 
@@ -1241,10 +1641,13 @@
           night: Boolean(prefs.night),
           musicOn: prefs.mute === false,
           bgmTrack: resolveBgmTrack(prefs.bgmTrack),
+          bgmMode: resolveBgmMode(prefs.bgmMode, prefs.bgmTrack),
           sfxOn: Boolean(prefs.paperSfx),
+          livingSync: Boolean(prefs.livingSync),
           autoOrbit: prefs.autoOrbit !== false,
           blaze: Boolean(prefs.boilerBlaze),
         };
+        lastLivingKey = "";
         if (loadingTextEl) loadingTextEl.textContent = scene.loadingText;
         if (loadingEl) loadingEl.classList.remove("hidden");
         iframe.title = `${scene.fullTitle} 화면보호기`;
@@ -1271,6 +1674,7 @@
       function pauseScene() {
         isStageActive = false;
         setSettingsOpen(false);
+        stopLivingWatcher();
         if (jumpAckTimer) {
           clearTimeout(jumpAckTimer);
           jumpAckTimer = null;
@@ -1336,6 +1740,9 @@
           if (loadingEl) loadingEl.classList.add("hidden");
           sendCmd("getState");
           syncAudioEngine();
+          if (liveState.livingSync) {
+            setTimeout(() => applyLivingSync(true), 450);
+          }
         }
       });
 
@@ -1413,9 +1820,6 @@
       selBgm?.addEventListener("change", () => {
         const nextTrack = resolveBgmTrack(selBgm.value);
         liveState.bgmTrack = nextTrack;
-        if (nextTrack === "auto") {
-          autoBgmIdx = currentSceneId === "boilerRoom" ? 4 : 0;
-        }
         liveState.musicOn = true;
         prefs = App.setScreensaverPrefs({
           bgmTrack: nextTrack,
@@ -1423,16 +1827,26 @@
         });
         syncHudButtons();
         syncAudioEngine();
-        const found = BGM_TRACKS.find((t) => t.id === nextTrack);
+        const found = findBgmTrackMeta(nextTrack);
         if (found) {
-          UI.showToast(
-            nextTrack === "auto"
-              ? "배경음악 자동 순환(2분 간격)을 시작합니다."
-              : `배경음악: ${found.label}`,
-            "info",
-            1800,
-          );
+          UI.showToast(`배경음악: ${found.label}`, "info", 1600);
         }
+      });
+
+      btnBgmNext?.addEventListener("click", () => {
+        advanceBgmTrack(true);
+      });
+
+      root.querySelectorAll("[data-ss-bgm-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nextMode = resolveBgmMode(btn.dataset.ssBgmMode);
+          liveState.bgmMode = nextMode;
+          prefs = App.setScreensaverPrefs({ bgmMode: nextMode });
+          syncHudButtons();
+          syncAudioEngine();
+          const m = BGM_MODES.find((x) => x.id === nextMode);
+          if (m) UI.showToast(`재생 방식: ${m.label}`, "info", 1500);
+        });
       });
 
       document.addEventListener("visibilitychange", () => {
@@ -1494,6 +1908,33 @@
           showClock: prefs.showClock === false,
         });
         syncHudButtons();
+      });
+
+      btnLiving?.addEventListener("click", () => {
+        liveState.livingSync = !liveState.livingSync;
+        lastLivingKey = "";
+        prefs = App.setScreensaverPrefs({ livingSync: liveState.livingSync });
+        syncHudButtons();
+        if (liveState.livingSync) {
+          const profile = computeLivingProfile();
+          applyLivingSync(true);
+          startLivingWatcher();
+          UI.showToast(
+            `현실 시간·날씨 연동 ON (${profile.moodLabel})`,
+            "info",
+            2200,
+          );
+        } else {
+          stopLivingWatcher();
+          UI.showToast("현실 시간·날씨 연동을 껐습니다.", "info", 1800);
+        }
+      });
+
+      window.addEventListener("goodetc:weather-updated", () => {
+        updateClock();
+        if (liveState.livingSync && isStageActive) {
+          applyLivingSync(false);
+        }
       });
 
       selQuality?.addEventListener("change", () => {
@@ -1565,6 +2006,10 @@
             clearTimeout(jumpAckTimer);
             jumpAckTimer = null;
           }
+          if (silentJumpPending) {
+            silentJumpPending = false;
+            return;
+          }
           const biomeNames = {
             heartland: "초원 마을",
             desert: "사막 오아시스",
@@ -1605,6 +2050,11 @@
         if (opts && opts.fullscreen) {
           enterFullscreen();
         }
+        if (liveState.livingSync) {
+          updateLivingBadge();
+          startLivingWatcher();
+          applyLivingSync(false);
+        }
       };
       root._ssDeactivate = (opts = {}) => {
         if (opts && opts.closed) {
@@ -1617,8 +2067,10 @@
       window.addEventListener("goodetc:screensaver-prefs-changed", () => {
         prefs = App.getScreensaverPrefs();
         liveState.bgmTrack = resolveBgmTrack(prefs.bgmTrack);
+        liveState.bgmMode = resolveBgmMode(prefs.bgmMode, prefs.bgmTrack);
         liveState.musicOn = prefs.mute === false;
         liveState.sfxOn = Boolean(prefs.paperSfx);
+        liveState.livingSync = Boolean(prefs.livingSync);
         if (selIdle) selIdle.value = String(Number(prefs.idleMinutes || 0));
         if (selQuality) selQuality.value = prefs.quality || "low";
         if (selBgm) selBgm.value = liveState.bgmTrack;
@@ -1650,6 +2102,7 @@
     SCREENSAVER_SCENES,
     BGM_TRACKS,
     bgmEngine,
+    computeLivingProfile,
     buildPapertrailsUrl,
     buildSceneUrl,
     launchQuick,
