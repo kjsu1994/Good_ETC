@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Good ETC 미디어 스튜디오</title>
+<style>
+  :root {
+    --bg: #0b1222;
+    --surface: #111b31;
+    --surface-2: #162340;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(56, 189, 248, 0.35);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #34d399;
+    --accent-soft: rgba(56, 189, 248, 0.14);
+    --danger: #fb7185;
+    --radius: 12px;
+  }
+  html[data-theme="light"] {
+    --bg: #f4f7fb;
+    --surface: #ffffff;
+    --surface-2: #eef3fa;
+    --border: rgba(15, 23, 42, 0.10);
+    --border-strong: rgba(2, 132, 199, 0.35);
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #0284c7;
+    --accent-2: #059669;
+    --accent-soft: rgba(2, 132, 199, 0.10);
+    --danger: #e11d48;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Pretendard", "Segoe UI", "Malgun Gothic", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+  .header {
+    padding: 14px 18px 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .page-meta {
+    min-width: 0;
+    flex: 1;
+  }
+  .page-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .page-url {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+  .controls-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .speed-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--surface-2);
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+  }
+  .speed-label {
+    font-size: 11px;
+    color: var(--muted);
+    padding: 0 7px 0 8px;
+    font-weight: 600;
+  }
+  .chip {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .chip:hover { color: var(--text); background: rgba(148, 163, 184, 0.14); }
+  .chip.active {
+    background: var(--accent);
+    color: #08101f;
+  }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 9px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: all 0.15s ease;
+  }
+  .btn:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+  }
+  .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #06111f;
+    border: none;
+  }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+  .btn-ghost { background: transparent; }
+  .status-pill-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .icon-refresh {
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .icon-refresh:hover { color: var(--text); border-color: var(--border-strong); }
+  .icon-refresh.spinning {
+    color: var(--accent);
+    border-color: var(--accent);
+    animation: spin 0.9s linear infinite;
+  }
+
+  .main {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .badge.ok { background: rgba(52, 211, 153, 0.16); color: var(--accent-2); }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    transition: border-color 0.15s ease;
+  }
+  .card:hover { border-color: var(--border-strong); }
+  .card-row {
+    display: flex;
+    gap: 13px;
+    align-items: flex-start;
+  }
+  .thumb-wrap {
+    width: 148px;
+    height: 84px;
+    border-radius: 9px;
+    overflow: hidden;
+    background: var(--surface-2);
+    flex-shrink: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    font-size: 24px;
+  }
+  .thumb-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .dur-pill {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    background: rgba(0, 0, 0, 0.78);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 5px;
+  }
+  .card-info {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .card-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .card-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .quality-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .quality-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .q-chip {
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .q-chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .q-chip.selected {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .direct-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .direct-meta { min-width: 0; flex: 1; }
+  .direct-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .direct-url {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+
+  .scan-box {
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius);
+    padding: 22px 16px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .spinner {
+    width: 24px;
+    height: 24px;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .footer {
+    padding: 11px 18px 13px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .progress-wrap {
+    display: none;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .progress-wrap.visible { display: flex; }
+  .progress-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width 0.2s ease;
+  }
+  .status-line {
+    font-size: 11.5px;
+    color: var(--accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status-line.error { color: var(--danger); }
+  .status-line.ok { color: var(--accent-2); }
+  .footer-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .dl-dir {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 310px;
+  }
+  .action-btns { display: flex; gap: 6px; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="header-top">
+      <div class="page-meta">
+        <div class="page-title" id="pageTitle">페이지 분석 준비 중...</div>
+        <div class="page-url" id="pageUrl"></div>
+      </div>
+      <button class="btn" id="btnPip" title="현재 재생 중인 영상을 작은 창(PIP)으로 띄웁니다">📺 PIP 작은 창</button>
+    </div>
+    <div class="controls-bar">
+      <div class="speed-group" id="speedGroup">
+        <span class="speed-label">배속</span>
+        <button class="chip" data-rate="0.5">0.5x</button>
+        <button class="chip active" data-rate="1.0">1.0x</button>
+        <button class="chip" data-rate="1.25">1.25x</button>
+        <button class="chip" data-rate="1.5">1.5x</button>
+        <button class="chip" data-rate="2.0">2.0x</button>
+        <button class="chip" data-rate="3.0">3.0x</button>
+        <button class="chip" data-rate="4.0">4.0x</button>
+      </div>
+      <div class="status-pill-group">
+        <span class="badge" id="engineBadge">자동 스캔</span>
+        <button class="icon-refresh" id="btnRescan" title="현재 페이지 영상 다시 스캔">↻</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="main" id="mainList">
+    <div class="scan-box">
+      <div class="spinner"></div>
+      <div>현재 페이지의 영상을 자동으로 스캔하고 있습니다...</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div class="progress-wrap" id="progressWrap">
+      <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+    </div>
+    <div class="status-line" id="statusLine">창을 열면 현재 페이지의 영상을 자동으로 감지합니다.</div>
+    <div class="footer-actions">
+      <div class="dl-dir" id="dlDir">저장 위치: Downloads</div>
+      <div class="action-btns">
+        <button class="btn btn-ghost" id="btnCopyUrl">🔗 URL 복사</button>
+        <button class="btn" id="btnOpenFolder">📂 폴더 열기</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function () {
+  const state = {
+    theme: "dark",
+    pageTitle: "",
+    pageUrl: "",
+    dlDir: "",
+    scanning: true,
+    busy: false,
+    ytdlpItem: null,
+    selectedQualityIdx: 0,
+    directItems: [],
+  };
+
+  function post(msg) {
+    try {
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage(JSON.stringify(msg));
+      }
+    } catch (_e) {}
+  }
+
+  function esc(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function render() {
+    document.documentElement.setAttribute("data-theme", state.theme || "dark");
+    document.getElementById("pageTitle").textContent = state.pageTitle || "현재 웹 페이지";
+    document.getElementById("pageUrl").textContent = state.pageUrl || "";
+    document.getElementById("dlDir").textContent = state.dlDir ? "저장: " + state.dlDir : "";
+
+    const badge = document.getElementById("engineBadge");
+    const btnRefresh = document.getElementById("btnRescan");
+    const totalCount = (state.ytdlpItem ? 1 : 0) + state.directItems.length;
+    if (state.scanning) {
+      badge.className = "badge";
+      badge.textContent = "자동 분석 중";
+      btnRefresh.classList.add("spinning");
+    } else {
+      btnRefresh.classList.remove("spinning");
+      if (totalCount > 0) {
+        badge.className = "badge ok";
+        badge.textContent = totalCount + "개 영상 감지";
+      } else {
+        badge.className = "badge";
+        badge.textContent = "자동 감시 중";
+      }
+    }
+
+    const main = document.getElementById("mainList");
+    let html = "";
+
+    if (state.ytdlpItem) {
+      const it = state.ytdlpItem;
+      const quals = Array.isArray(it.qualities) && it.qualities.length ? it.qualities : [
+        { id: "best", label: "최고 화질 (자동)", format_spec: "", audio_only: false },
+        { id: "audio", label: "음원만 (M4A)", format_spec: "ba[ext=m4a]/ba/bestaudio/best", audio_only: true },
+      ];
+      if (state.selectedQualityIdx >= quals.length) state.selectedQualityIdx = 0;
+
+      html += `<div class="section-head"><span>페이지 대표 영상 (유튜브 · SNS 자동 분석)</span><span class="badge">${esc(it.kind || "VIDEO")}</span></div>`;
+      html += `<div class="card">
+        <div class="card-row">
+          <div class="thumb-wrap">
+            ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" alt="" />` : `🎬`}
+            ${it.duration ? `<span class="dur-pill">${esc(it.duration)}</span>` : ""}
+          </div>
+          <div class="card-info">
+            <div class="card-title">${esc(it.title)}</div>
+            <div class="card-sub">
+              ${it.uploader ? `<span>👤 ${esc(it.uploader)}</span>` : ""}
+              <span>🌐 ${esc(it.kind || "MEDIA")}</span>
+            </div>
+          </div>
+        </div>
+        <div class="quality-bar">
+          <div class="quality-chips">
+            ${quals.map((q, idx) => `<button class="q-chip ${idx === state.selectedQualityIdx ? "selected" : ""}" data-qidx="${idx}">${esc(q.label)}</button>`).join("")}
+          </div>
+          <button class="btn btn-primary" id="btnDownloadYtdlp" ${state.busy ? "disabled" : ""}>⬇ 다운로드</button>
+        </div>
+      </div>`;
+    } else if (state.scanning) {
+      html += `<div class="scan-box">
+        <div class="spinner"></div>
+        <div>현재 페이지의 영상을 자동으로 분석하고 있습니다...</div>
+        <div style="font-size:11px;opacity:0.75;">유튜브 · SNS · 스트리밍 영상을 자동으로 찾습니다</div>
+      </div>`;
+    }
+
+    if (state.directItems.length > 0) {
+      html += `<div class="section-head"><span>직접 감지된 미디어 스트림 (${state.directItems.length})</span></div>`;
+      state.directItems.forEach((item, idx) => {
+        html += `<div class="direct-card">
+          <div class="direct-meta">
+            <div class="direct-name"><span class="badge" style="margin-right:6px;">${esc(item.kind || "VIDEO")}</span>${esc(item.name || "media")}</div>
+            <div class="direct-url">${esc(item.url)}</div>
+          </div>
+          <div class="action-btns">
+            <button class="btn btn-ghost" data-copy-direct="${idx}" title="URL 복사">🔗</button>
+            <button class="btn btn-primary" data-dl-direct="${idx}" ${state.busy ? "disabled" : ""}>⬇ 저장</button>
+          </div>
+        </div>`;
+      });
+    }
+
+    if (!state.scanning && !state.ytdlpItem && state.directItems.length === 0) {
+      html += `<div class="scan-box">
+        <div style="font-size:24px;">🎬</div>
+        <div style="font-weight:600;color:var(--text);">감지된 영상이 없습니다</div>
+        <div style="font-size:11.5px;">페이지에서 영상을 재생하거나 다른 영상으로 이동하면 자동으로 감지됩니다.</div>
+        <div style="margin-top:6px;">
+          <button class="btn btn-primary" id="btnForceYtdlp" ${state.busy ? "disabled" : ""}>⚡ 현재 페이지 강제 추출 시도</button>
+        </div>
+      </div>`;
+    }
+
+    main.innerHTML = html;
+
+    main.querySelectorAll("[data-qidx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedQualityIdx = Number(btn.getAttribute("data-qidx") || 0);
+        render();
+      });
+    });
+    const dlY = document.getElementById("btnDownloadYtdlp");
+    if (dlY && state.ytdlpItem) {
+      dlY.addEventListener("click", () => {
+        const quals = state.ytdlpItem.qualities || [];
+        const chosen = quals[state.selectedQualityIdx] || {};
+        post({
+          type: "download-ytdlp",
+          format_spec: chosen.format_spec || "",
+          audio_only: !!chosen.audio_only,
+          label: chosen.label || "최고 화질",
+        });
+      });
+    }
+    const forceY = document.getElementById("btnForceYtdlp");
+    if (forceY) {
+      forceY.addEventListener("click", () => {
+        post({ type: "download-ytdlp", format_spec: "", audio_only: false, label: "최고 화질" });
+      });
+    }
+    main.querySelectorAll("[data-dl-direct]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        post({ type: "download-direct", index: Number(btn.getAttribute("data-dl-direct") || 0) });
+      });
+    });
+    main.querySelectorAll("[data-copy-direct]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        post({ type: "copy-url", index: Number(btn.getAttribute("data-copy-direct") || 0) });
+      });
+    });
+  }
+
+  document.getElementById("btnPip").addEventListener("click", () => post({ type: "pip" }));
+  document.getElementById("btnRescan").addEventListener("click", () => post({ type: "rescan" }));
+  document.getElementById("btnCopyUrl").addEventListener("click", () => post({ type: "copy-url", index: -1 }));
+  document.getElementById("btnOpenFolder").addEventListener("click", () => post({ type: "open-folder" }));
+
+  document.querySelectorAll("#speedGroup .chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#speedGroup .chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      post({ type: "speed", rate: Number(btn.getAttribute("data-rate") || 1.0) });
+    });
+  });
+
+  window.__mediaStudioUpdate = function (payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (payload.theme) state.theme = payload.theme;
+    if (typeof payload.pageTitle === "string") state.pageTitle = payload.pageTitle;
+    if (typeof payload.pageUrl === "string") state.pageUrl = payload.pageUrl;
+    if (typeof payload.dlDir === "string") state.dlDir = payload.dlDir;
+    if (typeof payload.scanning === "boolean") state.scanning = payload.scanning;
+    if (typeof payload.busy === "boolean") state.busy = payload.busy;
+    if ("ytdlpItem" in payload) {
+      state.ytdlpItem = payload.ytdlpItem;
+      state.selectedQualityIdx = 0;
+    }
+    if (Array.isArray(payload.directItems)) state.directItems = payload.directItems;
+
+    if (typeof payload.status === "string") {
+      const el = document.getElementById("statusLine");
+      el.textContent = payload.status;
+      el.className = "status-line" + (payload.statusKind ? " " + payload.statusKind : "");
+    }
+    if ("progress" in payload) {
+      const wrap = document.getElementById("progressWrap");
+      const fill = document.getElementById("progressFill");
+      if (payload.progress === null || payload.progress < 0) {
+        wrap.classList.remove("visible");
+        fill.style.width = "0%";
+      } else {
+        wrap.classList.add("visible");
+        fill.style.width = Math.max(0, Math.min(100, Number(payload.progress))) + "%";
+      }
+    }
+    render();
+  };
+
+  post({ type: "ready" });
+})();
+</script>
+</body>
+</html>

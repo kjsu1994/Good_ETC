@@ -42,6 +42,7 @@ $AppData = "--add-data=$((Join-Path $RootDir 'app')):app"
 $GameData = "--add-data=$((Join-Path $RootDir 'game')):game"
 $ScreensaverDir = Join-Path $RootDir 'screensaver'
 $AssetsDir = Join-Path $LauncherDir 'assets'
+$FfmpegExe = Join-Path $LauncherDir 'bin\ffmpeg.exe'
 $IconFile = Join-Path $AssetsDir 'good_etc_icon.ico'
 $ExtraDataArgs = @()
 if (Test-Path $ScreensaverDir) {
@@ -70,6 +71,17 @@ if ($LASTEXITCODE -ne 0) {
   }
 }
 
+if (-not (Test-Path $FfmpegExe)) {
+  & $PythonExe @PythonArgs -c "import imageio_ffmpeg, pathlib, shutil; src = pathlib.Path(imageio_ffmpeg.get_ffmpeg_exe()); dst = pathlib.Path(r'$FfmpegExe'); dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src, dst)" 2>$null
+}
+$HasEmbeddedFfmpeg = Test-Path $FfmpegExe
+if ($HasEmbeddedFfmpeg) {
+  $ExtraDataArgs += "--add-binary=$($FfmpegExe):bin"
+  Write-Host "Bundling embedded ffmpeg: $FfmpegExe"
+} else {
+  Write-Warning "pylauncher\bin\ffmpeg.exe not found; building without embedded ffmpeg (MP4 single-stream fallback active)."
+}
+
 & $PythonExe @PythonArgs -m PyInstaller `
   --noconfirm `
   --clean `
@@ -84,6 +96,8 @@ if ($LASTEXITCODE -ne 0) {
   --hidden-import game.server `
   --hidden-import clr `
   --hidden-import webview `
+  --hidden-import certifi `
+  --collect-data certifi `
   $HomeData `
   $AppData `
   $GameData `
@@ -116,11 +130,15 @@ if (-not $OneFile -and (Test-Path $OneDirFolder)) {
     (Join-Path $InternalDir "app"),
     (Join-Path $InternalDir "game\index.html"),
     (Join-Path $InternalDir "pylauncher\assets\inspector.html"),
+    (Join-Path $InternalDir "pylauncher\assets\media_studio.html"),
     (Join-Path $InternalDir "webview\lib\Microsoft.Web.WebView2.Core.dll"),
     (Join-Path $InternalDir "webview\lib\Microsoft.Web.WebView2.WinForms.dll"),
     (Join-Path $InternalDir "webview\lib\runtimes\win-x64\native\WebView2Loader.dll"),
     (Join-Path $InternalDir "pythonnet\runtime\Python.Runtime.dll")
   )
+  if ($HasEmbeddedFfmpeg) {
+    $RequiredBundlePaths += (Join-Path $InternalDir "bin\ffmpeg.exe")
+  }
   foreach ($reqPath in $RequiredBundlePaths) {
     if (-not (Test-Path $reqPath)) {
       throw "Build verification failed: missing bundled asset '$reqPath'"

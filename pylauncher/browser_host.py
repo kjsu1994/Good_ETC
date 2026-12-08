@@ -211,8 +211,236 @@ AD_TRACKER_DOMAINS: frozenset[str] = frozenset(
         "bat.bing.com",
         "analytics.tiktok.com",
         "pixel.facebook.com",
+        "static.doubleclick.net",
+        "googleads.g.doubleclick.net",
+        "s0.2mdn.net",
     }
 )
+
+YOUTUBE_HOSTS: frozenset[str] = frozenset(
+    {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtube-nocookie.com",
+        "www.youtube-nocookie.com",
+    }
+)
+
+YOUTUBE_AD_PATH_PREFIXES: tuple[str, ...] = (
+    "/api/stats/ads",
+    "/pagead/",
+    "/ptracking",
+    "/get_midroll_info",
+    "/pcs/activeview",
+    "/youtubei/v1/log_event",
+    "/api/stats/qoe?adformat=",
+)
+
+YOUTUBE_ADBLOCK_JS = r"""
+(function () {
+  if (window.__GOOD_ETC_YT_ADBLOCK_INSTALLED__) return;
+  window.__GOOD_ETC_YT_ADBLOCK_INSTALLED__ = true;
+  if (typeof window.__GOOD_ETC_ADBLOCK__ === "undefined") {
+    window.__GOOD_ETC_ADBLOCK__ = true;
+  }
+
+  const host = (window.location && window.location.hostname || "").toLowerCase();
+  const isYouTube =
+    host === "youtube.com" ||
+    host.endsWith(".youtube.com") ||
+    host === "youtube-nocookie.com" ||
+    host.endsWith(".youtube-nocookie.com");
+  if (!isYouTube) return;
+
+  const STYLE_ID = "goodetc-yt-adblock-style";
+  const COSMETIC_CSS = `
+    ytd-ad-slot-renderer,
+    ytd-in-feed-ad-layout-renderer,
+    ytd-promoted-sparkles-web-renderer,
+    ytd-promoted-sparkles-text-search-renderer,
+    ytd-promoted-video-renderer,
+    ytd-display-ad-renderer,
+    ytd-banner-promo-renderer,
+    ytd-banner-promo-renderer-background,
+    ytd-companion-slot-renderer,
+    ytd-player-legacy-desktop-watch-ads-renderer,
+    ytd-action-companion-ad-renderer,
+    ytd-merch-shelf-renderer,
+    ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
+    ytd-reel-video-renderer:has(ytd-ad-slot-renderer),
+    #masthead-ad,
+    #player-ads,
+    #offer-module,
+    .ytp-ad-module,
+    .ytp-ad-overlay-container,
+    .ytp-ad-message-container,
+    .ytp-ad-image-overlay,
+    .ytp-ad-text-overlay,
+    .ytd-mealbar-promo-renderer,
+    yt-mealbar-promo-renderer,
+    tp-yt-paper-dialog:has(ytd-enforcement-message-view-model),
+    ytd-enforcement-message-view-model {
+      display: none !important;
+      visibility: hidden !important;
+    }
+  `;
+
+  function syncStyle() {
+    const enabled = window.__GOOD_ETC_ADBLOCK__ !== false;
+    let styleEl = document.getElementById(STYLE_ID);
+    if (enabled) {
+      if (!styleEl && (document.head || document.documentElement)) {
+        styleEl = document.createElement("style");
+        styleEl.id = STYLE_ID;
+        styleEl.textContent = COSMETIC_CSS;
+        (document.head || document.documentElement).appendChild(styleEl);
+      }
+    } else if (styleEl) {
+      styleEl.remove();
+    }
+  }
+
+  function stripYouTubeAdFields(obj) {
+    if (!obj || typeof obj !== "object") return obj;
+    try {
+      delete obj.adPlacements;
+      delete obj.playerAds;
+      delete obj.adSlots;
+      delete obj.adBreakHeartbeatParams;
+      if (obj.auxiliaryUi && obj.auxiliaryUi.messageRenderers && obj.auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel) {
+        delete obj.auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel;
+      }
+    } catch (_e) {}
+    return obj;
+  }
+
+  // Layer 2: Strip ad payloads from YouTube API responses (fetch)
+  const origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function (input, init) {
+      const p = origFetch.apply(this, arguments);
+      if (window.__GOOD_ETC_ADBLOCK__ === false) return p;
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (!/\/youtubei\/v1\/(player|next|browse|search)/i.test(url)) return p;
+      return p.then(function (resp) {
+        try {
+          const ct = (resp.headers && resp.headers.get("content-type")) || "";
+          if (!ct.includes("application/json")) return resp;
+          return resp.clone().json().then(function (data) {
+            stripYouTubeAdFields(data);
+            const headers = new Headers(resp.headers);
+            headers.delete("content-length");
+            return new Response(JSON.stringify(data), {
+              status: resp.status,
+              statusText: resp.statusText,
+              headers: headers,
+            });
+          }).catch(function () { return resp; });
+        } catch (_e) {
+          return resp;
+        }
+      });
+    };
+  }
+
+  // Strip initial player response if already defined
+  try {
+    if (window.ytInitialPlayerResponse) {
+      stripYouTubeAdFields(window.ytInitialPlayerResponse);
+    }
+  } catch (_e) {}
+
+  // Layer 3: Auto-skip / fast-forward in-player video ads & restore audio/speed
+  let adWasActive = false;
+  let savedMuted = false;
+  let savedRate = 1.0;
+
+  function sweepAds() {
+    syncStyle();
+    if (window.__GOOD_ETC_ADBLOCK__ === false) {
+      if (adWasActive) {
+        const v = document.querySelector("video.html5-main-video");
+        if (v) {
+          v.muted = savedMuted;
+          v.playbackRate = savedRate || 1.0;
+        }
+        adWasActive = false;
+      }
+      return;
+    }
+
+    // Dismiss YouTube anti-adblock enforcement popup if present
+    const enforce = document.querySelector("ytd-enforcement-message-view-model");
+    if (enforce) {
+      const dlg = enforce.closest("tp-yt-paper-dialog") || enforce;
+      try { dlg.remove(); } catch (_e) {}
+      const backdrop = document.querySelector("tp-yt-iron-overlay-backdrop");
+      if (backdrop) {
+        try { backdrop.remove(); } catch (_e) {}
+      }
+      const vPlay = document.querySelector("video.html5-main-video");
+      if (vPlay && vPlay.paused) {
+        try { vPlay.play().catch(function () {}); } catch (_e) {}
+      }
+    }
+
+    const player = document.querySelector("#movie_player");
+    const video = document.querySelector("video.html5-main-video");
+    const isAdShowing = !!(
+      player &&
+      (player.classList.contains("ad-showing") ||
+        player.classList.contains("ad-interrupting") ||
+        document.querySelector(".ytp-ad-player-overlay, .ytp-ad-player-overlay-layout"))
+    );
+
+    if (isAdShowing) {
+      if (!adWasActive && video) {
+        adWasActive = true;
+        savedMuted = !!video.muted;
+        savedRate = video.playbackRate && video.playbackRate <= 4 ? video.playbackRate : 1.0;
+      }
+      const skipSelectors = [
+        ".ytp-skip-ad-button",
+        ".ytp-ad-skip-button",
+        ".ytp-ad-skip-button-modern",
+        ".ytp-ad-skip-button-slot button",
+        "button.ytp-ad-overlay-close-button",
+      ];
+      for (let i = 0; i < skipSelectors.length; i++) {
+        const btn = document.querySelector(skipSelectors[i]);
+        if (btn && btn.offsetParent !== null) {
+          try { btn.click(); } catch (_e) {}
+        }
+      }
+      if (video) {
+        try { video.muted = true; } catch (_e) {}
+        if (Number.isFinite(video.duration) && video.duration > 0.2 && video.currentTime < video.duration - 0.1) {
+          try { video.currentTime = Math.max(0, video.duration - 0.05); } catch (_e) {}
+        }
+        try { video.playbackRate = 16; } catch (_e) {}
+      }
+    } else if (adWasActive) {
+      adWasActive = false;
+      if (video) {
+        try {
+          video.muted = savedMuted;
+          video.playbackRate = savedRate || 1.0;
+        } catch (_e) {}
+      }
+    }
+  }
+
+  window.__goodEtcSyncAdblock = sweepAds;
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", sweepAds, { once: true });
+  } else {
+    sweepAds();
+  }
+  setInterval(sweepAds, 250);
+})();
+"""
 
 DISALLOWED_REDIRECT_SCHEMES: frozenset[str] = frozenset(
     {"vbscript", "ms-msdt", "search-ms", "ms-officecmd", "javascript"}
@@ -284,11 +512,28 @@ def is_local_or_private_host(host: str) -> bool:
     return False
 
 
+def is_youtube_ad_request(url: str) -> bool:
+    """Return True for YouTube first-party ad/tracking endpoints while preserving playback."""
+    try:
+        parsed = urlparse(str(url or ""))
+    except Exception:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in YOUTUBE_HOSTS and not host.endswith(".youtube.com"):
+        return False
+    path_and_query = (parsed.path or "").lower()
+    if parsed.query:
+        path_and_query = f"{path_and_query}?{parsed.query.lower()}"
+    return any(path_and_query.startswith(prefix) for prefix in YOUTUBE_AD_PATH_PREFIXES)
+
+
 def is_blocked_resource(url: str, page_host: str = "") -> bool:
     """Return True if a sub-resource URL matches the lightweight ad/tracker list."""
     host = _extract_host(url)
     if not host or is_local_or_private_host(host):
         return False
+    if is_youtube_ad_request(url):
+        return True
     if page_host and host == page_host.lower():
         return False
     return _host_matches_domain_set(host, AD_TRACKER_DOMAINS)
@@ -881,13 +1126,28 @@ def parse_hls_segments(playlist_text: str, base_url: str) -> list[str]:
     return segments
 
 
-def _http_open_media(url: str, referer: str = "", timeout: int = 25) -> Any:
+def _build_ssl_context() -> Any:
+    import ssl
+
+    try:
+        import certifi  # type: ignore
+
+        cafile = certifi.where()
+        if cafile and os.path.isfile(cafile):
+            return ssl.create_default_context(cafile=cafile)
+    except Exception:
+        pass
+    return ssl.create_default_context()
+
+
+def _http_open_media(url: str, referer: str = "", timeout: int = 30) -> Any:
     from urllib.request import Request, urlopen
 
     headers = {"User-Agent": BROWSER_UA}
     if referer:
         headers["Referer"] = referer
-    return urlopen(Request(url, headers=headers), timeout=timeout)
+    ctx = _build_ssl_context()
+    return urlopen(Request(url, headers=headers), timeout=timeout, context=ctx)
 
 
 def download_direct_media(
@@ -895,30 +1155,36 @@ def download_direct_media(
     dest_path: Path,
     *,
     referer: str = "",
+    timeout: int = 45,
     on_status: Optional[Callable[[str], None]] = None,
 ) -> Path:
     """Download a direct video/audio URL with Referer/User-Agent headers."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest_path.with_suffix(dest_path.suffix + ".part")
-    with _http_open_media(url, referer=referer) as resp, tmp.open("wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        last_report = 0.0
-        while True:
-            chunk = resp.read(131072)
-            if not chunk:
-                break
-            out.write(chunk)
-            done += len(chunk)
-            now = time.monotonic()
-            if on_status and (now - last_report) >= 0.25:
-                last_report = now
-                if total > 0:
-                    pct = min(100, int(done * 100 / total))
-                    on_status(f"다운로드 중... {pct}% ({done / (1024 * 1024):.1f} MB)")
-                else:
-                    on_status(f"다운로드 중... {done / (1024 * 1024):.1f} MB")
-    os.replace(tmp, dest_path)
+    try:
+        with _http_open_media(url, referer=referer, timeout=timeout) as resp, tmp.open("wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            last_report = 0.0
+            while True:
+                chunk = resp.read(131072)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                now = time.monotonic()
+                if on_status and (now - last_report) >= 0.25:
+                    last_report = now
+                    if total > 0:
+                        pct = min(100, int(done * 100 / total))
+                        on_status(f"다운로드 중... {pct}% ({done / (1024 * 1024):.1f} MB)")
+                    else:
+                        on_status(f"다운로드 중... {done / (1024 * 1024):.1f} MB")
+        os.replace(tmp, dest_path)
+    except Exception:
+        with contextlib.suppress(Exception):
+            tmp.unlink(missing_ok=True)
+        raise
     return dest_path
 
 
@@ -960,7 +1226,7 @@ def download_hls_media(
             with _http_open_media(seg_url, referer=referer) as sresp:
                 out.write(sresp.read())
 
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = find_ffmpeg_binary()
     if ffmpeg:
         mp4_path = dest_path.with_suffix(".mp4")
         if on_status:
@@ -982,20 +1248,354 @@ def download_hls_media(
     return dest_path
 
 
+def _append_launcher_log(message: str, *, error: bool = False) -> None:
+    try:
+        log_path = _default_profile_dir().parent / "launcher.log"
+        level = "ERROR" if error else "INFO"
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [{level}] {message}\n")
+    except Exception:
+        pass
+
+
+def _remove_zone_identifier(path: Path) -> None:
+    if os.name != "nt":
+        return
+    ads = f"{path}:Zone.Identifier"
+    with contextlib.suppress(Exception):
+        if os.path.exists(ads):
+            os.remove(ads)
+
+
 def ensure_ytdlp_binary(on_status: Optional[Callable[[str], None]] = None) -> Path:
     """Locate system yt-dlp or download official yt-dlp.exe into %APPDATA%\\GoodETC\\bin."""
     import shutil
+    import subprocess
 
     sys_bin = shutil.which("yt-dlp")
     if sys_bin:
         return Path(sys_bin)
     local_bin = _default_profile_dir().parent / "bin" / "yt-dlp.exe"
     if local_bin.is_file() and local_bin.stat().st_size > 1_000_000:
+        _remove_zone_identifier(local_bin)
         return local_bin
+
+    local_bin.parent.mkdir(parents=True, exist_ok=True)
+    tmp_bin = local_bin.with_suffix(".exe.part")
+    errors: list[str] = []
+
     if on_status:
         on_status("최초 1회 yt-dlp 공식 엔진 준비 중...")
-    download_direct_media(YTDLP_RELEASE_URL, local_bin, on_status=on_status)
-    return local_bin
+
+    # 1. Python urllib with certifi CA bundle
+    try:
+        download_direct_media(
+            YTDLP_RELEASE_URL,
+            local_bin,
+            timeout=90,
+            on_status=on_status,
+        )
+    except Exception as exc:
+        errors.append(f"urllib: {exc}")
+        _append_launcher_log(f"yt-dlp urllib download failed: {exc}", error=True)
+
+    # 2. Fallback: Windows built-in curl.exe (uses Windows Schannel/system proxy)
+    if not (local_bin.is_file() and local_bin.stat().st_size > 1_000_000):
+        curl_exe = shutil.which("curl.exe") or shutil.which("curl")
+        if curl_exe:
+            if on_status:
+                on_status("yt-dlp 엔진 다운로드 재시도 중... (curl)")
+            try:
+                with contextlib.suppress(Exception):
+                    tmp_bin.unlink(missing_ok=True)
+                res = subprocess.run(
+                    [
+                        curl_exe,
+                        "-fL",
+                        "--retry",
+                        "2",
+                        "--connect-timeout",
+                        "20",
+                        "-A",
+                        BROWSER_UA,
+                        "-o",
+                        str(tmp_bin),
+                        YTDLP_RELEASE_URL,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=120,
+                    creationflags=0x08000000 if os.name == "nt" else 0,
+                )
+                if res.returncode == 0 and tmp_bin.is_file() and tmp_bin.stat().st_size > 1_000_000:
+                    os.replace(tmp_bin, local_bin)
+                else:
+                    errors.append(f"curl(rc={res.returncode}): {(res.stderr or '').strip()[:120]}")
+            except Exception as exc:
+                errors.append(f"curl: {exc}")
+
+    # 3. Fallback: PowerShell Invoke-WebRequest
+    if not (local_bin.is_file() and local_bin.stat().st_size > 1_000_000) and os.name == "nt":
+        if on_status:
+            on_status("yt-dlp 엔진 다운로드 재시도 중... (PowerShell)")
+        try:
+            with contextlib.suppress(Exception):
+                tmp_bin.unlink(missing_ok=True)
+            ps_cmd = (
+                "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
+                f"Invoke-WebRequest -Uri '{YTDLP_RELEASE_URL}' -OutFile '{tmp_bin}' -UseBasicParsing"
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                creationflags=0x08000000,
+            )
+            if res.returncode == 0 and tmp_bin.is_file() and tmp_bin.stat().st_size > 1_000_000:
+                os.replace(tmp_bin, local_bin)
+            else:
+                errors.append(f"powershell(rc={res.returncode}): {(res.stderr or '').strip()[:120]}")
+        except Exception as exc:
+            errors.append(f"powershell: {exc}")
+
+    with contextlib.suppress(Exception):
+        tmp_bin.unlink(missing_ok=True)
+
+    if local_bin.is_file() and local_bin.stat().st_size > 1_000_000:
+        _remove_zone_identifier(local_bin)
+        return local_bin
+
+    detail = " | ".join(errors) or "다운로드된 파일이 유효하지 않습니다."
+    _append_launcher_log(f"ensure_ytdlp_binary failed: {detail}", error=True)
+    raise RuntimeError(f"yt-dlp 엔진 자동 다운로드 실패 ({detail[:160]})")
+
+
+def format_netscape_cookies(cookies: list[dict[str, Any]]) -> str:
+    """Convert a list of cookie dicts into Netscape cookies.txt format for yt-dlp."""
+    lines = ["# Netscape HTTP Cookie File", "# Generated by Good ETC Browser"]
+    for c in cookies:
+        domain = str(c.get("domain") or "").strip()
+        name = str(c.get("name") or "").strip()
+        value = str(c.get("value") or "")
+        if not domain or not name:
+            continue
+        include_sub = "TRUE" if domain.startswith(".") else "FALSE"
+        path = str(c.get("path") or "/") or "/"
+        secure = "TRUE" if c.get("secure") else "FALSE"
+        try:
+            expires = max(0, int(float(c.get("expires") or 0)))
+        except Exception:
+            expires = 0
+        lines.append(f"{domain}\t{include_sub}\t{path}\t{secure}\t{expires}\t{name}\t{value}")
+    return "\n".join(lines) + "\n"
+
+
+def find_ffmpeg_binary() -> Optional[str]:
+    """Locate bundled ffmpeg.exe first, then local/system PATH/AppData ffmpeg."""
+    import shutil
+
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "bin" / "ffmpeg.exe")
+        candidates.append(Path(meipass) / "ffmpeg.exe")
+    try:
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "bin" / "ffmpeg.exe")
+        candidates.append(exe_dir / "_internal" / "bin" / "ffmpeg.exe")
+    except Exception:
+        pass
+    candidates.append(Path(__file__).resolve().parent / "bin" / "ffmpeg.exe")
+    candidates.append(_default_profile_dir().parent / "bin" / "ffmpeg.exe")
+
+    for path in candidates:
+        if path.is_file() and path.stat().st_size > 1_000_000:
+            _remove_zone_identifier(path)
+            return str(path)
+
+    sys_ffmpeg = shutil.which("ffmpeg")
+    if sys_ffmpeg:
+        return sys_ffmpeg
+    return None
+
+
+def detect_js_runtime() -> Optional[str]:
+    """Return available JS runtime name ('deno' or 'node') for yt-dlp YouTube EJS solving."""
+    import shutil
+
+    if shutil.which("deno"):
+        return "deno"
+    if shutil.which("node"):
+        return "node"
+    return None
+
+
+def build_ytdlp_command(
+    ytdlp_bin: Path | str,
+    page_url: str,
+    out_tpl: str,
+    *,
+    ffmpeg_path: Optional[str] = None,
+    js_runtime: Optional[str] = None,
+    cookies_file: Optional[Path | str] = None,
+    referer: str = "",
+    fallback_mode: bool = False,
+    format_spec: Optional[str] = None,
+    audio_only: bool = False,
+) -> list[str]:
+    """Build a resilient yt-dlp CLI command adapted to available tools and site type."""
+    host = _extract_host(page_url)
+    is_youtube = host in YOUTUBE_HOSTS or host.endswith(".youtube.com") or host == "youtu.be"
+
+    cmd: list[str] = [
+        str(ytdlp_bin),
+        "--no-playlist",
+        "--newline",
+        "--user-agent",
+        BROWSER_UA,
+    ]
+    if referer:
+        cmd.extend(["--referer", referer])
+    if cookies_file:
+        cmd.extend(["--cookies", str(cookies_file)])
+    if js_runtime:
+        cmd.extend(["--js-runtimes", js_runtime])
+
+    use_ffmpeg = bool(ffmpeg_path) and not fallback_mode
+    if fallback_mode:
+        cmd.append("--no-check-certificates")
+        if is_youtube:
+            cmd.extend(["--extractor-args", "youtube:player_client=android,web"])
+        fmt = "ba[ext=m4a]/ba/b/best" if audio_only else "b[ext=mp4]/b/best"
+    elif format_spec:
+        fmt = format_spec
+    elif audio_only:
+        fmt = "ba[ext=m4a]/ba/bestaudio/best"
+    elif use_ffmpeg:
+        fmt = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
+    else:
+        fmt = "b[ext=mp4]/b/best"
+
+    cmd.extend(["-f", fmt])
+    if use_ffmpeg and not audio_only:
+        cmd.extend(["--ffmpeg-location", str(ffmpeg_path), "--merge-output-format", "mp4"])
+    elif use_ffmpeg and audio_only:
+        cmd.extend(["--ffmpeg-location", str(ffmpeg_path)])
+    cmd.extend(["-o", out_tpl, page_url])
+    return cmd
+
+
+def parse_ytdlp_metadata(
+    info: dict[str, Any],
+    *,
+    ffmpeg_available: bool = False,
+) -> dict[str, Any]:
+    """Normalize yt-dlp --dump-single-json output into clean UI card metadata and quality options."""
+    if not isinstance(info, dict):
+        return {}
+    title = str(info.get("title") or "").strip()
+    if not title:
+        return {}
+    duration = int(info.get("duration") or 0)
+    if duration >= 3600:
+        dur_text = f"{duration // 3600}:{(duration % 3600) // 60:02d}:{duration % 60:02d}"
+    elif duration > 0:
+        dur_text = f"{duration // 60}:{duration % 60:02d}"
+    else:
+        dur_text = ""
+
+    raw_formats = info.get("formats") or []
+    heights: set[int] = set()
+    for f in raw_formats:
+        if not isinstance(f, dict):
+            continue
+        vcodec = str(f.get("vcodec") or "none")
+        acodec = str(f.get("acodec") or "none")
+        h = int(f.get("height") or 0)
+        if vcodec == "none" or h < 240:
+            continue
+        if ffmpeg_available or acodec != "none":
+            heights.add(h)
+
+    qualities: list[dict[str, Any]] = [
+        {
+            "id": "best",
+            "label": "최고 화질 (자동)",
+            "format_spec": "",
+            "audio_only": False,
+        }
+    ]
+    for h in sorted(heights, reverse=True):
+        if h not in (2160, 1440, 1080, 720, 480, 360) and len(qualities) >= 4:
+            continue
+        if ffmpeg_available:
+            fspec = f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/b[height<={h}][ext=mp4]/bv*[height<={h}]+ba/b[height<={h}]/best"
+        else:
+            fspec = f"b[height<={h}][ext=mp4]/b[height<={h}]/b[ext=mp4]/b/best"
+        qualities.append(
+            {
+                "id": f"{h}p",
+                "label": f"{h}p MP4",
+                "format_spec": fspec,
+                "audio_only": False,
+            }
+        )
+        if len(qualities) >= 5:
+            break
+
+    qualities.append(
+        {
+            "id": "audio",
+            "label": "음원만 (M4A)",
+            "format_spec": "ba[ext=m4a]/ba/bestaudio/best",
+            "audio_only": True,
+        }
+    )
+
+    return {
+        "source": "ytdlp",
+        "kind": str(info.get("extractor_key") or info.get("extractor") or "VIDEO").upper(),
+        "title": title,
+        "uploader": str(info.get("uploader") or info.get("channel") or "").strip(),
+        "duration": dur_text,
+        "thumbnail": str(info.get("thumbnail") or "").strip(),
+        "url": str(info.get("webpage_url") or info.get("original_url") or "").strip(),
+        "qualities": qualities,
+    }
+
+
+def parse_ytdlp_progress(line: str) -> Optional[dict[str, Any]]:
+    """Parse percentage/speed/eta from a yt-dlp [download] progress line."""
+    if not line or "[download]" not in line:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)%", line)
+    if not m:
+        return None
+    pct = max(0.0, min(100.0, float(m.group(1))))
+    return {"percent": pct, "text": line.strip()[:100]}
+
+
+def summarize_ytdlp_error(output_lines: list[str], rc: int) -> str:
+    """Extract the most informative yt-dlp error line and attach an actionable Korean hint."""
+    err_lines = [ln.strip() for ln in output_lines if "ERROR:" in ln]
+    raw = err_lines[-1] if err_lines else (output_lines[-1].strip() if output_lines else f"exit {rc}")
+    low = raw.lower()
+    if "sign in to confirm" in low or "not a bot" in low:
+        return "유튜브 봇 확인 차단 — 브라우저에서 유튜브 로그인 후 다시 시도해 주세요."
+    if "login required" in low or "cookies" in low or "private" in low or "age" in low:
+        return f"로그인/권한 필요 영상입니다 (브라우저 로그인 후 재시도): {raw[:80]}"
+    if "unsupported url" in low:
+        return "지원하지 않는 영상 페이지 주소입니다 (영상 재생 후 [새로 스캔] 사용)."
+    if "requested format is not available" in low:
+        return "요청한 화질 포맷을 찾지 못했습니다 (자동 재시도 실패)."
+    if "ssl" in low or "certificate" in low or "timed out" in low or "urlopen" in low:
+        return f"네트워크/SSL 차단 오류: {raw[:85]}"
+    return raw[:110]
 
 
 # =========================================================================
@@ -2582,14 +3182,22 @@ def run_browser_host(
                     core.WebMessageReceived += (
                         lambda s, ev, _t=tab: self._on_home_web_message(ev)
                     )
-                elif not tab.incognito:
+                else:
                     try:
-                        core.AddScriptToExecuteOnDocumentCreatedAsync(PASSWORD_BRIDGE_JS)
+                        ad_flag = "true" if self._adblock_on else "false"
+                        core.AddScriptToExecuteOnDocumentCreatedAsync(
+                            f"window.__GOOD_ETC_ADBLOCK__ = {ad_flag};\n{YOUTUBE_ADBLOCK_JS}"
+                        )
                     except Exception:
                         pass
-                    core.WebMessageReceived += (
-                        lambda s, ev, _t=tab: self._on_web_tab_message(_t, ev)
-                    )
+                    if not tab.incognito:
+                        try:
+                            core.AddScriptToExecuteOnDocumentCreatedAsync(PASSWORD_BRIDGE_JS)
+                        except Exception:
+                            pass
+                        core.WebMessageReceived += (
+                            lambda s, ev, _t=tab: self._on_web_tab_message(_t, ev)
+                        )
 
                 if tab.url and tab.url != "about:blank":
                     try:
@@ -4659,10 +5267,21 @@ def run_browser_host(
         def _toggle_adblock(self) -> None:
             self._adblock_on = not self._adblock_on
             self._sync_nav_buttons()
+            ad_flag = "true" if self._adblock_on else "false"
+            sync_js = (
+                f"window.__GOOD_ETC_ADBLOCK__ = {ad_flag};"
+                "if (typeof window.__goodEtcSyncAdblock === 'function') window.__goodEtcSyncAdblock();"
+            )
+            for t in self._tabs:
+                if not t.pinned and t.core:
+                    try:
+                        t.core.ExecuteScriptAsync(sync_js)
+                    except Exception:
+                        pass
             self._show_toast(
-                "광고·트래커·강제 리다이렉트 차단 ON"
+                "유튜브·광고·트래커·강제 리다이렉트 차단 ON"
                 if self._adblock_on
-                else "광고·트래커 차단 OFF"
+                else "유튜브·광고·트래커 차단 OFF"
             )
 
         def _open_incognito_tab(self) -> None:
@@ -5387,122 +6006,61 @@ def run_browser_host(
             _layout_wall()
             wall.Show(self)
 
+        def _resolve_media_studio_html(self) -> str:
+            candidates = []
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(Path(meipass) / "pylauncher" / "assets" / "media_studio.html")
+            candidates.append(Path(__file__).resolve().parent / "assets" / "media_studio.html")
+            for path in candidates:
+                if path.is_file():
+                    return path.read_text(encoding="utf-8")
+            return "<html><body style='background:#0b1222;color:#f1f5f9;font-family:sans-serif;padding:24px'>media_studio.html not found</body></html>"
+
         def _open_media_downloader(self) -> None:
             tab = self._active_tab()
             if not tab or tab.pinned:
-                self._show_toast("웹 페이지 탭에서 영상 다운로더를 실행해 주세요.")
+                self._show_toast("웹 페이지 탭에서 영상 스튜디오를 실행해 주세요.")
+                return
+            if not self._env:
+                self._show_toast("브라우저 엔진 초기화 후 다시 시도해 주세요.")
                 return
 
             dlg = Form()
-            dlg.Text = "Good ETC 웹 영상 제어 (PIP · 4배속 · 다운로드)"
-            dlg.Width = 640
-            dlg.Height = 492
+            dlg.Text = "Good ETC 미디어 스튜디오 (PIP · 배속 · 자동 영상 추출)"
+            dlg.Width = 700
+            dlg.Height = 560
             dlg.StartPosition = FormStartPosition.CenterParent
-            dlg.FormBorderStyle = FormBorderStyle.FixedDialog
-            dlg.MaximizeBox = False
-            dlg.MinimizeBox = False
             dlg.BackColor = rgb("nav_bg", self._theme)
             dlg.ForeColor = rgb("text", self._theme)
+            try:
+                if self.Icon is not None:
+                    dlg.Icon = self.Icon
+            except Exception:
+                pass
             _apply_windows_dark_titlebar(_hwnd_int(dlg), self._theme == "dark")
 
-            page_lbl = Label()
-            page_lbl.Text = f"현재 페이지: {tab.url or ''}"
-            page_lbl.Location = Point(16, 12)
-            page_lbl.Size = Size(595, 22)
-            page_lbl.Font = self._font_small
-            page_lbl.ForeColor = rgb("text_muted", self._theme)
-            dlg.Controls.Add(page_lbl)
+            wv = WebView2()
+            wv.Dock = DockStyle.Fill
+            dlg.Controls.Add(wv)
 
-            # Quick Media Playback Controls: PIP + 0.5x~4.0x Speed
-            btn_pip = Button()
-            btn_pip.Text = "📺 PIP 작은 창 띄우기"
-            btn_pip.Location = Point(16, 38)
-            btn_pip.Size = Size(160, 30)
-            btn_pip.Font = self._font_small
-            btn_pip.BackColor = rgb("tab_active", self._theme)
-            btn_pip.ForeColor = rgb("text", self._theme)
-            btn_pip.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+            state: dict[str, Any] = {
+                "ready": False,
+                "busy": False,
+                "scanning": False,
+                "last_url": "",
+                "last_direct_count": -1,
+                "ytdlp_item": None,
+                "direct_items": list(tab.media_items),
+            }
 
-            def _trigger_pip(_s: Any, _e: Any) -> None:
-                if not tab.core:
-                    return
-                tab.core.ExecuteScriptAsync(
-                    "(() => { const v = document.querySelector('video'); "
-                    "if (!v) return; if (document.pictureInPictureElement) document.exitPictureInPicture(); "
-                    "else if (v.requestPictureInPicture) v.requestPictureInPicture(); })()"
-                )
-                self._show_toast("📺 영상 PIP 모드 전환")
-
-            btn_pip.Click += _trigger_pip
-            dlg.Controls.Add(btn_pip)
-
-            lbl_spd = Label()
-            lbl_spd.Text = "재생 배속:"
-            lbl_spd.Location = Point(192, 44)
-            lbl_spd.Size = Size(64, 22)
-            lbl_spd.Font = self._font_small
-            lbl_spd.ForeColor = rgb("text_muted", self._theme)
-            dlg.Controls.Add(lbl_spd)
-
-            cmb_spd = ComboBox()
-            cmb_spd.DropDownStyle = ComboBoxStyle.DropDownList
-            cmb_spd.Location = Point(260, 41)
-            cmb_spd.Size = Size(82, 26)
-            cmb_spd.Font = self._font_small
-            for spd_str in ("0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x", "2.5x", "3.0x", "4.0x"):
-                cmb_spd.Items.Add(spd_str)
-            cmb_spd.SelectedIndex = 2
-            dlg.Controls.Add(cmb_spd)
-
-            btn_spd = Button()
-            btn_spd.Text = "배속 적용"
-            btn_spd.Location = Point(348, 38)
-            btn_spd.Size = Size(82, 30)
-            btn_spd.Font = self._font_small
-            btn_spd.BackColor = rgb("accent_soft", self._theme)
-            btn_spd.ForeColor = rgb("accent", self._theme)
-            btn_spd.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
-
-            def _apply_speed(_s: Any, _e: Any) -> None:
-                if not tab.core:
-                    return
-                sel = str(cmb_spd.SelectedItem or "1.0x").replace("x", "")
-                try:
-                    rate = max(0.25, min(4.0, float(sel)))
-                except Exception:
-                    rate = 1.0
-                tab.core.ExecuteScriptAsync(
-                    f"document.querySelectorAll('video,audio').forEach(m => {{ m.playbackRate = {rate}; }});"
-                )
-                self._show_toast(f"🎬 영상 재생 배속 {rate}x 적용")
-
-            btn_spd.Click += _apply_speed
-            dlg.Controls.Add(btn_spd)
-
-            lb = ListBox()
-            lb.Location = Point(16, 78)
-            lb.Size = Size(595, 240)
-            lb.Font = self._font_tab
-            lb.BackColor = rgb("omni_bg", self._theme)
-            lb.ForeColor = rgb("text", self._theme)
-            lb.BorderStyle = BorderStyle.FixedSingle
-            dlg.Controls.Add(lb)
-
-            status_lbl = Label()
-            status_lbl.Text = "감지된 영상을 선택해 다운로드하거나, 유튜브/SNS 페이지는 [페이지 영상 추출]을 누르세요."
-            status_lbl.Location = Point(16, 326)
-            status_lbl.Size = Size(595, 36)
-            status_lbl.Font = self._font_small
-            status_lbl.ForeColor = rgb("accent", self._theme)
-            dlg.Controls.Add(status_lbl)
-
-            state: dict[str, Any] = {"items": [], "busy": False}
-
-            def _set_status(msg: str) -> None:
+            def _push_ui(payload: dict[str, Any]) -> None:
                 def _apply() -> None:
                     try:
-                        if not dlg.IsDisposed:
-                            status_lbl.Text = msg
+                        if not state["ready"] or dlg.IsDisposed or not wv.CoreWebView2:
+                            return
+                        js = f"window.__mediaStudioUpdate && window.__mediaStudioUpdate({json.dumps(payload, ensure_ascii=False)});"
+                        wv.CoreWebView2.ExecuteScriptAsync(js)
                     except Exception:
                         pass
 
@@ -5512,200 +6070,466 @@ def run_browser_host(
                 except Exception:
                     pass
 
-            def _refresh_list() -> None:
-                lb.Items.Clear()
-                state["items"] = list(tab.media_items)
-                if not state["items"]:
-                    lb.Items.Add(
-                        "(자동 감지된 직접 영상이 없습니다 — 영상을 재생한 뒤 [새로 스캔] 또는 [페이지 영상 추출]을 사용하세요)"
-                    )
-                else:
-                    for item in state["items"]:
-                        short_u = item["url"]
-                        if len(short_u) > 74:
-                            short_u = short_u[:71] + "..."
-                        lb.Items.Add(f"[{item['kind']}]  {item.get('name', '')}  —  {short_u}")
-                self._sync_nav_buttons()
+            def _set_status(msg: str, *, kind: str = "", progress: Any = None) -> None:
+                payload: dict[str, Any] = {"status": msg, "statusKind": kind}
+                if progress is not None:
+                    payload["progress"] = progress
+                _push_ui(payload)
 
-            def _scan_dom(_s: Any = None, _e: Any = None) -> None:
-                if not tab.core:
-                    _refresh_list()
-                    return
+            def _export_tab_cookies_async(target_url: str) -> Optional[Path]:
+                """Export current WebView2 tab cookies to a temporary Netscape file (skipped in Incognito)."""
+                if tab.incognito or not tab.core:
+                    return None
+                done_ev = threading.Event()
+                collected: list[dict[str, Any]] = []
+
+                def _fetch_on_ui() -> None:
+                    try:
+                        cm = getattr(tab.core, "CookieManager", None)
+                        if cm is None:
+                            done_ev.set()
+                            return
+                        task = cm.GetCookiesAsync(target_url)
+                        awaiter = task.GetAwaiter()
+
+                        def _on_cookies_ready() -> None:
+                            try:
+                                raw_list = awaiter.GetResult()
+                                if raw_list is not None:
+                                    for ck in raw_list:
+                                        try:
+                                            exp_val = 0
+                                            exp_obj = getattr(ck, "Expires", None)
+                                            if exp_obj is not None:
+                                                try:
+                                                    from System import DateTimeOffset  # type: ignore
+
+                                                    exp_val = int(DateTimeOffset(exp_obj).ToUnixTimeSeconds())
+                                                except Exception:
+                                                    exp_val = 0
+                                            collected.append(
+                                                {
+                                                    "domain": str(getattr(ck, "Domain", "") or ""),
+                                                    "path": str(getattr(ck, "Path", "/") or "/"),
+                                                    "secure": bool(getattr(ck, "IsSecure", False)),
+                                                    "expires": max(0, exp_val),
+                                                    "name": str(getattr(ck, "Name", "") or ""),
+                                                    "value": str(getattr(ck, "Value", "") or ""),
+                                                }
+                                            )
+                                        except Exception:
+                                            pass
+                            except Exception:
+                                pass
+                            finally:
+                                done_ev.set()
+
+                        awaiter.OnCompleted(System.Action(_on_cookies_ready))
+                    except Exception:
+                        done_ev.set()
+
                 try:
-                    task = tab.core.ExecuteScriptAsync(DOM_MEDIA_SCAN_JS)
-                    awaiter = task.GetAwaiter()
-
-                    def _on_done() -> None:
-                        try:
-                            raw_res = str(awaiter.GetResult() or "")
-                            parsed = json.loads(raw_res) if raw_res else []
-                            if isinstance(parsed, list):
-                                for entry in parsed:
-                                    if isinstance(entry, dict) and entry.get("url"):
-                                        u = str(entry["url"])
-                                        k = extract_media_kind(u) or str(entry.get("kind") or "VIDEO")
-                                        self._record_media_item(tab, u, k)
-                        except Exception:
-                            pass
-                        try:
-                            if not dlg.IsDisposed and dlg.IsHandleCreated:
-                                dlg.BeginInvoke(System.Action(_refresh_list))
-                        except Exception:
-                            pass
-
-                    awaiter.OnCompleted(System.Action(_on_done))
+                    if not dlg.IsDisposed and dlg.IsHandleCreated:
+                        dlg.BeginInvoke(System.Action(_fetch_on_ui))
+                        done_ev.wait(timeout=3.0)
                 except Exception:
-                    _refresh_list()
+                    return None
 
-            def _selected() -> Optional[dict[str, str]]:
-                idx = lb.SelectedIndex
-                if 0 <= idx < len(state["items"]):
-                    return state["items"][idx]
-                return None
+                if not collected:
+                    return None
+                try:
+                    import tempfile
 
-            def _download_selected(_s: Any, _e: Any) -> None:
-                if state["busy"]:
+                    fd, tmp_name = tempfile.mkstemp(prefix="goodetc_cookies_", suffix=".txt")
+                    os.close(fd)
+                    cookie_path = Path(tmp_name)
+                    cookie_path.write_text(format_netscape_cookies(collected), encoding="utf-8")
+                    return cookie_path
+                except Exception:
+                    return None
+
+            def _scan_all() -> None:
+                if state["scanning"]:
                     return
-                item = _selected()
-                if not item:
-                    _set_status("먼저 목록에서 다운로드할 영상을 선택해 주세요.")
+                page_url = tab.url or ""
+                state["scanning"] = True
+                state["last_url"] = page_url
+                state["direct_items"] = list(tab.media_items)
+                state["last_direct_count"] = len(state["direct_items"])
+                _push_ui(
+                    {
+                        "theme": self._theme,
+                        "pageTitle": tab.title or "현재 웹 페이지",
+                        "pageUrl": page_url,
+                        "dlDir": str(self._get_download_dir()),
+                        "scanning": True,
+                        "directItems": state["direct_items"],
+                        "status": "현재 페이지의 영상을 자동으로 분석하고 있습니다...",
+                        "statusKind": "",
+                        "progress": -1,
+                    }
+                )
+
+                # 1. DOM media scan (direct mp4/m3u8/audio elements)
+                if tab.core:
+                    try:
+                        task = tab.core.ExecuteScriptAsync(DOM_MEDIA_SCAN_JS)
+                        awaiter = task.GetAwaiter()
+
+                        def _on_dom_done() -> None:
+                            try:
+                                raw_res = str(awaiter.GetResult() or "")
+                                parsed = json.loads(raw_res) if raw_res else []
+                                if isinstance(parsed, list):
+                                    for entry in parsed:
+                                        if isinstance(entry, dict) and entry.get("url"):
+                                            u = str(entry["url"])
+                                            k = extract_media_kind(u) or str(entry.get("kind") or "VIDEO")
+                                            self._record_media_item(tab, u, k)
+                            except Exception:
+                                pass
+                            state["direct_items"] = list(tab.media_items)
+                            _push_ui({"directItems": state["direct_items"]})
+
+                        awaiter.OnCompleted(System.Action(_on_dom_done))
+                    except Exception:
+                        pass
+
+                # 2. Background yt-dlp metadata auto-probe (YouTube / SNS / embedded players)
+                def _probe_worker() -> None:
+                    import shutil
+                    import subprocess
+
+                    cookie_file: Optional[Path] = None
+                    found_item: Optional[dict[str, Any]] = None
+                    try:
+                        if page_url.startswith(("http://", "https://")):
+                            ytdlp_bin = ensure_ytdlp_binary(
+                                on_status=lambda m: _set_status(m)
+                            )
+                            cookie_file = _export_tab_cookies_async(page_url)
+                            js_rt = detect_js_runtime()
+                            ffmpeg_ok = bool(find_ffmpeg_binary())
+
+                            def _probe_once(fallback: bool) -> Optional[dict[str, Any]]:
+                                cmd = [
+                                    str(ytdlp_bin),
+                                    "--dump-single-json",
+                                    "--no-playlist",
+                                    "--no-warnings",
+                                    "--skip-download",
+                                    "--user-agent",
+                                    BROWSER_UA,
+                                    "--referer",
+                                    page_url,
+                                ]
+                                if cookie_file:
+                                    cmd.extend(["--cookies", str(cookie_file)])
+                                if js_rt:
+                                    cmd.extend(["--js-runtimes", js_rt])
+                                if fallback:
+                                    cmd.append("--no-check-certificates")
+                                    host = _extract_host(page_url)
+                                    if host in YOUTUBE_HOSTS or host.endswith(".youtube.com") or host == "youtu.be":
+                                        cmd.extend(["--extractor-args", "youtube:player_client=android,web"])
+                                cmd.append(page_url)
+                                res = subprocess.run(
+                                    cmd,
+                                    capture_output=True,
+                                    text=True,
+                                    encoding="utf-8",
+                                    errors="replace",
+                                    timeout=25,
+                                    creationflags=0x08000000 if os.name == "nt" else 0,
+                                )
+                                if res.returncode == 0 and res.stdout.strip():
+                                    for ln in reversed(res.stdout.splitlines()):
+                                        ln = ln.strip()
+                                        if ln.startswith("{") and ln.endswith("}"):
+                                            data = json.loads(ln)
+                                            meta = parse_ytdlp_metadata(data, ffmpeg_available=ffmpeg_ok)
+                                            if meta:
+                                                return meta
+                                return None
+
+                            found_item = _probe_once(False)
+                            if not found_item:
+                                found_item = _probe_once(True)
+                    except Exception as exc:
+                        _append_launcher_log(f"yt-dlp auto-probe error: {exc}", error=True)
+                    finally:
+                        if cookie_file:
+                            with contextlib.suppress(Exception):
+                                cookie_file.unlink(missing_ok=True)
+                        state["ytdlp_item"] = found_item
+                        state["direct_items"] = list(tab.media_items)
+                        state["scanning"] = False
+                        total = (1 if found_item else 0) + len(state["direct_items"])
+                        _push_ui(
+                            {
+                                "scanning": False,
+                                "ytdlpItem": found_item,
+                                "directItems": state["direct_items"],
+                                "status": (
+                                    f"총 {total}개의 영상을 감지했습니다. 원하는 화질을 선택해 다운로드하세요."
+                                    if total > 0
+                                    else "자동 감지된 영상이 없습니다. 영상을 재생한 뒤 [다시 스캔]을 눌러보세요."
+                                ),
+                                "statusKind": "ok" if total > 0 else "",
+                            }
+                        )
+
+                threading.Thread(target=_probe_worker, daemon=True).start()
+
+            def _download_direct(index: int) -> None:
+                if state["busy"] or index < 0 or index >= len(state["direct_items"]):
                     return
+                item = state["direct_items"][index]
                 state["busy"] = True
+                _push_ui({"busy": True, "progress": 5, "status": "직접 미디어 다운로드 시작...", "statusKind": ""})
                 dl_dir = self._get_download_dir()
                 fname = suggest_media_filename(item["url"], tab.title, item["kind"])
                 dest = dl_dir / fname
 
                 def _worker() -> None:
                     try:
+                        def _on_st(msg: str) -> None:
+                            m = re.search(r"(\d+)%", msg)
+                            pct = int(m.group(1)) if m else None
+                            _set_status(msg, progress=pct)
+
                         if item["kind"] == "HLS":
                             saved = download_hls_media(
                                 item["url"],
                                 dest,
                                 referer=item.get("referer") or tab.url or "",
-                                on_status=_set_status,
+                                on_status=_on_st,
                             )
                         else:
                             saved = download_direct_media(
                                 item["url"],
                                 dest,
                                 referer=item.get("referer") or tab.url or "",
-                                on_status=_set_status,
+                                on_status=_on_st,
                             )
-                        _set_status(f"완료! 저장 위치: {saved}")
+                        _set_status(f"완료! 저장 위치: {saved.name}", kind="ok", progress=100)
                         self.BeginInvoke(
                             System.Action(
                                 lambda: self._show_toast(f"🎬 영상 저장 완료: {saved.name}", 3.5)
                             )
                         )
                     except Exception as exc:
-                        _set_status(f"다운로드 실패: {exc}")
+                        _set_status(f"다운로드 실패: {exc}", kind="error", progress=-1)
                     finally:
                         state["busy"] = False
+                        _push_ui({"busy": False})
 
                 threading.Thread(target=_worker, daemon=True).start()
 
-            def _download_via_ytdlp(_s: Any, _e: Any) -> None:
+            def _download_ytdlp(format_spec: str = "", audio_only: bool = False, label: str = "") -> None:
                 if state["busy"]:
                     return
                 page_url = tab.url or ""
                 if not page_url.startswith(("http://", "https://")):
-                    _set_status("유효한 웹 페이지 주소가 아닙니다.")
+                    _set_status("유효한 웹 페이지 주소가 아닙니다.", kind="error")
                     return
                 state["busy"] = True
                 dl_dir = self._get_download_dir()
+                _push_ui(
+                    {
+                        "busy": True,
+                        "progress": 5,
+                        "status": f"다운로드 준비 중... ({label or '최고 화질'})",
+                        "statusKind": "",
+                    }
+                )
 
-                def _worker() -> None:
+                def _run_ytdlp_once(cmd: list[str]) -> tuple[int, list[str]]:
                     import subprocess
 
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        creationflags=0x08000000 if os.name == "nt" else 0,
+                    )
+                    lines: list[str] = []
+                    if proc.stdout:
+                        for line in proc.stdout:
+                            clean = line.strip()
+                            if clean:
+                                lines.append(clean)
+                                prog = parse_ytdlp_progress(clean)
+                                if prog:
+                                    _set_status(prog["text"], progress=prog["percent"])
+                                elif "[info]" in clean or "[Merger]" in clean:
+                                    _set_status(clean[:95])
+                    return proc.wait(), lines
+
+                def _worker() -> None:
+                    import shutil
+
+                    cookie_file: Optional[Path] = None
                     try:
-                        ytdlp_bin = ensure_ytdlp_binary(on_status=_set_status)
-                        _set_status("페이지 영상 분석 및 최고 화질 다운로드 중... (yt-dlp)")
+                        ytdlp_bin = ensure_ytdlp_binary(on_status=lambda m: _set_status(m))
+                        cookie_file = _export_tab_cookies_async(page_url)
+                        ffmpeg_path = find_ffmpeg_binary()
+                        js_rt = detect_js_runtime()
                         out_tpl = str(dl_dir / "%(title).60s_%(id)s.%(ext)s")
-                        cmd = [
-                            str(ytdlp_bin),
-                            "--no-playlist",
-                            "-f",
-                            "best[ext=mp4]/best",
-                            "-o",
-                            out_tpl,
+
+                        _set_status(f"영상 추출 및 다운로드 중... ({label or '최고 화질'})")
+                        cmd1 = build_ytdlp_command(
+                            ytdlp_bin,
                             page_url,
-                        ]
-                        proc = subprocess.Popen(
-                            cmd,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
-                            creationflags=0x08000000 if os.name == "nt" else 0,
+                            out_tpl,
+                            ffmpeg_path=ffmpeg_path,
+                            js_runtime=js_rt,
+                            cookies_file=cookie_file,
+                            referer=page_url,
+                            fallback_mode=False,
+                            format_spec=format_spec or None,
+                            audio_only=audio_only,
                         )
-                        last_line = ""
-                        if proc.stdout:
-                            for line in proc.stdout:
-                                clean = line.strip()
-                                if clean:
-                                    last_line = clean
-                                    if "[download]" in clean or "[info]" in clean:
-                                        _set_status(clean[:95])
-                        rc = proc.wait()
+                        rc, lines = _run_ytdlp_once(cmd1)
+                        if rc != 0:
+                            _append_launcher_log(
+                                f"yt-dlp 1st attempt failed (rc={rc}): {' | '.join(lines[-4:])}",
+                                error=True,
+                            )
+                            _set_status("호환 모드로 자동 재시도 중... (yt-dlp)")
+                            cmd2 = build_ytdlp_command(
+                                ytdlp_bin,
+                                page_url,
+                                out_tpl,
+                                ffmpeg_path=ffmpeg_path,
+                                js_runtime=js_rt,
+                                cookies_file=cookie_file,
+                                referer=page_url,
+                                fallback_mode=True,
+                                audio_only=audio_only,
+                            )
+                            rc, lines = _run_ytdlp_once(cmd2)
+
                         if rc == 0:
-                            _set_status(f"완료! 저장 폴더: {dl_dir}")
+                            _set_status(f"다운로드 완료! 저장 폴더: {dl_dir}", kind="ok", progress=100)
                             self.BeginInvoke(
                                 System.Action(
                                     lambda: self._show_toast("🎬 페이지 영상 다운로드 완료!", 3.5)
                                 )
                             )
                         else:
-                            _set_status(f"추출 실패: {last_line[:90] or f'exit {rc}'}")
+                            _append_launcher_log(
+                                f"yt-dlp failed for {page_url} (rc={rc}):\n" + "\n".join(lines[-12:]),
+                                error=True,
+                            )
+                            summary = summarize_ytdlp_error(lines, rc)
+                            _set_status(f"추출 실패: {summary}", kind="error", progress=-1)
                     except Exception as exc:
-                        _set_status(f"yt-dlp 오류: {exc}")
+                        _append_launcher_log(
+                            f"yt-dlp exception for {page_url}: {exc}\n{traceback.format_exc()}",
+                            error=True,
+                        )
+                        _set_status(f"yt-dlp 오류: {exc}", kind="error", progress=-1)
                     finally:
+                        if cookie_file:
+                            with contextlib.suppress(Exception):
+                                cookie_file.unlink(missing_ok=True)
                         state["busy"] = False
+                        _push_ui({"busy": False})
 
                 threading.Thread(target=_worker, daemon=True).start()
 
-            def _copy_media_url(_s: Any, _e: Any) -> None:
-                item = _selected()
-                target_u = item["url"] if item else (tab.url or "")
-                if target_u:
-                    try:
-                        Clipboard.SetText(target_u)
-                        _set_status("URL을 클립보드에 복사했습니다.")
-                    except Exception:
-                        pass
-
-            def _open_dl_folder(_s: Any, _e: Any) -> None:
+            def _on_media_ui_msg(_s: Any, ev: Any) -> None:
                 try:
-                    os.startfile(str(self._get_download_dir()))
+                    msg = json.loads(str(ev.TryGetWebMessageAsString() or "{}"))
+                    mtype = str(msg.get("type") or "")
+                    if mtype == "ready":
+                        state["ready"] = True
+                        _scan_all()
+                    elif mtype == "rescan":
+                        _scan_all()
+                    elif mtype == "pip" and tab.core:
+                        tab.core.ExecuteScriptAsync(
+                            "(() => { const v = document.querySelector('video'); "
+                            "if (!v) return; if (document.pictureInPictureElement) document.exitPictureInPicture(); "
+                            "else if (v.requestPictureInPicture) v.requestPictureInPicture(); })()"
+                        )
+                        self._show_toast("📺 영상 PIP 모드 전환")
+                    elif mtype == "speed" and tab.core:
+                        try:
+                            rate = max(0.25, min(4.0, float(msg.get("rate") or 1.0)))
+                        except Exception:
+                            rate = 1.0
+                        tab.core.ExecuteScriptAsync(
+                            f"document.querySelectorAll('video,audio').forEach(m => {{ m.playbackRate = {rate}; }});"
+                        )
+                        self._show_toast(f"🎬 영상 재생 배속 {rate}x 적용")
+                    elif mtype == "download-ytdlp":
+                        _download_ytdlp(
+                            format_spec=str(msg.get("format_spec") or ""),
+                            audio_only=bool(msg.get("audio_only", False)),
+                            label=str(msg.get("label") or ""),
+                        )
+                    elif mtype == "download-direct":
+                        _download_direct(int(msg.get("index", -1)))
+                    elif mtype == "copy-url":
+                        idx = int(msg.get("index", -1))
+                        if 0 <= idx < len(state["direct_items"]):
+                            target_u = str(state["direct_items"][idx].get("url") or "")
+                        else:
+                            target_u = tab.url or ""
+                        if target_u:
+                            Clipboard.SetText(target_u)
+                            _set_status("URL을 클립보드에 복사했습니다.", kind="ok")
+                    elif mtype == "open-folder":
+                        os.startfile(str(self._get_download_dir()))
                 except Exception:
                     pass
 
-            btn_specs = [
-                ("선택 영상 다운로드", 16, 134, _download_selected, True),
-                ("페이지 영상 추출 (유튜브/SNS)", 156, 194, _download_via_ytdlp, False),
-                ("새로 스캔", 356, 80, _scan_dom, False),
-                ("URL 복사", 442, 78, _copy_media_url, False),
-                ("폴더 열기", 526, 85, _open_dl_folder, False),
-            ]
-            for label_txt, bx, bw, handler, is_primary in btn_specs:
-                b = Button()
-                b.Text = label_txt
-                b.Location = Point(bx, 382)
-                b.Size = Size(bw, 34)
-                b.Font = self._font_small
-                if is_primary:
-                    b.BackColor = rgb("accent", self._theme)
-                    b.ForeColor = Color.FromArgb(11, 18, 34)
-                else:
-                    b.BackColor = rgb("tab_active", self._theme)
-                    b.ForeColor = rgb("text", self._theme)
-                b.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
-                b.Click += handler
-                dlg.Controls.Add(b)
+            init_task = wv.EnsureCoreWebView2Async(self._env)
+            init_aw = init_task.GetAwaiter()
 
-            _refresh_list()
-            _scan_dom()
-            dlg.ShowDialog(self)
+            def _on_wv_ready() -> None:
+                try:
+                    init_aw.GetResult()
+                    if not wv.CoreWebView2:
+                        return
+                    wv.CoreWebView2.Settings.AreDefaultContextMenusEnabled = False
+                    wv.CoreWebView2.WebMessageReceived += _on_media_ui_msg
+                    wv.CoreWebView2.NavigateToString(self._resolve_media_studio_html())
+                except Exception:
+                    pass
+
+            def _auto_sync_tick(_s: Any = None, _e: Any = None) -> None:
+                try:
+                    if not state["ready"] or dlg.IsDisposed:
+                        return
+                    cur_url = tab.url or ""
+                    cur_direct = list(tab.media_items)
+                    # If user navigated to another video/page, auto-rescan
+                    if cur_url and cur_url != state["last_url"] and not state["scanning"] and not state["busy"]:
+                        state["ytdlp_item"] = None
+                        _scan_all()
+                        return
+                    # If new direct media stream appeared while playing, update immediately
+                    if len(cur_direct) != state["last_direct_count"]:
+                        state["direct_items"] = cur_direct
+                        state["last_direct_count"] = len(cur_direct)
+                        _push_ui({"directItems": cur_direct})
+                except Exception:
+                    pass
+
+            sync_timer = WinTimer()
+            sync_timer.Interval = 2500
+            sync_timer.Tick += _auto_sync_tick
+            sync_timer.Start()
+
+            init_aw.OnCompleted(System.Action(_on_wv_ready))
+            dlg.FormClosing += lambda _s, _e: (sync_timer.Stop(), wv.Dispose())
+            dlg.Show(self)
 
         def _open_downloads(self) -> None:
             dl_dir = self._get_download_dir()
