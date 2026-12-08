@@ -411,8 +411,9 @@
     return { method, url: url.toString(), headers, body };
   }
 
-  const MAX_QA_CANDIDATES = 15;
-  const MIN_QA_INTERVAL_MS = 150;
+  const MAX_QA_CANDIDATES = 30;
+  const MIN_QA_INTERVAL_MS = 1;
+  const DEFAULT_QA_INTERVAL_MS = 10;
 
   function parseCandidateValues(rawInput, maxCount = MAX_QA_CANDIDATES) {
     const limit = Math.max(
@@ -457,7 +458,7 @@
     }
     const intervalMs = Math.max(
       MIN_QA_INTERVAL_MS,
-      Number(options.intervalMs) || MIN_QA_INTERVAL_MS,
+      Number(options.intervalMs) || DEFAULT_QA_INTERVAL_MS,
     );
 
     const segs = extractUrlPathSegments(rawUrl);
@@ -587,7 +588,7 @@
 
     const intervalMs = Math.max(
       MIN_QA_INTERVAL_MS,
-      Number(options.intervalMs) || MIN_QA_INTERVAL_MS,
+      Number(options.intervalMs) || DEFAULT_QA_INTERVAL_MS,
     );
 
     const combos = [];
@@ -807,6 +808,111 @@
       items,
       summaryText,
     };
+  }
+
+  function suggestExpectationSpecsFromResponse(response = {}, maxKeys = 4) {
+    const limit = Math.max(1, Math.min(8, Number(maxKeys) || 4));
+    const specs = [];
+    const bodyText = String(response?.body ?? "").trim();
+    const rawHeaders =
+      response?.headers && typeof response.headers === "object"
+        ? response.headers
+        : {};
+    const lowerHeaders = {};
+    Object.entries(rawHeaders).forEach(([k, v]) => {
+      lowerHeaders[String(k || "").trim().toLowerCase()] = String(v ?? "");
+    });
+
+    if (bodyText && bodyText.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(bodyText);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const priority = [
+            "success",
+            "ok",
+            "code",
+            "status",
+            "message",
+            "msg",
+            "data",
+            "result",
+            "items",
+            "user",
+            "id",
+          ];
+          const allKeys = Object.keys(parsed);
+          const ordered = [
+            ...priority.filter((k) => allKeys.includes(k)),
+            ...allKeys.filter((k) => !priority.includes(k)),
+          ];
+          ordered.slice(0, limit).forEach((k) => specs.push(k));
+        }
+      } catch (_e) {
+        // non-JSON body
+      }
+    }
+
+    const ct = lowerHeaders["content-type"] || "";
+    if (ct.toLowerCase().includes("json")) {
+      specs.push("header:content-type=json");
+    } else if (ct.toLowerCase().includes("html")) {
+      specs.push("header:content-type=html");
+    }
+    return specs;
+  }
+
+  function suggestQaCandidateValues(currentVal = "") {
+    const cur = String(currentVal ?? "").trim();
+    const out = [];
+    const pushUniq = (v) => {
+      const s = String(v ?? "").trim();
+      if (s && !out.includes(s)) out.push(s);
+    };
+
+    if (!cur) {
+      return ["1", "2", "0", "invalid"];
+    }
+    if (/^-?\d+$/.test(cur)) {
+      const n = Number(cur);
+      if (Number.isSafeInteger(n)) {
+        if (n > 0) pushUniq(n - 1);
+        pushUniq(n);
+        pushUniq(n + 1);
+        pushUniq(0);
+        pushUniq(-1);
+        pushUniq(999999);
+        return out;
+      }
+    }
+    if (
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cur)
+    ) {
+      pushUniq(cur);
+      pushUniq("00000000-0000-0000-0000-000000000000");
+      pushUniq("invalid-uuid");
+      return out;
+    }
+    if (/^(true|false)$/i.test(cur)) {
+      return ["true", "false", "invalid"];
+    }
+    const low = cur.toLowerCase();
+    const stateGroups = [
+      ["open", "pending", "closed"],
+      ["active", "inactive", "pending"],
+      ["ko", "en", "ja"],
+      ["asc", "desc"],
+    ];
+    for (const grp of stateGroups) {
+      if (grp.includes(low)) {
+        grp.forEach(pushUniq);
+        pushUniq("invalid_value");
+        return out;
+      }
+    }
+    pushUniq(cur);
+    pushUniq(`${cur}_test`);
+    pushUniq("invalid_value");
+    return out;
   }
 
   function tryPrettyBody(raw) {
@@ -1557,7 +1663,7 @@
           <textarea id="api-clone-body" class="field is-mono" style="min-height:110px;" placeholder="Body (GET/HEAD/OPTIONS 전송 시 자동 생략)"></textarea>
           <details id="api-qa-batch-box" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2);">
             <summary style="cursor:pointer;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;">
-              <span>🧪 순차 QA 비교 (경로·쿼리 후보 값 / 메서드·헤더 호환성 · 최대 15건)</span>
+              <span>🧪 순차 QA 비교 (경로·쿼리 후보 값 / 메서드·헤더 호환성 · 최대 30건)</span>
               <span id="api-qa-progress-badge" class="badge">대기 중</span>
             </summary>
             <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
@@ -1567,10 +1673,10 @@
                   <button type="button" class="pill-tab" data-qamode="compat" style="min-height:26px;padding:0 10px;font-size:11.5px;">메서드·헤더 호환성</button>
                 </div>
                 <div style="display:inline-flex;align-items:center;gap:8px;">
-                  <span id="api-qa-count-badge" class="muted" style="font-size:11.5px;">0 / 15개</span>
-                  <label style="display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:11.5px;" title="순차 요청 간 최소 150ms 간격을 유지합니다">
+                  <span id="api-qa-count-badge" class="muted" style="font-size:11.5px;">0 / 30개</span>
+                  <label style="display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:11.5px;" title="순차 요청 간 간격 (기본 10ms, 최소 1ms)">
                     간격(ms)
-                    <input id="api-qa-interval" type="number" class="field is-mono" min="150" max="5000" step="50" value="200" style="width:74px;padding:3px 6px;font-size:11.5px;" />
+                    <input id="api-qa-interval" type="number" class="field is-mono" min="1" max="5000" step="1" value="10" style="width:70px;padding:3px 6px;font-size:11.5px;" />
                   </label>
                 </div>
               </div>
@@ -1587,7 +1693,13 @@
                   <datalist id="api-qa-query-keys"></datalist>
                 </div>
                 <div style="display:flex;flex-direction:column;gap:4px;">
-                  <span class="badge" style="align-self:flex-start;">2. 후보 값 입력 (쉼표 또는 줄바꿈 구분 · 최대 15개)</span>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="badge">2. 후보 값 입력 (쉼표 또는 줄바꿈 구분 · 최대 30개)</span>
+                    <div style="display:inline-flex;gap:5px;">
+                      <button type="button" class="btn btn-sm" id="btn-api-qa-autofill" style="padding:2px 8px;font-size:11px;" title="현재 선택된 경로/쿼리 값의 타입을 분석해 정상·경계 QA 후보 값을 자동 입력합니다">✨ 경계값 자동 채우기</button>
+                      <button type="button" class="btn btn-sm btn-bridge" id="btn-api-qa-ai-suggest" style="padding:2px 8px;font-size:11px;" title="AI 어시스턴트에게 이 API의 회귀 테스트용 후보 값과 기대 응답 키 제안을 요청합니다">🤖 AI 케이스 제안</button>
+                    </div>
+                  </div>
                   <textarea id="api-qa-values" class="field is-mono" style="min-height:66px;font-size:12px;" placeholder="예: 1, 2, 3 또는 한 줄에 하나씩 입력 (예: active, pending, archived)"></textarea>
                 </div>
               </div>
@@ -1803,6 +1915,9 @@
       const qaCountBadgeEl = root.querySelector("#api-qa-count-badge");
       const qaPreviewEl = root.querySelector("#api-qa-preview");
       const qaProgressBadgeEl = root.querySelector("#api-qa-progress-badge");
+      const qaBatchBoxEl = root.querySelector("#api-qa-batch-box");
+      const qaAutofillBtn = root.querySelector("#btn-api-qa-autofill");
+      const qaAiSuggestBtn = root.querySelector("#btn-api-qa-ai-suggest");
       const qaRunBtn = root.querySelector("#btn-api-qa-run");
       const qaStopBtn = root.querySelector("#btn-api-qa-stop");
 
@@ -2390,6 +2505,75 @@
           el?.addEventListener("change", refreshQaBatchControls);
         },
       );
+      function getCurrentQaTargetSampleValue() {
+        const targetType = qaTargetTypeEl?.value === "query" ? "query" : "path";
+        if (targetType === "path") {
+          const segs = extractUrlPathSegments(cloneUrlEl?.value || "");
+          const idx = Number(qaPathIndexEl?.value);
+          return Number.isInteger(idx) && idx >= 0 && idx < segs.length
+            ? segs[idx]
+            : "";
+        }
+        const key = String(qaQueryKeyEl?.value || "").trim();
+        if (!key) return "";
+        const pairs = parseKeyValuePairs(cloneQueryEl?.value || "");
+        const hit = pairs.find(([k]) => k === key);
+        if (hit) return hit[1];
+        try {
+          const raw = String(cloneUrlEl?.value || "").trim();
+          if (raw) {
+            const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+            return u.searchParams.get(key) || "";
+          }
+        } catch (_e) {}
+        return "";
+      }
+
+      if (qaAutofillBtn) {
+        qaAutofillBtn.onclick = () => {
+          const curVal = getCurrentQaTargetSampleValue();
+          const suggested = suggestQaCandidateValues(curVal);
+          if (qaValuesEl) {
+            qaValuesEl.value = suggested.join(", ");
+            refreshQaBatchControls();
+            UI.flashElement(qaValuesEl);
+          }
+          UI.showToast(
+            `QA 경계 후보 값 ${suggested.length}건을 자동으로 채웠습니다.`,
+            "ok",
+          );
+        };
+      }
+
+      if (qaAiSuggestBtn) {
+        qaAiSuggestBtn.onclick = () => {
+          const draft = buildCurrentCloneDraft();
+          const safeHeaders = apiHistorySafeHeaders(
+            parseKeyValueLines(draft.headers || ""),
+          );
+          const prompt = [
+            "개발 중인 로컬/스테이징 API의 회귀 QA 비교 테스트 케이스를 제안해 주세요.",
+            `- 요청: ${draft.method} ${draft.url}`,
+            draft.query ? `- Query:\n${draft.query}` : "",
+            Object.keys(safeHeaders).length
+              ? `- Headers (민감 값 마스킹):\n${Object.entries(safeHeaders).map(([k, v]) => `${k}: ${v}`).join("\n")}`
+              : "",
+            draft.body ? `- Body:\n${draft.body.slice(0, 800)}` : "",
+            "",
+            "다음 2가지를 바로 복사해 붙여넣을 수 있도록 쉼표 구분 한 줄로 각각 제안해 주세요:",
+            "1) 정상/경계/에러(400·404) 응답 일관성 확인용 경로 또는 쿼리 후보 값 (최대 8개)",
+            "2) 응답 검증 바에 넣을 기대 JSON 키·헤더 목록 (예: success, data.id, header:content-type=json)",
+          ]
+            .filter(Boolean)
+            .join("\n");
+          UI.sendToTool("aiAssistant", {
+            prompt,
+            title: `API QA 테스트 케이스 제안 (${draft.method})`,
+            autoSend: true,
+          });
+        };
+      }
+
       qaPaneCompatEl?.addEventListener("change", refreshQaBatchControls);
 
       function populateCloneEditor(draft) {
@@ -3686,6 +3870,111 @@
         const normalized = normalizeExternalRequest(d, App.normalizeUrl);
         lastCompareSummary = "";
         applyLoadedRequest(normalized, { autoSwitchTab: true });
+
+        const baseResRaw = d && (d.baseline_response || d.baselineResponse);
+        if (baseResRaw && Number(baseResRaw.status) > 0) {
+          const baseResult = {
+            status: Number(baseResRaw.status) || 0,
+            statusText: String(baseResRaw.statusText || ""),
+            headers:
+              baseResRaw.headers && typeof baseResRaw.headers === "object"
+                ? { ...baseResRaw.headers }
+                : {},
+            body: String(baseResRaw.body || ""),
+            elapsed: Number(baseResRaw.elapsed) || 0,
+            via: String(baseResRaw.via || "Inspector"),
+          };
+          const draft = captureCurrentDraft();
+          let composedReq = null;
+          try {
+            composedReq = composeSingleRequest(draft, App.normalizeUrl);
+          } catch (_e) {
+            composedReq = {
+              method: draft.method,
+              url: draft.url,
+              headers: parseKeyValueLines(draft.headers || ""),
+              body: draft.body || undefined,
+            };
+          }
+          const ok = baseResult.status >= 200 && baseResult.status < 400;
+          statusBadge.className = `badge ${ok ? "badge-ok" : "badge-danger"}`;
+          statusBadge.textContent = `${baseResult.status} ${baseResult.statusText} · ${baseResult.elapsed}ms (${baseResult.via})`;
+          const byteLen = new TextEncoder().encode(baseResult.body || "").length;
+          sizeBadge.textContent = formatBytes(byteLen);
+          sizeBadge.classList.remove("hidden");
+
+          const formattedBody = tryPrettyBody(baseResult.body).pretty;
+          resBodyEl.textContent = formattedBody || "(빈 응답 본문)";
+          resHeadersEl.textContent = Object.entries(baseResult.headers || {})
+            .map(([k, v]) => `${k}: ${v}`)
+            .join("\n");
+
+          lastResponse = {
+            req: composedReq,
+            reqMeta: {
+              query: draft.query,
+              bodyType: draft.bodyType,
+              authType: draft.authType,
+              mode: modeEl.value,
+            },
+            result: baseResult,
+            formattedBody,
+            error: null,
+          };
+          baselineSnapshot = {
+            draft,
+            req: composedReq,
+            result: baseResult,
+          };
+          updateBaselineBadge();
+          renderSecurityAudit(auditApiExchange(composedReq, baseResult));
+
+          const suggestedExpect = suggestExpectationSpecsFromResponse(baseResult);
+          if (expectInputEl && suggestedExpect.length) {
+            expectInputEl.value = suggestedExpect.join(", ");
+          }
+          renderExpectationResults(baseResult);
+        }
+
+        if (d && (d.open_qa || d.openQa)) {
+          populateCloneEditor(captureCurrentDraft());
+          cloneDrawer?.classList.remove("hidden");
+          if (qaBatchBoxEl) qaBatchBoxEl.open = true;
+
+          // Smart target auto-selection: query if query params exist, else numeric/last path segment
+          const qPairs = parseKeyValuePairs(cloneQueryEl?.value || "");
+          let urlHasQuery = qPairs.length > 0;
+          try {
+            const u = new URL(
+              /^https?:\/\//i.test(cloneUrlEl.value)
+                ? cloneUrlEl.value
+                : `https://${cloneUrlEl.value}`,
+            );
+            if (Array.from(u.searchParams.keys()).length > 0) {
+              urlHasQuery = true;
+            }
+          } catch (_e) {}
+
+          const segs = extractUrlPathSegments(cloneUrlEl?.value || "");
+          const numericSegIdx = segs.findIndex((s) => /^\d+$/.test(s));
+          if (qaTargetTypeEl) {
+            qaTargetTypeEl.value =
+              numericSegIdx >= 0 ? "path" : urlHasQuery ? "query" : "path";
+          }
+          if (numericSegIdx >= 0) {
+            selectedSegIndex = numericSegIdx;
+          }
+          refreshQaBatchControls();
+          if (qaValuesEl) {
+            const sample = getCurrentQaTargetSampleValue();
+            qaValuesEl.value = suggestQaCandidateValues(sample).join(", ");
+            refreshQaBatchControls();
+          }
+          UI.showToast(
+            "인스펙터 캡처 응답을 기준으로 고정하고 QA 후보 값·기대 키를 자동 채웠습니다.",
+            "ok",
+          );
+        }
       };
 
       renderCollections();
@@ -3824,6 +4113,8 @@
     buildCompatibilityMatrixRequests,
     parseExpectationSpecs,
     evaluateResponseExpectations,
+    suggestExpectationSpecsFromResponse,
+    suggestQaCandidateValues,
     shouldPreferProxy,
     hasMaskedHeaderPlaceholder,
     compareApiResponses,

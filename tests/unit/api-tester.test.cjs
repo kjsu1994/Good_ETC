@@ -342,21 +342,21 @@ test("shouldPreferProxy routes Cookie/Origin/Referer requests through Proxy and 
   );
 });
 
-test("parseCandidateValues deduplicates, trims, and enforces max 15 candidate limit", () => {
+test("parseCandidateValues deduplicates, trims, and enforces max 30 candidate limit", () => {
   const { Api } = loadApiSandbox();
   const parsed = Api.parseCandidateValues(" 1, 2, 2,\n3\n, , 4 ");
   assert.deepEqual(Array.from(parsed.values), ["1", "2", "3", "4"]);
   assert.equal(parsed.truncatedCount, 0);
 
-  const many = Array.from({ length: 20 }, (_, i) => `val-${i + 1}`);
+  const many = Array.from({ length: 35 }, (_, i) => `val-${i + 1}`);
   const capped = Api.parseCandidateValues(many);
-  assert.equal(capped.values.length, 15);
+  assert.equal(capped.values.length, 30);
   assert.equal(capped.truncatedCount, 5);
   assert.equal(capped.values[0], "val-1");
-  assert.equal(capped.values[14], "val-15");
+  assert.equal(capped.values[29], "val-30");
 });
 
-test("buildCandidateComparisonRequests generates path and query QA requests with >=150ms pacing", () => {
+test("buildCandidateComparisonRequests generates path and query QA requests with default 10ms / min 1ms pacing", () => {
   const { Api } = loadApiSandbox();
   const baseDraft = {
     method: "GET",
@@ -366,14 +366,13 @@ test("buildCandidateComparisonRequests generates path and query QA requests with
     includeAuth: true,
   };
 
-  // 1) Path segment substitution
+  // 1) Path segment substitution (omitted interval defaults to 10ms)
   const pathPlan = Api.buildCandidateComparisonRequests(baseDraft, {
     targetType: "path",
     pathIndex: 2,
     values: "101, 102, 103",
-    intervalMs: 50, // below minimum -> must clamp to 150ms
   });
-  assert.equal(pathPlan.intervalMs, 150);
+  assert.equal(pathPlan.intervalMs, 10);
   assert.equal(pathPlan.items.length, 3);
   assert.equal(pathPlan.items[0].label, "경로[2]=101");
   assert.equal(
@@ -385,14 +384,14 @@ test("buildCandidateComparisonRequests generates path and query QA requests with
     "http://127.0.0.1:8080/api/orders/103?status=open&page=1&sort=desc",
   );
 
-  // 2) Query parameter substitution (replaces existing key cleanly without duplicates)
+  // 2) Query parameter substitution (clamps negative interval to min 1ms)
   const queryPlan = Api.buildCandidateComparisonRequests(baseDraft, {
     targetType: "query",
     queryKey: "status",
     values: ["pending", "closed"],
-    intervalMs: 250,
+    intervalMs: -5,
   });
-  assert.equal(queryPlan.intervalMs, 250);
+  assert.equal(queryPlan.intervalMs, 1);
   assert.equal(queryPlan.items.length, 2);
   assert.equal(queryPlan.items[0].label, "status=pending");
   const u0 = new URL(queryPlan.items[0].request.url);
@@ -441,9 +440,9 @@ test("buildCompatibilityMatrixRequests combines methods, content-types, and auth
     methods: ["POST", "OPTIONS", "INVALID_VERB"],
     contentTypes: ["application/json", "text/plain"],
     authModes: [true, false],
-    intervalMs: 80, // must clamp to >= 150ms
+    intervalMs: 10,
   });
-  assert.equal(plan.intervalMs, 150);
+  assert.equal(plan.intervalMs, 10);
   assert.equal(plan.totalCombinations, 8);
   assert.equal(plan.truncatedCount, 0);
   assert.equal(plan.items.length, 8);
@@ -466,8 +465,8 @@ test("buildCompatibilityMatrixRequests combines methods, content-types, and auth
   assert.equal(optionsTextNoAuth.request.headers.Cookie, undefined);
   assert.equal(optionsTextNoAuth.request.body, undefined);
 
-  // Exceeding 15 combinations must cap at 15 and report truncatedCount
-  // 6 methods x 3 contentTypes x 2 authModes = 36 -> 15 + 21 truncated
+  // Exceeding 30 combinations must cap at 30 and report truncatedCount
+  // 6 methods x 3 contentTypes x 2 authModes = 36 -> 30 + 6 truncated
   const capped = Api.buildCompatibilityMatrixRequests(baseDraft, {
     methods: ["GET", "POST", "PUT", "PATCH", "HEAD", "OPTIONS"],
     contentTypes: [
@@ -478,8 +477,8 @@ test("buildCompatibilityMatrixRequests combines methods, content-types, and auth
     authModes: [true, false],
   });
   assert.equal(capped.totalCombinations, 36);
-  assert.equal(capped.items.length, 15);
-  assert.equal(capped.truncatedCount, 21);
+  assert.equal(capped.items.length, 30);
+  assert.equal(capped.truncatedCount, 6);
 
   // No valid methods throws
   assert.throws(() => {
@@ -537,4 +536,44 @@ test("evaluateResponseExpectations checks JSON key paths, body substrings, and r
   assert.equal(plainEv.passedCount, 2);
   assert.equal(plainEv.failedCount, 1);
   assert.equal(plainEv.items[1].statusLabel, "미포함");
+});
+
+test("suggestExpectationSpecsFromResponse and suggestQaCandidateValues minimize manual input", () => {
+  const { Api } = loadApiSandbox();
+  const suggested = Api.suggestExpectationSpecsFromResponse({
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({
+      extra: 1,
+      message: "ok",
+      data: { id: 10 },
+      success: true,
+    }),
+  });
+  assert.deepEqual(Array.from(suggested), [
+    "success",
+    "message",
+    "data",
+    "extra",
+    "header:content-type=json",
+  ]);
+
+  assert.deepEqual(Array.from(Api.suggestQaCandidateValues("100")), [
+    "99",
+    "100",
+    "101",
+    "0",
+    "-1",
+    "999999",
+  ]);
+  assert.deepEqual(Array.from(Api.suggestQaCandidateValues("open")), [
+    "open",
+    "pending",
+    "closed",
+    "invalid_value",
+  ]);
+  assert.deepEqual(Array.from(Api.suggestQaCandidateValues("true")), [
+    "true",
+    "false",
+    "invalid",
+  ]);
 });

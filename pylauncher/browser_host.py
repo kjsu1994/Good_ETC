@@ -5786,6 +5786,20 @@ def run_browser_host(
                                 for k, v in hdrs.items()
                                 if k.lower() not in ("content-length", "host", "accept-encoding")
                             )
+                            open_qa = bool(msg.get("open_qa"))
+                            captured_status = int(ent.get("status") or 0)
+                            baseline_resp = (
+                                {
+                                    "status": captured_status,
+                                    "statusText": str(ent.get("status_text") or ""),
+                                    "headers": dict(ent.get("response_headers") or {}),
+                                    "body": str(ent.get("response_body") or "")[:60000],
+                                    "elapsed": int(ent.get("elapsed_ms") or 0),
+                                    "via": "Inspector",
+                                }
+                                if captured_status > 0
+                                else None
+                            )
                             self._dispatch_home_event(
                                 "goodetc:browser-send-api",
                                 {
@@ -5795,6 +5809,8 @@ def run_browser_host(
                                     "body": pretty_format_body(str(ent.get("request_body") or "")),
                                     "headers_masked": False,
                                     "source": "inspector",
+                                    "open_qa": open_qa,
+                                    "baseline_response": baseline_resp,
                                 },
                             )
                             self._focus_home_tab()
@@ -5803,7 +5819,15 @@ def run_browser_host(
                                 self.BringToFront()
                             except Exception:
                                 pass
-                            _push_ui({"toast": "🚀 Good ETC API 스튜디오로 이동 및 입력 완료"})
+                            _push_ui(
+                                {
+                                    "toast": (
+                                        "🧪 API 스튜디오 QA 비교 모드로 이동 완료 (기준 응답 자동 고정)"
+                                        if open_qa
+                                        else "🚀 Good ETC API 스튜디오로 이동 및 입력 완료"
+                                    )
+                                }
+                            )
                     elif mtype == "ai-explain":
                         ent = _find_entry(str(msg.get("request_id") or ""))
                         if ent:

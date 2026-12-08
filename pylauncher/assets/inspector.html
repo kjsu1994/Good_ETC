@@ -733,6 +733,7 @@
         <button id="btn-copy-tab" class="pill-btn">📋 현재 탭 복사</button>
         <button id="btn-copy-all" class="pill-btn">📋 전체 복사</button>
         <button id="btn-send-api" class="pill-btn">🚀 API 스튜디오</button>
+        <button id="btn-send-qa" class="pill-btn" title="캡처된 요청·응답을 기준으로 고정하고 API 스튜디오 순차 QA 비교를 바로 엽니다">🧪 QA 비교</button>
         <button id="btn-ai-explain" class="pill-btn is-active" title="Good ETC AI 어시스턴트가 초보자도 이해하기 쉽게 이 API를 설명합니다">✨ AI 쉬운 설명</button>
         <div class="spacer"></div>
         <button id="btn-topmost" class="pill-btn" title="필요할 때만 인스펙터 창을 항상 위에 고정">📌 항상 위</button>
@@ -1339,7 +1340,11 @@
   };
   document.getElementById("btn-send-api").onclick = () => {
     if (!S.selectedId) return;
-    postHost({ type: "send-api", request_id: S.selectedId });
+    postHost({ type: "send-api", request_id: S.selectedId, open_qa: false });
+  };
+  document.getElementById("btn-send-qa").onclick = () => {
+    if (!S.selectedId) { showToast("QA 비교할 요청을 먼저 선택하세요"); return; }
+    postHost({ type: "send-api", request_id: S.selectedId, open_qa: true });
   };
   document.getElementById("btn-ai-explain").onclick = () => {
     if (!S.selectedId) { showToast("설명할 요청을 먼저 선택하세요"); return; }
