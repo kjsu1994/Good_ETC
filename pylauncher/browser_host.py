@@ -906,8 +906,10 @@ STATIC_ASSET_EXTS = (
 )
 
 
-def sanitize_headers_for_export(headers: dict[str, Any] | None) -> dict[str, str]:
-    """Mask sensitive authentication/session headers with safe placeholders."""
+def sanitize_headers_for_export(
+    headers: dict[str, Any] | None, *, mask_sensitive: bool = True
+) -> dict[str, str]:
+    """Normalize headers and optionally mask sensitive auth/session headers."""
     if not isinstance(headers, dict):
         return {}
     clean: dict[str, str] = {}
@@ -916,9 +918,11 @@ def sanitize_headers_for_export(headers: dict[str, Any] | None) -> dict[str, str
         if not key or key.startswith(":"):
             continue
         low = key.lower()
-        if low in ("cookie", "set-cookie"):
+        if mask_sensitive and low in ("cookie", "set-cookie"):
             clean[key] = "{{cookie}}"
-        elif low in SENSITIVE_HEADER_KEYS or "token" in low or "secret" in low:
+        elif mask_sensitive and (
+            low in SENSITIVE_HEADER_KEYS or "token" in low or "secret" in low
+        ):
             clean[key] = "{{auth_token}}"
         else:
             clean[key] = str(v if v is not None else "")
@@ -960,35 +964,48 @@ def pretty_format_body(text: str) -> str:
     return raw
 
 
-def format_request_detail_text(entry: dict[str, Any]) -> str:
+def format_request_detail_text(
+    entry: dict[str, Any], *, mask_sensitive: bool = True
+) -> str:
     """Build a complete, selectable, copy-ready text summary of a captured request."""
     method = str(entry.get("method") or "GET").upper()
     status = entry.get("status")
     status_str = str(status) if status else "대기 중"
     url = str(entry.get("url") or "")
+    page_url = str(entry.get("page_url") or "")
+    ts = str(entry.get("ts") or "")
     mime = str(entry.get("mime_type") or "")
     parsed = urlparse(url)
     query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
-    req_headers = sanitize_headers_for_export(entry.get("request_headers"))
-    resp_headers = sanitize_headers_for_export(entry.get("response_headers"))
+    req_headers = sanitize_headers_for_export(
+        entry.get("request_headers"), mask_sensitive=mask_sensitive
+    )
+    resp_headers = sanitize_headers_for_export(
+        entry.get("response_headers"), mask_sensitive=mask_sensitive
+    )
     req_body = pretty_format_body(str(entry.get("request_body") or ""))
     resp_body = pretty_format_body(str(entry.get("response_body") or ""))
 
     lines = [
         f"=== 요청 요약 ===",
-        f"Method : {method}",
-        f"Status : {status_str}",
-        f"URL    : {url}",
+        f"Method   : {method}",
+        f"Status   : {status_str}",
+        f"URL      : {url}",
     ]
+    if page_url:
+        lines.append(f"Page URL : {page_url}")
+    if ts:
+        lines.append(f"Time     : {ts}")
     if mime:
-        lines.append(f"MIME   : {mime}")
+        lines.append(f"MIME     : {mime}")
     if query_pairs:
         lines.append("")
         lines.append("=== Query Parameters ===")
         for k, v in query_pairs:
             lines.append(f"{k} = {v}")
     lines.append("")
-    lines.append("=== Request Headers (민감 헤더 보호됨) ===")
+    hdr_tag = "민감 헤더 보호됨" if mask_sensitive else "원본 표시 중"
+    lines.append(f"=== Request Headers ({hdr_tag}) ===")
     if req_headers:
         for k, v in req_headers.items():
             lines.append(f"{k}: {v}")
@@ -1014,11 +1031,15 @@ def format_request_detail_text(entry: dict[str, Any]) -> str:
     return "\r\n".join(lines)
 
 
-def build_curl_command(entry: dict[str, Any]) -> str:
+def build_curl_command(
+    entry: dict[str, Any], *, mask_sensitive: bool = True
+) -> str:
     """Generate a standard cURL command compatible with terminal, Postman, Insomnia, etc."""
     method = str(entry.get("method") or "GET").upper()
     url = str(entry.get("url") or "")
-    headers = sanitize_headers_for_export(entry.get("request_headers"))
+    headers = sanitize_headers_for_export(
+        entry.get("request_headers"), mask_sensitive=mask_sensitive
+    )
     body = str(entry.get("request_body") or "")
 
     def _q(s: str) -> str:
@@ -1036,7 +1057,10 @@ def build_curl_command(entry: dict[str, Any]) -> str:
 
 
 def build_postman_collection_v21(
-    entries: list[dict[str, Any]], name: str = "Good ETC Network Capture"
+    entries: list[dict[str, Any]],
+    name: str = "Good ETC Network Capture",
+    *,
+    mask_sensitive: bool = True,
 ) -> dict[str, Any]:
     """Export captured requests as a standard Postman Collection v2.1 JSON dict."""
     items: list[dict[str, Any]] = []
@@ -1063,7 +1087,9 @@ def build_postman_collection_v21(
         if query_list:
             url_obj["query"] = query_list
 
-        headers = sanitize_headers_for_export(entry.get("request_headers"))
+        headers = sanitize_headers_for_export(
+            entry.get("request_headers"), mask_sensitive=mask_sensitive
+        )
         header_list = [
             {"key": k, "value": v, "type": "text"}
             for k, v in headers.items()
@@ -4337,25 +4363,71 @@ def run_browser_host(
                             "request_id": req_id,
                             "method": str(req.get("method") or "GET").upper(),
                             "url": url,
+                            "page_url": str(payload.get("documentURL") or _t.url or ""),
                             "resource_type": str(payload.get("type") or ""),
-                            "request_headers": req.get("headers") or {},
+                            "request_headers": dict(req.get("headers") or {}),
                             "request_body": str(req.get("postData") or ""),
                             "status": 0,
                             "mime_type": "",
                             "response_headers": {},
                             "response_body": "",
                             "body_loaded": False,
-                            "ts": time.strftime("%H:%M:%S"),
+                            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                         }
                         _t.dev_req_by_id[req_id] = entry
                         _t.dev_requests.append(entry)
                         if len(_t.dev_requests) > 200:
                             old = _t.dev_requests.pop(0)
                             _t.dev_req_by_id.pop(str(old.get("request_id") or ""), None)
+
+                        # If Chromium omitted large/FormData POST payload, fetch full body via CDP Network.getRequestPostData
+                        if not entry["request_body"] and bool(req.get("hasPostData")) and _t.core:
+                            try:
+                                pt_task = _t.core.CallDevToolsProtocolMethodAsync(
+                                    "Network.getRequestPostData",
+                                    json.dumps({"requestId": req_id}),
+                                )
+                                pt_awaiter = pt_task.GetAwaiter()
+
+                                def _on_post_data(_aw: Any = pt_awaiter, _ent: dict[str, Any] = entry) -> None:
+                                    try:
+                                        res = json.loads(str(_aw.GetResult() or "{}"))
+                                        pd = str(res.get("postData") or "")
+                                        if pd:
+                                            _ent["request_body"] = pd[:80000]
+                                    except Exception:
+                                        pass
+
+                                pt_awaiter.OnCompleted(System.Action(_on_post_data))
+                            except Exception:
+                                pass
                     except Exception:
                         pass
 
                 rx_req.DevToolsProtocolEventReceived += _on_req
+
+                rx_extra = tab.core.GetDevToolsProtocolEventReceiver(
+                    "Network.requestWillBeSentExtraInfo"
+                )
+
+                def _on_req_extra(_s: Any, ev: Any, _t: BrowserTab = tab) -> None:
+                    try:
+                        payload = json.loads(str(ev.ParameterObjectAsJson or "{}"))
+                        req_id = str(payload.get("requestId") or "")
+                        entry = _t.dev_req_by_id.get(req_id)
+                        if not entry:
+                            return
+                        extra_headers = payload.get("headers") or {}
+                        if isinstance(extra_headers, dict):
+                            merged = dict(entry.get("request_headers") or {})
+                            for ek, ev_val in extra_headers.items():
+                                if ek and not str(ek).startswith(":"):
+                                    merged[str(ek)] = str(ev_val)
+                            entry["request_headers"] = merged
+                    except Exception:
+                        pass
+
+                rx_extra.DevToolsProtocolEventReceived += _on_req_extra
 
                 rx_resp = tab.core.GetDevToolsProtocolEventReceiver("Network.responseReceived")
 
@@ -4396,6 +4468,7 @@ def run_browser_host(
 
             state: dict[str, Any] = {
                 "recording": True,
+                "mask_sensitive": True,
                 "filter_mode": "api",
                 "search": "",
                 "filtered": [],
@@ -4442,10 +4515,20 @@ def run_browser_host(
             btn_clear.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
             dlg.Controls.Add(btn_clear)
 
+            btn_mask = Button()
+            btn_mask.Text = "🛡 헤더 보호 ON"
+            btn_mask.Location = Point(652, 10)
+            btn_mask.Size = Size(124, 28)
+            btn_mask.Font = self._font_small
+            btn_mask.BackColor = rgb("accent_soft", self._theme)
+            btn_mask.ForeColor = rgb("accent", self._theme)
+            btn_mask.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+            dlg.Controls.Add(btn_mask)
+
             lbl_hint = Label()
-            lbl_hint.Text = "브라우저에서 버튼을 누르면 HTTP/HTTPS 요청이 실시간 기록됩니다 (민감 헤더 안전 보호)"
-            lbl_hint.Location = Point(654, 15)
-            lbl_hint.Size = Size(290, 20)
+            lbl_hint.Text = "HTTP/HTTPS 실시간 기록"
+            lbl_hint.Location = Point(784, 15)
+            lbl_hint.Size = Size(156, 20)
             lbl_hint.Font = self._font_small
             lbl_hint.ForeColor = rgb("text_muted", self._theme)
             dlg.Controls.Add(lbl_hint)
@@ -4487,7 +4570,9 @@ def run_browser_host(
             def _render_detail(entry: Optional[dict[str, Any]]) -> None:
                 if not entry:
                     return
-                txt_detail.Text = format_request_detail_text(entry)
+                txt_detail.Text = format_request_detail_text(
+                    entry, mask_sensitive=bool(state["mask_sensitive"])
+                )
                 if not entry.get("body_loaded") and tab.core:
                     entry["body_loaded"] = True
                     req_id = str(entry.get("request_id") or "")
@@ -4517,7 +4602,12 @@ def run_browser_host(
                                                 lambda: setattr(
                                                     txt_detail,
                                                     "Text",
-                                                    format_request_detail_text(entry),
+                                                    format_request_detail_text(
+                                                        entry,
+                                                        mask_sensitive=bool(
+                                                            state["mask_sensitive"]
+                                                        ),
+                                                    ),
                                                 )
                                             )
                                         )
@@ -4608,12 +4698,34 @@ def run_browser_host(
 
             btn_clear.Click += _do_clear
 
+            def _toggle_mask(_s: Any, _e: Any) -> None:
+                state["mask_sensitive"] = not state["mask_sensitive"]
+                if state["mask_sensitive"]:
+                    btn_mask.Text = "🛡 헤더 보호 ON"
+                    btn_mask.BackColor = rgb("accent_soft", self._theme)
+                    btn_mask.ForeColor = rgb("accent", self._theme)
+                else:
+                    btn_mask.Text = "🔓 헤더 원본 표시"
+                    btn_mask.BackColor = rgb("tab_active", self._theme)
+                    btn_mask.ForeColor = rgb("text", self._theme)
+                entry = _get_selected()
+                if entry:
+                    txt_detail.Text = format_request_detail_text(
+                        entry, mask_sensitive=bool(state["mask_sensitive"])
+                    )
+
+            btn_mask.Click += _toggle_mask
+
             # Bottom general-purpose copy & export action bar
             def _copy_all(_s: Any, _e: Any) -> None:
                 entry = _get_selected()
                 if not entry:
                     return
-                Clipboard.SetText(format_request_detail_text(entry))
+                Clipboard.SetText(
+                    format_request_detail_text(
+                        entry, mask_sensitive=bool(state["mask_sensitive"])
+                    )
+                )
                 self._show_toast("📋 요청/응답 전체 정보를 클립보드에 복사했습니다")
 
             def _copy_req_body(_s: Any, _e: Any) -> None:
@@ -4642,7 +4754,11 @@ def run_browser_host(
                 entry = _get_selected()
                 if not entry:
                     return
-                Clipboard.SetText(build_curl_command(entry))
+                Clipboard.SetText(
+                    build_curl_command(
+                        entry, mask_sensitive=bool(state["mask_sensitive"])
+                    )
+                )
                 self._show_toast("📋 cURL 명령어를 클립보드에 복사했습니다")
 
             def _export_postman(_s: Any, _e: Any) -> None:
@@ -4652,7 +4768,9 @@ def run_browser_host(
                     self._show_toast("내보낼 요청이 없습니다")
                     return
                 col = build_postman_collection_v21(
-                    targets, name=f"GoodETC_{time.strftime('%Y%m%d_%H%M%S')}"
+                    targets,
+                    name=f"GoodETC_{time.strftime('%Y%m%d_%H%M%S')}",
+                    mask_sensitive=bool(state["mask_sensitive"]),
                 )
                 fname = f"goodetc_capture_{time.strftime('%Y%m%d_%H%M%S')}.postman_collection.json"
                 out_path = self._get_download_dir() / fname
@@ -4665,7 +4783,10 @@ def run_browser_host(
                 entry = _get_selected()
                 if not entry:
                     return
-                headers = sanitize_headers_for_export(entry.get("request_headers"))
+                headers = sanitize_headers_for_export(
+                    entry.get("request_headers"),
+                    mask_sensitive=bool(state["mask_sensitive"]),
+                )
                 header_lines = "\n".join(
                     f"{k}: {v}"
                     for k, v in headers.items()

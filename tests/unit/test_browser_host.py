@@ -184,6 +184,10 @@ class BrowserHostHelpersTest(unittest.TestCase):
         self.assertEqual(safe["Authorization"], "{{auth_token}}")
         self.assertNotIn(":authority", safe)
 
+        raw_unmasked = sanitize_headers_for_export(raw_headers, mask_sensitive=False)
+        self.assertEqual(raw_unmasked["Cookie"], "JSESSIONID=secret123")
+        self.assertEqual(raw_unmasked["Authorization"], "Bearer super-secret-jwt")
+
         self.assertTrue(is_relevant_dev_request("https://api.example.com/v1/items", "Fetch", "application/json"))
         self.assertFalse(is_relevant_dev_request("https://cdn.example.com/logo.png", "Image", "image/png"))
 
