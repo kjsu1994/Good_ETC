@@ -445,6 +445,57 @@
   }
   .toast.show { opacity: 1; transform: translateY(0); }
 
+  .sec-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font: 700 10px var(--mono);
+    flex-shrink: 0;
+  }
+  .sec-high { background: rgba(239,68,68,0.18); color: #f87171; border: 1px solid rgba(239,68,68,0.35); }
+  .sec-medium { background: rgba(245,158,11,0.18); color: #fbbf24; border: 1px solid rgba(245,158,11,0.35); }
+  .sec-low { background: rgba(59,130,246,0.16); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3); }
+  .sec-info { background: rgba(148,163,184,0.16); color: var(--text-dim); border: 1px solid var(--border); }
+  .sec-ok { background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.3); }
+  .sec-hero {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .sec-grade {
+    width: 46px;
+    height: 46px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font: 800 22px var(--mono);
+    flex-shrink: 0;
+  }
+  .sec-card {
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface);
+    padding: 10px 12px;
+    margin-bottom: 8px;
+  }
+  .sec-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .sec-card-title { font: 700 12.5px var(--sans); color: var(--text); }
+  .sec-card-meta { font: 500 11px var(--sans); color: var(--text-dim); margin-top: 3px; line-height: 1.5; }
+
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 999px; }
@@ -508,6 +559,7 @@
         <button class="d-tab" data-tab="reqbody">요청 바디</button>
         <button class="d-tab" data-tab="respbody">응답 바디</button>
         <button class="d-tab" data-tab="curl">cURL</button>
+        <button class="d-tab" data-tab="security" id="tab-security">🛡 보안 진단</button>
       </div>
       <div class="detail-body" id="detail-body">
         <div class="empty-state">
@@ -539,6 +591,8 @@
     activeTab: "summary",
     actions: [],
     requests: [],
+    pageUrl: "",
+    securitySummary: null,
     selectedId: "",
     unchecked: new Set(),
     collapsedSteps: new Set(),
@@ -695,11 +749,18 @@
         } catch (_e) {}
         const isSel = r.request_id === S.selectedId;
         const isChk = !S.unchecked.has(r.request_id);
+        const secCounts = (r.security && r.security.counts) || {};
+        const secBadge = secCounts.high
+          ? `<span class="sec-chip sec-high" title="보안 위험(High) ${secCounts.high}건">🔴${secCounts.high}</span>`
+          : secCounts.medium
+            ? `<span class="sec-chip sec-medium" title="보안 주의(Medium) ${secCounts.medium}건">🟠${secCounts.medium}</span>`
+            : "";
         return `
           <div class="req-row ${isSel ? "selected" : ""}" data-req-id="${esc(r.request_id)}">
             <input type="checkbox" class="req-chk" data-req-id="${esc(r.request_id)}" ${isChk ? "checked" : ""} />
             <span class="m-badge ${methodClass(r.method)}">${esc(r.method)}</span>
             <span class="req-path" title="${esc(r.url)}">${esc(shortPath)}</span>
+            ${secBadge}
             <span class="s-badge ${statusClass(r.status)}">${r.status || "..."}</span>
           </div>`;
       }).join("");
@@ -718,9 +779,80 @@
     wrap.scrollTop = prevScroll;
   }
 
+  function renderSecurityTab(entry) {
+    const bodyEl = document.getElementById("detail-body");
+    const sum = S.securitySummary || { score: 100, grade: "A", counts: { high: 0, medium: 0, low: 0, info: 0 }, total_requests: S.requests.length, findings: [] };
+    const c = sum.counts || { high: 0, medium: 0, low: 0, info: 0 };
+    const gradeCls = sum.grade === "A" || sum.grade === "B" ? "sec-ok" : sum.grade === "C" ? "sec-medium" : "sec-high";
+    const renderCards = (list) => {
+      if (!list || !list.length) {
+        return `<div class="sec-card" style="color:var(--text-dim);">✅ 탐지된 패시브 보안 취약점이 없습니다.</div>`;
+      }
+      return list.map((f) => {
+        const sev = String(f.severity || "info").toLowerCase();
+        const sevCls = ["high", "medium", "low", "info"].includes(sev) ? "sec-" + sev : "sec-info";
+        return `
+          <div class="sec-card">
+            <div class="sec-card-head">
+              <span class="sec-chip ${sevCls}">${esc(sev.toUpperCase())}</span>
+              <span class="sec-chip sec-info">${esc(f.category || "보안")}</span>
+              <span class="sec-card-title">${esc(f.title || "")}</span>
+            </div>
+            ${f.evidence ? `<div class="sec-card-meta"><b>근거:</b> ${esc(f.evidence)}</div>` : ""}
+            ${f.remediation ? `<div class="sec-card-meta"><b>조치:</b> ${esc(f.remediation)}</div>` : ""}
+            ${f.owasp ? `<div class="sec-card-meta" style="opacity:.8;"><b>OWASP:</b> ${esc(f.owasp)}</div>` : ""}
+          </div>`;
+      }).join("");
+    };
+
+    const reqSec = entry && entry.security ? entry.security : null;
+    const reqBlock = reqSec ? `
+      <div class="kv-section">
+        <div class="kv-title">선택된 요청 보안 진단 (${esc(entry.method)} · 등급 ${esc(reqSec.grade)} · ${reqSec.score}점)</div>
+        ${renderCards(reqSec.findings)}
+      </div>` : "";
+
+    S.lastTabCopyText = (sum.findings || []).map((f) => `[${String(f.severity||"info").toUpperCase()}] ${f.title}\n- 근거: ${f.evidence}\n- 조치: ${f.remediation}`).join("\n\n");
+    bodyEl.innerHTML = `
+      <div class="sec-hero">
+        <div class="sec-grade ${gradeCls}">${esc(sum.grade || "A")}</div>
+        <div style="flex:1;min-width:180px;">
+          <div style="font:700 13px var(--sans);margin-bottom:4px;">패시브 웹 보안 스코어카드 (${sum.score ?? 100} / 100점)</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="sec-chip sec-high">High ${c.high || 0}</span>
+            <span class="sec-chip sec-medium">Medium ${c.medium || 0}</span>
+            <span class="sec-chip sec-low">Low ${c.low || 0}</span>
+            <span class="sec-chip sec-info">Info ${c.info || 0}</span>
+          </div>
+          <div class="sec-card-meta" style="margin-top:5px;">대상: ${esc(S.pageUrl || "(현재 탭)")} · 분석 요청 ${sum.total_requests || 0}건 (비파괴 패시브 진단 · 민감 값 미노출)</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btn-sec-scan" class="pill-btn is-primary">🛡 현재 페이지 DOM 스캔</button>
+          <button id="btn-sec-md" class="pill-btn">📋 리포트 복사(MD)</button>
+          <button id="btn-sec-ai" class="pill-btn is-active">✨ AI 보안 수정 가이드</button>
+        </div>
+      </div>
+      ${reqBlock}
+      <div class="kv-section">
+        <div class="kv-title">현재 세션 전체 보안 항목 (${(sum.findings || []).length}건)</div>
+        ${renderCards(sum.findings)}
+      </div>`;
+
+    const bScan = document.getElementById("btn-sec-scan");
+    const bMd = document.getElementById("btn-sec-md");
+    const bAi = document.getElementById("btn-sec-ai");
+    if (bScan) bScan.onclick = () => postHost({ type: "run-security-scan" });
+    if (bMd) bMd.onclick = () => postHost({ type: "export-security-md" });
+    if (bAi) bAi.onclick = () => postHost({ type: "ai-security-fix" });
+  }
+
   function renderDetail() {
     const entry = S.requests.find((r) => r.request_id === S.selectedId);
     const bodyEl = document.getElementById("detail-body");
+    if (S.activeTab === "security") {
+      renderSecurityTab(entry);
+      return;
+    }
     if (!entry) return;
 
     const mEl = document.getElementById("d-method");
@@ -812,13 +944,25 @@
       b.classList.toggle("is-active", S.mask);
       b.classList.toggle("is-warn", !S.mask);
     }
+    if (typeof msg.page_url === "string") {
+      S.pageUrl = msg.page_url;
+    }
+    if (msg.security_summary && typeof msg.security_summary === "object") {
+      S.securitySummary = msg.security_summary;
+      const sc = S.securitySummary.counts || {};
+      const warnCnt = (sc.high || 0) + (sc.medium || 0);
+      const tabSec = document.getElementById("tab-security");
+      if (tabSec) {
+        tabSec.textContent = warnCnt ? `🛡 보안 진단 (${warnCnt})` : "🛡 보안 진단";
+      }
+    }
     if (Array.isArray(msg.actions)) {
       S.actions = msg.actions;
     }
     if (Array.isArray(msg.requests)) {
       S.requests = msg.requests;
       renderTimeline();
-      if (S.selectedId) renderDetail();
+      if (S.selectedId || S.activeTab === "security") renderDetail();
     }
     if (msg.replayResult && S.selectedId === msg.replayResult.request_id) {
       S.activeTab = "respbody";

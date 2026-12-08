@@ -1116,6 +1116,27 @@
       }
     });
 
+    window.addEventListener("goodetc:browser-ai-security-fix", (ev) => {
+      const d = ev.detail || {};
+      const prompt = [
+        "개발 중인 웹사이트의 패시브 보안 진단 리포트입니다(쿠키·토큰 등 민감 값은 마스킹됨).",
+        "우선순위(High → Medium → Low) 순으로 각 취약점이 왜 위험한지 초보자도 알기 쉽게 설명하고,",
+        "응답 헤더/스택 단서에 맞춰 바로 적용할 수 있는 웹서버/백엔드 수정 설정 코드를 제안해 주세요.",
+        "",
+        String(d.report || "").slice(0, 4800),
+      ].join("\n");
+      if (typeof UI.sendToTool === "function") {
+        UI.sendToTool("ai", {
+          role: "code",
+          prompt,
+          autoSend: true,
+          toast: "AI 보안 수정 가이드 분석을 시작합니다.",
+        });
+      } else if (typeof UI.openTool === "function") {
+        UI.openTool("ai", { role: "code", prompt, autoSend: true });
+      }
+    });
+
     const wideBtn = document.getElementById("btn-memo-wide");
     const focusBtn = document.getElementById("btn-memo-focus");
     wideBtn?.addEventListener("click", () => {

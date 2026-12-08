@@ -237,6 +237,276 @@
     return `${(b / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function isLocalHostName(host) {
+    const h = String(host || "").toLowerCase();
+    return (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "::1" ||
+      h.endsWith(".local") ||
+      /^10\./.test(h) ||
+      /^192\.168\./.test(h) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    );
+  }
+
+  function auditApiExchange(req, result) {
+    const findings = [];
+    const add = (severity, category, title, evidence, remediation, owasp) => {
+      findings.push({ severity, category, title, evidence, remediation, owasp });
+    };
+    let parsedUrl = null;
+    try {
+      parsedUrl = new URL(req.url);
+    } catch (_e) {
+      // ignore invalid URL
+    }
+    const isHttps = parsedUrl?.protocol === "https:";
+    const isHttp = parsedUrl?.protocol === "http:";
+    const isLocal = isLocalHostName(parsedUrl?.hostname || "");
+
+    if (isHttp) {
+      if (isLocal) {
+        add(
+          "info",
+          "전송 보안",
+          "로컬/사설 HTTP 개발 환경 요청",
+          `현재 요청 프로토콜이 HTTP(${parsedUrl.hostname})입니다.`,
+          "운영 배포 시 HTTPS(TLS 1.2+) 및 HSTS를 반드시 적용하세요.",
+          "A02:2021 Cryptographic Failures",
+        );
+      } else {
+        add(
+          "high",
+          "전송 보안",
+          "외부 호스트에 암호화되지 않은 HTTP 통신 사용",
+          `평문 HTTP 요청: ${parsedUrl.hostname}`,
+          "HTTPS로 전환하고 HTTP→HTTPS 리다이렉트를 적용하세요.",
+          "A02:2021 Cryptographic Failures",
+        );
+      }
+    }
+
+    if (parsedUrl?.search) {
+      const risky = [];
+      const keyRe =
+        /(^|[_\-.])(pass(word|wd)?|pwd|secret|token|access_?token|refresh_?token|api_?key|apikey|auth|session_?id|jsessionid)($|[_\-.])/i;
+      parsedUrl.searchParams.forEach((_v, k) => {
+        if (keyRe.test(k) && !risky.includes(k)) risky.push(k);
+      });
+      if (risky.length) {
+        add(
+          "high",
+          "정보 노출",
+          `URL 쿼리스트링에 민감 파라미터 포함 (${risky.join(", ")})`,
+          "URL 파라미터는 서버 액세스 로그·브라우저 히스토리에 평문 기록될 수 있습니다.",
+          "비밀번호·토큰·API 키는 POST Body 또는 Authorization 헤더로 전달하세요.",
+          "A02:2021 Cryptographic Failures",
+        );
+      }
+    }
+
+    const respHdrs = {};
+    Object.entries(result?.headers || {}).forEach(([k, v]) => {
+      respHdrs[String(k || "").toLowerCase()] = String(v ?? "");
+    });
+    const ct = (respHdrs["content-type"] || "").toLowerCase();
+    const isHtml = ct.includes("html");
+
+    if (isHttps && !respHdrs["strict-transport-security"]) {
+      add(
+        "medium",
+        "보안 헤더",
+        "Strict-Transport-Security (HSTS) 헤더 누락",
+        "HTTPS 응답에 HSTS 헤더가 설정되지 않았습니다.",
+        "Strict-Transport-Security: max-age=31536000; includeSubDomains 헤더를 추가하세요.",
+        "A05:2021 Security Misconfiguration",
+      );
+    }
+    if ((respHdrs["x-content-type-options"] || "").toLowerCase() !== "nosniff") {
+      add(
+        "low",
+        "보안 헤더",
+        "X-Content-Type-Options: nosniff 헤더 누락",
+        "브라우저 MIME 스니핑으로 인한 콘텐츠 해석 오류 위험이 있습니다.",
+        "X-Content-Type-Options: nosniff 헤더를 모든 응답에 추가하세요.",
+        "A05:2021 Security Misconfiguration",
+      );
+    }
+    if (isHtml) {
+      const csp = respHdrs["content-security-policy"] || "";
+      if (!csp) {
+        add(
+          "medium",
+          "보안 헤더",
+          "Content-Security-Policy (CSP) 헤더 누락",
+          "HTML 응답에 CSP 정책이 없습니다.",
+          "default-src 'self' 기반 CSP 정책 적용을 권장합니다.",
+          "A03:2021 Injection / XSS 방어",
+        );
+      } else if (
+        csp.toLowerCase().includes("'unsafe-inline'") ||
+        csp.toLowerCase().includes("'unsafe-eval'")
+      ) {
+        add(
+          "medium",
+          "보안 헤더",
+          "CSP에 'unsafe-inline' 또는 'unsafe-eval' 포함",
+          csp.slice(0, 140),
+          "nonce 또는 hash 기반 CSP로 강화하세요.",
+          "A03:2021 Injection / XSS 방어",
+        );
+      }
+      if (
+        !respHdrs["x-frame-options"] &&
+        !csp.toLowerCase().includes("frame-ancestors")
+      ) {
+        add(
+          "medium",
+          "보안 헤더",
+          "클릭재킹 방어 헤더(X-Frame-Options / frame-ancestors) 누락",
+          "외부 사이트 iframe 삽입 공격에 노출될 수 있습니다.",
+          "X-Frame-Options: SAMEORIGIN 또는 CSP frame-ancestors 'self'를 설정하세요.",
+          "A05:2021 Security Misconfiguration",
+        );
+      }
+    }
+
+    const disclosed = [];
+    ["server", "x-powered-by", "x-aspnet-version"].forEach((h) => {
+      if (respHdrs[h] && (/\d+\.\d+/.test(respHdrs[h]) || h !== "server")) {
+        disclosed.push(`${h}: ${respHdrs[h]}`);
+      }
+    });
+    if (disclosed.length) {
+      add(
+        "low",
+        "정보 노출",
+        "서버/프레임워크 버전 정보 헤더 노출",
+        disclosed.join(", "),
+        "웹서버·프레임워크 설정에서 Server 버전 및 X-Powered-By 헤더를 제거하세요.",
+        "A05:2021 Security Misconfiguration",
+      );
+    }
+
+    const acao = respHdrs["access-control-allow-origin"] || "";
+    const acac = (respHdrs["access-control-allow-credentials"] || "").toLowerCase();
+    if (acao === "*" && acac === "true") {
+      add(
+        "high",
+        "CORS 정책",
+        "위험한 CORS 조합 (Allow-Origin: * + Allow-Credentials: true)",
+        "모든 출처에서 인증 자격증명 요청이 허용되도록 잘못 설정되었습니다.",
+        "Access-Control-Allow-Origin을 신뢰된 특정 도메인으로 제한하세요.",
+        "A05:2021 Security Misconfiguration",
+      );
+    } else if (acao.toLowerCase() === "null") {
+      add(
+        "medium",
+        "CORS 정책",
+        "CORS에서 'null' 출처 허용",
+        "Access-Control-Allow-Origin: null 설정이 감지되었습니다.",
+        "명시적인 신뢰 도메인 화이트리스트만 허용하세요.",
+        "A05:2021 Security Misconfiguration",
+      );
+    }
+
+    // Passive Set-Cookie flag check (never stores raw cookie values)
+    const rawCookie = respHdrs["set-cookie"] || "";
+    if (rawCookie) {
+      rawCookie
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .forEach((line) => {
+          const parts = line.split(";").map((p) => p.trim());
+          const cname = (parts[0] || "").split("=")[0].trim() || "cookie";
+          const attrs = parts.slice(1).map((a) => a.toLowerCase());
+          const hasHttpOnly = attrs.includes("httponly");
+          const hasSecure = attrs.includes("secure");
+          const hasSameSite = attrs.some((a) => a.startsWith("samesite="));
+          const isSess = /(sess|auth|token|jwt|sid|csrf|login)/i.test(cname);
+          if (!hasHttpOnly) {
+            add(
+              isSess ? "high" : "medium",
+              "쿠키 보안",
+              `쿠키 '${cname}'에 HttpOnly 속성 누락`,
+              "XSS 발생 시 스크립트에서 쿠키에 접근할 수 있습니다.",
+              `'${cname}' 쿠키에 HttpOnly 플래그를 추가하세요.`,
+              "A07:2021 Identification and Authentication Failures",
+            );
+          }
+          if (!hasSecure) {
+            add(
+              isHttps ? "high" : "info",
+              "쿠키 보안",
+              `쿠키 '${cname}'에 Secure 속성 누락`,
+              isHttps
+                ? "HTTPS 응답 쿠키에 Secure 플래그가 누락되었습니다."
+                : "HTTPS 운영 배포 시 Secure 플래그가 필수입니다.",
+              `'${cname}' 쿠키에 Secure 속성을 설정하세요.`,
+              "A02:2021 Cryptographic Failures",
+            );
+          }
+          if (!hasSameSite) {
+            add(
+              isSess ? "medium" : "low",
+              "쿠키 보안",
+              `쿠키 '${cname}'에 SameSite 속성 누락`,
+              "CSRF 방어를 위해 SameSite 지정이 권장됩니다.",
+              `'${cname}' 쿠키에 SameSite=Lax 또는 Strict를 지정하세요.`,
+              "A01:2021 Broken Access Control",
+            );
+          }
+        });
+    }
+
+    // Error / stack trace leakage check
+    const bodyStr = String(result?.body || "").slice(0, 16000);
+    const leakPatterns = [
+      ["Python Traceback 노출", /Traceback \(most recent call last\):/i],
+      ["Java/Spring 스택트레이스 노출", /\b(java\.lang\.\w+Exception|org\.springframework\.|at\s+[\w$.]+\([\w$]+\.java:\d+\))/],
+      ["SQL 오류 메시지 노출", /(SQLSTATE\[\w+\]|You have an error in your SQL syntax|ORA-\d{4,5}:|PSQLException|MySqlException|sqlite3\.OperationalError)/i],
+      [".NET 예외 스택 노출", /(System\.\w+Exception:|Server Error in '\/' Application)/i],
+      ["Node/Express 스택트레이스 노출", /at\s+\S+\s+\((?:\/|[A-Za-z]:\\)[^\n)]+\.(?:js|ts):\d+:\d+\)/],
+    ];
+    for (const [label, re] of leakPatterns) {
+      if (re.test(bodyStr)) {
+        add(
+          "high",
+          "정보 노출",
+          label,
+          `HTTP ${result.status} 응답 본문에 내부 스택트레이스/오류 상세가 노출되었습니다.`,
+          "운영 환경에서 디버그 모드를 끄고 일반화된 오류 응답만 반환하세요.",
+          "A05:2021 Security Misconfiguration",
+        );
+        break;
+      }
+    }
+
+    const order = { high: 0, medium: 1, low: 2, info: 3 };
+    const penalty = { high: 18, medium: 10, low: 4, info: 0 };
+    findings.sort((a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9));
+    const counts = { high: 0, medium: 0, low: 0, info: 0 };
+    let score = 100;
+    findings.forEach((f) => {
+      counts[f.severity] = (counts[f.severity] || 0) + 1;
+      score -= penalty[f.severity] || 0;
+    });
+    score = Math.max(0, Math.min(100, score));
+    const grade =
+      counts.high >= 2 || score < 50
+        ? "F"
+        : counts.high === 1 || score < 65
+          ? "D"
+          : score < 78
+            ? "C"
+            : score < 90
+              ? "B"
+              : "A";
+    return { score, grade, counts, findings };
+  }
+
   UI.registerTool({
     id: "api",
     title: "API 스튜디오",
@@ -369,6 +639,7 @@
               <div class="pill-tabs" id="api-res-tabs">
                 <button type="button" class="pill-tab is-active" data-restab="body">Body</button>
                 <button type="button" class="pill-tab" data-restab="headers">Headers</button>
+                <button type="button" class="pill-tab" data-restab="security" id="tab-api-res-sec">보안 점검</button>
               </div>
               <div class="bridge-bar">
                 <button type="button" class="btn btn-sm btn-bridge" id="btn-api-to-json" title="응답을 데이터·비교 스튜디오 JSON 트리에서 보기">${Icons.svg("braces", "svg-ic-sm")} 트리 보기</button>
@@ -379,6 +650,7 @@
             </div>
             <pre id="api-res-body" class="code-output"></pre>
             <pre id="api-res-headers" class="code-output hidden"></pre>
+            <div id="api-res-security" class="code-output hidden" style="white-space:normal;font-family:inherit;"></div>
           </div>
         </div>
       `;
@@ -397,6 +669,8 @@
       const bodyEl = root.querySelector("#api-body");
       const resBodyEl = root.querySelector("#api-res-body");
       const resHeadersEl = root.querySelector("#api-res-headers");
+      const resSecurityEl = root.querySelector("#api-res-security");
+      const resSecTabBtn = root.querySelector("#tab-api-res-sec");
       const statusBadge = root.querySelector("#api-status-badge");
       const sizeBadge = root.querySelector("#api-size-badge");
       const histListEl = root.querySelector("#api-history-list");
@@ -423,6 +697,92 @@
           : `${Icons.svg("bot", "svg-ic-sm")} AI 분석`;
       }
 
+      function renderSecurityAudit(audit) {
+        if (!resSecurityEl) return;
+        if (!audit) {
+          resSecurityEl.innerHTML = `<div class="todo-empty">API 요청을 전송하면 응답 보안 헤더·쿠키 속성·CORS·정보 노출 여부를 패시브 진단합니다.</div>`;
+          if (resSecTabBtn) resSecTabBtn.textContent = "보안 점검";
+          return;
+        }
+        const warnCnt = (audit.counts.high || 0) + (audit.counts.medium || 0);
+        if (resSecTabBtn) {
+          resSecTabBtn.textContent = warnCnt
+            ? `보안 점검 (${warnCnt})`
+            : "보안 점검 ✓";
+        }
+        const gradeBadge =
+          audit.grade === "A" || audit.grade === "B"
+            ? "badge-ok"
+            : audit.grade === "C"
+              ? "badge-warn"
+              : "badge-danger";
+        const rows = audit.findings.length
+          ? audit.findings
+              .map((f) => {
+                const cls =
+                  f.severity === "high"
+                    ? "badge-danger"
+                    : f.severity === "medium"
+                      ? "badge-warn"
+                      : f.severity === "low"
+                        ? "badge-info"
+                        : "";
+                return `
+                  <div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--surface-2,transparent);">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                      <span class="badge ${cls}">${App.escapeHtml(f.severity.toUpperCase())}</span>
+                      <span class="badge">${App.escapeHtml(f.category)}</span>
+                      <strong>${App.escapeHtml(f.title)}</strong>
+                    </div>
+                    <div style="font-size:12px;opacity:.85;margin-bottom:2px;">근거: ${App.escapeHtml(f.evidence)}</div>
+                    <div style="font-size:12px;opacity:.9;">조치: ${App.escapeHtml(f.remediation)}</div>
+                  </div>`;
+              })
+              .join("")
+          : `<div class="todo-empty">✅ 탐지된 주요 패시브 보안 취약점이 없습니다.</div>`;
+
+        resSecurityEl.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="badge ${gradeBadge}">보안 등급 ${App.escapeHtml(audit.grade)} (${audit.score}점)</span>
+              <span class="badge badge-danger">High ${audit.counts.high}</span>
+              <span class="badge badge-warn">Medium ${audit.counts.medium}</span>
+              <span class="badge badge-info">Low ${audit.counts.low}</span>
+              <span class="badge">Info ${audit.counts.info}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-api-sec-ai">${Icons.svg("bot", "svg-ic-sm")} AI 보안 수정 가이드</button>
+          </div>
+          ${rows}`;
+
+        const secAiBtn = resSecurityEl.querySelector("#btn-api-sec-ai");
+        if (secAiBtn) {
+          secAiBtn.onclick = () => {
+            const req = lastResponse?.req;
+            const summaryLines = audit.findings.map(
+              (f, idx) =>
+                `${idx + 1}. [${f.severity.toUpperCase()}] (${f.category}) ${f.title}\n   - 근거: ${f.evidence}\n   - 권장 조치: ${f.remediation}`,
+            );
+            const prompt = [
+              "아래는 개발 중인 웹 API의 패시브 보안 진단 결과입니다(민감 토큰/쿠키 값은 마스킹됨).",
+              "각 항목의 보안 위험을 쉽게 설명하고, 실무에서 바로 적용할 수 있는 백엔드/웹서버 설정 수정 코드를 우선순위(High → Medium → Low) 순으로 제안해 주세요.",
+              "",
+              `대상: ${req ? `${req.method} ${req.url}` : `${methodEl.value} ${urlEl.value}`}`,
+              `보안 등급: ${audit.grade} (${audit.score} / 100점)`,
+              "",
+              summaryLines.length
+                ? summaryLines.join("\n")
+                : "탐지된 취약점이 없습니다. 추가 보안 강화 체크리스트를 제안해 주세요.",
+            ].join("\n");
+            UI.sendToTool("ai", {
+              role: "code",
+              prompt,
+              autoSend: true,
+              toast: "보안 진단 결과를 AI 어시스턴트로 전달해 수정 가이드를 생성합니다.",
+            });
+          };
+        }
+      }
+
       function resetResponseView() {
         lastResponse = null;
         statusBadge.className = "badge";
@@ -431,6 +791,7 @@
         sizeBadge.textContent = "0 B";
         resBodyEl.textContent = "";
         resHeadersEl.textContent = "";
+        renderSecurityAudit(null);
         setAiBtnEmphasis(false);
       }
 
@@ -508,6 +869,7 @@
             .forEach((b) => b.classList.toggle("is-active", b === btn));
           resBodyEl.classList.toggle("hidden", target !== "body");
           resHeadersEl.classList.toggle("hidden", target !== "headers");
+          resSecurityEl?.classList.toggle("hidden", target !== "security");
         };
       });
 
@@ -871,6 +1233,7 @@
           resHeadersEl.textContent = Object.entries(result.headers || {})
             .map(([k, v]) => `${k}: ${v}`)
             .join("\n");
+          renderSecurityAudit(auditApiExchange(req, result));
 
           const hist = loadHistory();
           hist.unshift({
@@ -1132,6 +1495,7 @@
       renderCollections();
       renderHistory();
       updateReqTabBadges();
+      renderSecurityAudit(null);
 
       if (window.GoodEtcContextMenu && !root._apiCtxWired) {
         root._apiCtxWired = true;

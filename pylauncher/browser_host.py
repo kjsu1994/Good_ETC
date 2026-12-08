@@ -30,6 +30,131 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import parse_qsl, quote_plus, urljoin, urlparse
 
+try:
+    from pylauncher.security_audit import (
+        audit_http_entry,
+        format_security_report_markdown,
+        parse_set_cookie_flags,
+        summarize_session_audit,
+    )
+except ImportError:
+    from security_audit import (  # type: ignore
+        audit_http_entry,
+        format_security_report_markdown,
+        parse_set_cookie_flags,
+        summarize_session_audit,
+    )
+
+
+DOM_SECURITY_AUDIT_JS = r"""
+(function () {
+  try {
+    const findings = [];
+    const loc = window.location;
+    const isHttps = loc.protocol === "https:";
+    const isHttp = loc.protocol === "http:";
+    const pageUrl = loc.href;
+
+    function scanDoc(doc, docUrl) {
+      if (!doc) return;
+      // 1. Password inputs on cleartext HTTP
+      if (isHttp) {
+        const pwInputs = doc.querySelectorAll('input[type="password"]');
+        if (pwInputs.length > 0) {
+          findings.push({
+            id: "dom_http_password_form",
+            category: "전송 보안",
+            severity: "high",
+            title: "평문 HTTP 페이지에 비밀번호 입력 폼 존재 (" + pwInputs.length + "개)",
+            evidence: "HTTP 환경(" + docUrl + ")에서 비밀번호 입력 필드가 평문 전송될 위험이 있습니다.",
+            remediation: "로그인·회원가입·비밀번호 변경 페이지는 반드시 HTTPS로 제공하세요.",
+            owasp: "A02:2021 Cryptographic Failures",
+            url: docUrl
+          });
+        }
+      }
+      // 2. Mixed Content on HTTPS pages
+      if (isHttps) {
+        const mixed = [];
+        doc.querySelectorAll("script[src], img[src], iframe[src], link[href], form[action]").forEach(function (el) {
+          const attr = el.getAttribute("src") || el.getAttribute("href") || el.getAttribute("action") || "";
+          if (/^http:\/\//i.test(attr.trim())) {
+            mixed.push(el.tagName.toLowerCase() + ": " + attr.trim().slice(0, 90));
+          }
+        });
+        if (mixed.length > 0) {
+          findings.push({
+            id: "dom_mixed_content",
+            category: "전송 보안",
+            severity: "high",
+            title: "HTTPS 페이지 내 HTTP 리소스 혼용 (Mixed Content " + mixed.length + "건)",
+            evidence: mixed.slice(0, 3).join(", "),
+            remediation: "모든 외부 스크립트·이미지·iframe·form 주소를 HTTPS로 통일하고 CSP upgrade-insecure-requests를 적용하세요.",
+            owasp: "A02:2021 Cryptographic Failures",
+            url: docUrl
+          });
+        }
+      }
+      // 3. target="_blank" without rel="noopener"
+      let unsafeBlank = 0;
+      doc.querySelectorAll('a[target="_blank"]').forEach(function (a) {
+        const rel = (a.getAttribute("rel") || "").toLowerCase();
+        if (!rel.includes("noopener") && !rel.includes("noreferrer")) {
+          unsafeBlank += 1;
+        }
+      });
+      if (unsafeBlank > 0) {
+        findings.push({
+          id: "dom_target_blank_noopener",
+          category: "DOM 위생",
+          severity: "low",
+          title: 'target="_blank" 링크에 rel="noopener noreferrer" 누락 (' + unsafeBlank + "개)",
+          evidence: "구형 브라우저 환경에서 역탭내빙(Reverse Tabnabbing) 위험이 있을 수 있습니다.",
+          remediation: '새 탭으로 열리는 외부 링크에 rel="noopener noreferrer" 속성을 추가하세요.',
+          owasp: "A05:2021 Security Misconfiguration",
+          url: docUrl
+        });
+      }
+      // 4. External scripts without SRI integrity
+      let noSri = 0;
+      doc.querySelectorAll("script[src]").forEach(function (s) {
+        const src = (s.getAttribute("src") || "").trim();
+        if (/^https?:\/\//i.test(src) && !src.startsWith(loc.origin) && !s.getAttribute("integrity")) {
+          noSri += 1;
+        }
+      });
+      if (noSri > 0) {
+        findings.push({
+          id: "dom_external_script_no_sri",
+          category: "DOM 위생",
+          severity: "info",
+          title: "외부 CDN 스크립트에 SRI(integrity) 속성 미적용 (" + noSri + "개)",
+          evidence: "외부 도메인 스크립트가 변조될 경우를 대비한 무결성 검증(Subresource Integrity)이 없습니다.",
+          remediation: "고정 버전 CDN 스크립트에는 integrity 및 crossorigin 속성을 추가하는 것을 권장합니다.",
+          owasp: "A08:2021 Software and Data Integrity Failures",
+          url: docUrl
+        });
+      }
+    }
+
+    scanDoc(document, pageUrl);
+    document.querySelectorAll("iframe").forEach(function (fr) {
+      try {
+        if (fr.contentDocument) scanDoc(fr.contentDocument, fr.src || pageUrl);
+      } catch (_e) {}
+    });
+
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(JSON.stringify({
+        type: "goodetc:dom-security-result",
+        url: pageUrl,
+        findings: findings
+      }));
+    }
+  } catch (_e) {}
+})();
+"""
+
 
 # =========================================================================
 # Pure, GUI-Independent Helpers (100% Unit-Testable)
@@ -1365,6 +1490,7 @@ class BrowserTab:
     dev_requests: list[dict[str, Any]] = field(default_factory=list)
     dev_req_by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
     dev_actions: list[dict[str, str]] = field(default_factory=list)
+    dev_dom_findings: list[dict[str, Any]] = field(default_factory=list)
     dev_action_seq: int = 0
     dev_cur_action_id: str = "init"
     dev_cur_action_label: str = "초기 페이지 로드"
@@ -3219,6 +3345,13 @@ def run_browser_host(
                         if len(tab.dev_actions) > 80:
                             tab.dev_actions.pop(0)
                     return
+                if mtype == "goodetc:dom-security-result":
+                    raw_findings = msg.get("findings")
+                    if isinstance(raw_findings, list):
+                        tab.dev_dom_findings = [
+                            f for f in raw_findings if isinstance(f, dict)
+                        ][:40]
+                    return
                 if tab.incognito or mtype != "goodetc:cred-submit":
                     return
                 origin = normalize_credential_origin(str(msg.get("origin") or tab.url))
@@ -4644,6 +4777,38 @@ def run_browser_host(
                         pass
 
                 rx_resp.DevToolsProtocolEventReceived += _on_resp
+
+                rx_resp_extra = tab.core.GetDevToolsProtocolEventReceiver(
+                    "Network.responseReceivedExtraInfo"
+                )
+
+                def _on_resp_extra(_s: Any, ev: Any, _t: BrowserTab = tab) -> None:
+                    try:
+                        payload = json.loads(str(ev.ParameterObjectAsJson or "{}"))
+                        req_id = str(payload.get("requestId") or "")
+                        entry = _t.dev_req_by_id.get(req_id)
+                        if not entry:
+                            return
+                        extra_hdrs = payload.get("headers") or {}
+                        if isinstance(extra_hdrs, dict):
+                            merged = dict(entry.get("response_headers") or {})
+                            raw_cookies: list[str] = []
+                            for ek, ev_val in extra_hdrs.items():
+                                k_str = str(ek or "").strip()
+                                if not k_str or k_str.startswith(":"):
+                                    continue
+                                if k_str.lower() == "set-cookie":
+                                    raw_cookies.append(str(ev_val or ""))
+                                else:
+                                    merged[k_str] = str(ev_val or "")
+                            entry["response_headers"] = merged
+                            if raw_cookies:
+                                # Store ONLY cookie names & security attribute flags (never values)
+                                entry["cookie_flags"] = parse_set_cookie_flags(raw_cookies)
+                    except Exception:
+                        pass
+
+                rx_resp_extra.DevToolsProtocolEventReceived += _on_resp_extra
             except Exception:
                 tab.dev_cdp_enabled = False
 
@@ -4723,6 +4888,7 @@ def run_browser_host(
                             "response_body": pretty_format_body(str(e.get("response_body") or "")),
                             "curl": build_curl_command(e, mask_sensitive=mask),
                             "full_text": format_request_detail_text(e, mask_sensitive=mask),
+                            "security": audit_http_entry(e),
                         }
                     )
                 return out
@@ -4746,13 +4912,16 @@ def run_browser_host(
                     self._enable_dev_network_capture(cur_tab)
                 reqs = list(cur_tab.dev_requests if cur_tab else [])
                 acts = list(cur_tab.dev_actions if cur_tab else [])
+                dom_f = list(cur_tab.dev_dom_findings if cur_tab else [])
                 sig = (
                     len(reqs),
                     len(acts),
+                    len(dom_f),
                     acts[-1]["id"] if acts else "",
                     reqs[-1]["request_id"] if reqs else "",
                     reqs[-1]["status"] if reqs else 0,
                     len(reqs[-1].get("response_body") or "") if reqs else 0,
+                    len(reqs[-1].get("cookie_flags") or []) if reqs else 0,
                     state["mask_sensitive"],
                     state["recording"],
                 )
@@ -4764,8 +4933,10 @@ def run_browser_host(
                         "theme": self._theme,
                         "recording": state["recording"],
                         "mask": state["mask_sensitive"],
+                        "page_url": cur_tab.url if cur_tab else "",
                         "actions": acts,
                         "requests": _serialize_requests(cur_tab) if cur_tab else [],
+                        "security_summary": summarize_session_audit(reqs, dom_f),
                     }
                 )
 
@@ -4895,6 +5066,7 @@ def run_browser_host(
                         cur_tab.dev_requests.clear()
                         cur_tab.dev_req_by_id.clear()
                         cur_tab.dev_actions.clear()
+                        cur_tab.dev_dom_findings.clear()
                         cur_tab.dev_cur_action_id = "init"
                         cur_tab.dev_cur_action_label = "초기 페이지 로드"
                         _sync_requests(force=True)
@@ -4966,6 +5138,44 @@ def run_browser_host(
                             _push_ui({"toast": "✨ AI 어시스턴트에서 쉬운 설명을 생성합니다"})
                     elif mtype == "open-f12":
                         self._open_builtin_devtools()
+                    elif mtype == "run-security-scan" and cur_tab:
+                        if cur_tab.core:
+                            try:
+                                cur_tab.core.ExecuteScriptAsync(DOM_SECURITY_AUDIT_JS)
+                            except Exception:
+                                pass
+                        _sync_requests(force=True)
+                        _push_ui({"toast": "🛡 현재 페이지 DOM 및 트래픽 보안 스캔 완료"})
+                    elif mtype == "export-security-md" and cur_tab:
+                        summary = summarize_session_audit(
+                            list(cur_tab.dev_requests),
+                            list(cur_tab.dev_dom_findings),
+                        )
+                        md = format_security_report_markdown(summary, cur_tab.url)
+                        Clipboard.SetText(md)
+                        _push_ui({"toast": "📋 보안 진단 리포트(Markdown)를 복사했습니다"})
+                    elif mtype == "ai-security-fix" and cur_tab:
+                        summary = summarize_session_audit(
+                            list(cur_tab.dev_requests),
+                            list(cur_tab.dev_dom_findings),
+                        )
+                        md = format_security_report_markdown(summary, cur_tab.url)
+                        self._dispatch_home_event(
+                            "goodetc:browser-ai-security-fix",
+                            {
+                                "page_url": cur_tab.url,
+                                "grade": summary.get("grade", "A"),
+                                "score": summary.get("score", 100),
+                                "report": md[:5000],
+                            },
+                        )
+                        self._focus_home_tab()
+                        try:
+                            self.Activate()
+                            self.BringToFront()
+                        except Exception:
+                            pass
+                        _push_ui({"toast": "✨ AI 어시스턴트에서 보안 수정 가이드를 생성합니다"})
                     elif mtype in ("export-postman", "copy-multi-curl", "copy-api-md") and cur_tab:
                         id_set = set(str(x) for x in (msg.get("ids") or []))
                         selected = [r for r in cur_tab.dev_requests if str(r.get("request_id") or "") in id_set]
