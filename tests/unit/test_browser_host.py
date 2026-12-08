@@ -1,0 +1,133 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from pylauncher.browser_host import (
+    PasswordVault,
+    classify_credential_change,
+    dpapi_decrypt,
+    dpapi_encrypt,
+    format_ram_mb,
+    get_process_tree_ram_bytes,
+    is_blocked_resource,
+    is_local_or_private_host,
+    is_suspicious_redirect,
+    normalize_credential_origin,
+    normalize_navigation_input,
+    upsert_credential,
+)
+
+
+class BrowserHostHelpersTest(unittest.TestCase):
+    def test_normalize_navigation_input_urls_and_queries(self) -> None:
+        self.assertEqual(
+            normalize_navigation_input("https://github.com/kjsu1994/Good_ETC"),
+            "https://github.com/kjsu1994/Good_ETC",
+        )
+        self.assertEqual(
+            normalize_navigation_input("naver.com"),
+            "https://naver.com",
+        )
+        self.assertEqual(
+            normalize_navigation_input("localhost:8085/index.html"),
+            "http://localhost:8085/index.html",
+        )
+        self.assertEqual(
+            normalize_navigation_input("192.168.1.74:8080/redmine"),
+            "http://192.168.1.74:8080/redmine",
+        )
+        self.assertIn(
+            "google.com/search?q=",
+            normalize_navigation_input("파이썬 경량 브라우저"),
+        )
+        self.assertIn(
+            "search.naver.com/search.naver?query=",
+            normalize_navigation_input("오늘 서울 날씨", search_engine="naver"),
+        )
+
+    def test_ad_and_tracker_blocking_preserves_local_and_first_party(self) -> None:
+        self.assertTrue(
+            is_blocked_resource("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "news.naver.com")
+        )
+        self.assertTrue(
+            is_blocked_resource("https://cdn.doubleclick.net/pixel.gif", "example.com")
+        )
+        self.assertTrue(
+            is_blocked_resource("https://siape.veta.naver.com/fxshow", "www.naver.com")
+        )
+        # Never block local / LAN / same-host first-party assets
+        self.assertFalse(
+            is_blocked_resource("http://127.0.0.1:7000/app/core/ui.js", "127.0.0.1")
+        )
+        self.assertFalse(
+            is_blocked_resource("http://192.168.1.146/Git/app.js", "192.168.1.146")
+        )
+        self.assertFalse(
+            is_blocked_resource("https://github.com/assets/app.js", "github.com")
+        )
+
+    def test_suspicious_redirect_guard(self) -> None:
+        # Disallowed schemes blocked even if user initiated
+        self.assertTrue(is_suspicious_redirect("vbscript:msgbox(1)", "https://a.com", is_user_initiated=True))
+        self.assertTrue(is_suspicious_redirect("ms-msdt:/id", "https://a.com", is_user_initiated=True))
+        # Non-user-initiated hijack to ad network blocked
+        self.assertTrue(
+            is_suspicious_redirect("https://popads.net/click", "https://news.example.com", is_user_initiated=False)
+        )
+        # Normal OAuth / login redirect allowed
+        self.assertFalse(
+            is_suspicious_redirect("https://accounts.google.com/o/oauth2", "https://github.com", is_user_initiated=False)
+        )
+        # User-initiated click always allowed for http/https
+        self.assertFalse(
+            is_suspicious_redirect("https://www.naver.com", "https://github.com", is_user_initiated=True)
+        )
+
+    def test_ram_formatting_and_measurement(self) -> None:
+        self.assertEqual(format_ram_mb(150 * 1024 * 1024), "150MB")
+        self.assertEqual(format_ram_mb(1536 * 1024 * 1024), "1.5GB")
+        self.assertTrue(is_local_or_private_host("127.0.0.1"))
+        self.assertTrue(is_local_or_private_host("192.168.0.10"))
+        self.assertFalse(is_local_or_private_host("google.com"))
+        if os.name == "nt":
+            self.assertGreater(get_process_tree_ram_bytes(), 5 * 1024 * 1024)
+
+    def test_dpapi_vault_and_password_change_detection(self) -> None:
+        self.assertEqual(
+            normalize_credential_origin("https://NID.Naver.com/nidlogin.login?mode=form"),
+            "https://nid.naver.com",
+        )
+        # Round-trip DPAPI encryption on Windows
+        secret = b'{"user":"alice","pw":"S3cr3t!"}'
+        enc = dpapi_encrypt(secret)
+        if os.name == "nt":
+            self.assertNotEqual(enc, secret)
+        self.assertEqual(dpapi_decrypt(enc), secret)
+
+        # Classify new -> unchanged -> updated (password changed)
+        with tempfile.TemporaryDirectory() as tmp:
+            vault_path = Path(tmp) / "vault.dpapi"
+            vault = PasswordVault(vault_path)
+            self.assertEqual(vault.classify("https://example.com/login", "alice", "pw1"), "new")
+            vault.save_credential("https://example.com/login", "alice", "pw1")
+            self.assertEqual(vault.classify("https://example.com/signin", "alice", "pw1"), "unchanged")
+            self.assertEqual(vault.classify("https://example.com/signin", "alice", "pw2_new"), "updated")
+
+            # Re-load from encrypted disk file & verify updated password persists
+            vault.save_credential("https://example.com/signin", "alice", "pw2_new")
+            reloaded = PasswordVault(vault_path)
+            found = reloaded.find_for_origin("https://example.com/dashboard")
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["password"], "pw2_new")
+            reloaded.delete_credential("https://example.com", "alice")
+            self.assertEqual(reloaded.find_for_origin("https://example.com"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

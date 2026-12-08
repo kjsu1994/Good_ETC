@@ -1,0 +1,2665 @@
+#!/usr/bin/env python3
+"""Good ETC Lightweight Native Multi-Tab WebView2 Browser Host.
+
+Uses Windows built-in Microsoft Edge WebView2 via pythonnet/WinForms so every
+website (Google, Naver, YouTube, GitHub, enterprise groupware/ERP) works with
+full compatibility while eliminating Chrome's background bloat via:
+  - Native CoreWebView2.TrySuspendAsync() auto-sleep for inactive tabs
+  - One-click Memory Sweep + live process-tree RAM readout
+  - Engine-level WebResourceRequested ad/tracker blocking
+  - Non-user-initiated forced-redirect & popup spam protection
+  - Per-tab InPrivate (Incognito) mode, drag-and-drop & clean downloads
+  - Good ETC pinned home tab with live Dark/Light theme & favorites bridge
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import ctypes.wintypes as wintypes
+import json
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+from urllib.parse import quote_plus, urlparse
+
+
+# =========================================================================
+# Pure, GUI-Independent Helpers (100% Unit-Testable)
+# =========================================================================
+
+AD_TRACKER_DOMAINS: frozenset[str] = frozenset(
+    {
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "pagead2.googlesyndication.com",
+        "tpc.googlesyndication.com",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "taboola.com",
+        "outbrain.com",
+        "criteo.com",
+        "criteo.net",
+        "adnxs.com",
+        "pubmatic.com",
+        "rubiconproject.com",
+        "openx.net",
+        "casalemedia.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "hotjar.com",
+        "clarity.ms",
+        "ads-twitter.com",
+        "ad.doubleclick.net",
+        "ads.naver.com",
+        "adcr.naver.com",
+        "veta.naver.com",
+        "siape.veta.naver.com",
+        "gfp.veta.naver.com",
+        "ad.daum.net",
+        "display.ad.daum.net",
+        "adex.ednplus.com",
+        "realclick.co.kr",
+        "mobon.net",
+        "mediacategory.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "exoclick.com",
+        "mgid.com",
+        "revcontent.com",
+        "zedo.com",
+        "adroll.com",
+        "moatads.com",
+        "adsrvr.org",
+        "amazon-adsystem.com",
+        "bing.com/bat.js",
+        "bat.bing.com",
+        "analytics.tiktok.com",
+        "pixel.facebook.com",
+    }
+)
+
+DISALLOWED_REDIRECT_SCHEMES: frozenset[str] = frozenset(
+    {"vbscript", "ms-msdt", "search-ms", "ms-officecmd", "javascript"}
+)
+
+_IP_HOST_RE = re.compile(
+    r"^(localhost|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?(/.*)?$", re.IGNORECASE
+)
+_DOMAIN_LIKE_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]{2,})+(?::\d+)?(?:/.*)?$",
+    re.IGNORECASE,
+)
+
+
+def normalize_navigation_input(raw: str, search_engine: str = "google") -> str:
+    """Turn an omnibox entry into a valid URL or search query URL."""
+    text = str(raw or "").strip()
+    if not text:
+        return "about:blank"
+
+    low = text.lower()
+    if low.startswith(("http://", "https://", "about:", "file://")):
+        return text
+
+    if " " not in text:
+        if _IP_HOST_RE.match(text):
+            return f"http://{text}"
+        if _DOMAIN_LIKE_RE.match(text):
+            return f"https://{text}"
+
+    q = quote_plus(text)
+    if search_engine == "naver":
+        return f"https://search.naver.com/search.naver?query={q}"
+    return f"https://www.google.com/search?q={q}"
+
+
+def _extract_host(url: str) -> str:
+    try:
+        return (urlparse(str(url or "")).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def _host_matches_domain_set(host: str, domain_set: frozenset[str]) -> bool:
+    if not host:
+        return False
+    if host in domain_set:
+        return True
+    parts = host.split(".")
+    for i in range(1, len(parts) - 1):
+        suffix = ".".join(parts[i:])
+        if suffix in domain_set:
+            return True
+    return False
+
+
+def is_local_or_private_host(host: str) -> bool:
+    if not host:
+        return False
+    h = host.lower()
+    if h in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    if h.startswith(("192.168.", "10.")):
+        return True
+    if h.startswith("172."):
+        parts = h.split(".")
+        if len(parts) >= 2 and parts[1].isdigit() and 16 <= int(parts[1]) <= 31:
+            return True
+    return False
+
+
+def is_blocked_resource(url: str, page_host: str = "") -> bool:
+    """Return True if a sub-resource URL matches the lightweight ad/tracker list."""
+    host = _extract_host(url)
+    if not host or is_local_or_private_host(host):
+        return False
+    if page_host and host == page_host.lower():
+        return False
+    return _host_matches_domain_set(host, AD_TRACKER_DOMAINS)
+
+
+def is_suspicious_redirect(
+    target_url: str,
+    current_url: str = "",
+    *,
+    is_user_initiated: bool = True,
+) -> bool:
+    """Detect malicious/ad-hijack automatic redirects while allowing normal browsing."""
+    raw = str(target_url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False
+
+    scheme = (parsed.scheme or "").lower()
+    if scheme in DISALLOWED_REDIRECT_SCHEMES:
+        return True
+
+    if is_user_initiated:
+        return False
+
+    target_host = (parsed.hostname or "").lower()
+    current_host = _extract_host(current_url)
+    if not target_host or target_host == current_host:
+        return False
+    if is_local_or_private_host(target_host):
+        return False
+
+    # Block automatic non-user-initiated redirects to ad/hijack domains
+    return _host_matches_domain_set(target_host, AD_TRACKER_DOMAINS)
+
+
+def format_ram_mb(byte_count: int) -> str:
+    mb = max(0, int(byte_count)) / (1024 * 1024)
+    if mb >= 1024:
+        return f"{mb / 1024:.1f}GB"
+    return f"{int(round(mb))}MB"
+
+
+def get_process_tree_ram_bytes() -> int:
+    """Measure Working Set RAM of this process + child WebView2 processes on Windows."""
+    if os.name != "nt":
+        return 0
+    try:
+        kernel32 = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+
+        TH32CS_SNAPPROCESS = 0x00000002
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        PROCESS_VM_READ = 0x0010
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap == wintypes.HANDLE(-1).value:
+            return 0
+
+        children_map: dict[int, list[int]] = {}
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                children_map.setdefault(entry.th32ParentProcessID, []).append(
+                    entry.th32ProcessID
+                )
+                ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snap)
+
+        my_pid = os.getpid()
+        tree_pids: set[int] = set()
+        stack = [my_pid]
+        while stack:
+            pid = stack.pop()
+            if pid in tree_pids:
+                continue
+            tree_pids.add(pid)
+            stack.extend(children_map.get(pid, ()))
+
+        total = 0
+        pmc = PROCESS_MEMORY_COUNTERS()
+        pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+        for pid in tree_pids:
+            handle = kernel32.OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid
+            )
+            if not handle:
+                continue
+            try:
+                if psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+                    total += int(pmc.WorkingSetSize)
+            finally:
+                kernel32.CloseHandle(handle)
+        return total
+    except Exception:
+        return 0
+
+
+def _apply_windows_dark_titlebar(hwnd: int, dark: bool) -> None:
+    if os.name != "nt" or not hwnd:
+        return
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        val = ctypes.c_int(1 if dark else 0)
+        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 2004+ / Win11)
+        res = dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), 20, ctypes.byref(val), ctypes.sizeof(val)
+        )
+        if res != 0:
+            dwmapi.DwmSetWindowAttribute(
+                wintypes.HWND(hwnd), 19, ctypes.byref(val), ctypes.sizeof(val)
+            )
+    except Exception:
+        pass
+
+
+def _enable_high_dpi() -> None:
+    if os.name != "nt":
+        return
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+
+
+def _default_profile_dir() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home())
+    path = Path(base) / "GoodETC" / "BrowserProfile"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _default_downloads_dir() -> Path:
+    dl = Path.home() / "Downloads"
+    dl.mkdir(parents=True, exist_ok=True)
+    return dl
+
+
+# =========================================================================
+# Windows DPAPI Encrypted Local Password Vault (0 MB idle overhead)
+# =========================================================================
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+
+def dpapi_encrypt(plaintext: bytes) -> bytes:
+    """Encrypt bytes bound to the current Windows user account via DPAPI."""
+    if os.name != "nt" or not plaintext:
+        return plaintext
+    buf = ctypes.create_string_buffer(plaintext, len(plaintext))
+    in_blob = _DATA_BLOB(len(plaintext), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
+    out_blob = _DATA_BLOB()
+    ok = ctypes.windll.crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        "GoodETC_Vault",
+        None,
+        None,
+        None,
+        0x01,  # CRYPTPROTECT_UI_FORBIDDEN
+        ctypes.byref(out_blob),
+    )
+    if not ok:
+        raise OSError("CryptProtectData failed")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out_blob.pbData)
+
+
+def dpapi_decrypt(blob: bytes) -> bytes:
+    """Decrypt bytes previously protected by dpapi_encrypt."""
+    if os.name != "nt" or not blob:
+        return blob
+    buf = ctypes.create_string_buffer(blob, len(blob))
+    in_blob = _DATA_BLOB(len(blob), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
+    out_blob = _DATA_BLOB()
+    ok = ctypes.windll.crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0x01,  # CRYPTPROTECT_UI_FORBIDDEN
+        ctypes.byref(out_blob),
+    )
+    if not ok:
+        raise OSError("CryptUnprotectData failed")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out_blob.pbData)
+
+
+def normalize_credential_origin(url: str) -> str:
+    try:
+        p = urlparse((url or "").strip())
+        if p.scheme in ("http", "https") and p.netloc:
+            return f"{p.scheme.lower()}://{p.netloc.lower()}"
+    except Exception:
+        pass
+    return ""
+
+
+def classify_credential_change(
+    entries: list[dict[str, Any]],
+    origin: str,
+    username: str,
+    password: str,
+) -> str:
+    """Classify a submitted login as 'new', 'updated' (password changed), or 'unchanged'."""
+    norm_origin = normalize_credential_origin(origin)
+    norm_user = (username or "").strip()
+    if not norm_origin or not norm_user or not password:
+        return "unchanged"
+    for item in entries:
+        if (
+            str(item.get("origin") or "").lower() == norm_origin
+            and str(item.get("username") or "").strip() == norm_user
+        ):
+            if str(item.get("password") or "") == password:
+                return "unchanged"
+            return "updated"
+    return "new"
+
+
+def upsert_credential(
+    entries: list[dict[str, Any]],
+    origin: str,
+    username: str,
+    password: str,
+) -> list[dict[str, Any]]:
+    """Insert or update a saved credential entry for (origin, username)."""
+    norm_origin = normalize_credential_origin(origin)
+    norm_user = (username or "").strip()
+    if not norm_origin or not norm_user or not password:
+        return list(entries)
+    now_ts = int(time.time())
+    updated_list: list[dict[str, Any]] = []
+    replaced = False
+    for item in entries:
+        if (
+            str(item.get("origin") or "").lower() == norm_origin
+            and str(item.get("username") or "").strip() == norm_user
+        ):
+            updated_list.append(
+                {
+                    "origin": norm_origin,
+                    "host": _extract_host(norm_origin),
+                    "username": norm_user,
+                    "password": password,
+                    "updated_at": now_ts,
+                }
+            )
+            replaced = True
+        else:
+            updated_list.append(dict(item))
+    if not replaced:
+        updated_list.append(
+            {
+                "origin": norm_origin,
+                "host": _extract_host(norm_origin),
+                "username": norm_user,
+                "password": password,
+                "updated_at": now_ts,
+            }
+        )
+    return updated_list
+
+
+class PasswordVault:
+    """DPAPI-encrypted local credential store."""
+
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self._path = path or (_default_profile_dir().parent / "vault.dpapi")
+        self._entries: list[dict[str, Any]] = self._load()
+
+    def _load(self) -> list[dict[str, Any]]:
+        try:
+            if not self._path.is_file():
+                return []
+            raw = self._path.read_bytes()
+            if not raw:
+                return []
+            plain = dpapi_decrypt(raw)
+            data = json.loads(plain.decode("utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save(self) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(self._entries, ensure_ascii=False).encode("utf-8")
+            self._path.write_bytes(dpapi_encrypt(payload))
+        except Exception:
+            pass
+
+    def all_entries(self) -> list[dict[str, Any]]:
+        return [dict(e) for e in self._entries]
+
+    def find_for_origin(self, url: str) -> list[dict[str, Any]]:
+        norm = normalize_credential_origin(url)
+        if not norm:
+            return []
+        matches = [
+            dict(e)
+            for e in self._entries
+            if str(e.get("origin") or "").lower() == norm
+        ]
+        matches.sort(key=lambda x: int(x.get("updated_at") or 0), reverse=True)
+        return matches
+
+    def classify(self, origin: str, username: str, password: str) -> str:
+        return classify_credential_change(self._entries, origin, username, password)
+
+    def save_credential(self, origin: str, username: str, password: str) -> None:
+        self._entries = upsert_credential(self._entries, origin, username, password)
+        self._save()
+
+    def delete_credential(self, origin: str, username: str) -> None:
+        norm = normalize_credential_origin(origin)
+        norm_user = (username or "").strip()
+        self._entries = [
+            e
+            for e in self._entries
+            if not (
+                str(e.get("origin") or "").lower() == norm
+                and str(e.get("username") or "").strip() == norm_user
+            )
+        ]
+        self._save()
+
+    def clear_all(self) -> None:
+        self._entries = []
+        self._save()
+
+
+PASSWORD_BRIDGE_JS = r"""
+(() => {
+  if (window.__GOOD_ETC_PW_BRIDGE__) return;
+  window.__GOOD_ETC_PW_BRIDGE__ = true;
+
+  function isVisible(el) {
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }
+
+  function findUsernameInput(pwInput) {
+    const scope = pwInput.form || pwInput.closest('form') || document;
+    const candidates = Array.from(scope.querySelectorAll(
+      'input[type="text"], input[type="email"], input[type="tel"], input:not([type])'
+    )).filter(isVisible);
+    let best = null;
+    for (const el of candidates) {
+      if (el === pwInput) break;
+      const hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.autocomplete || '') + ' ' + (el.placeholder || '')).toLowerCase();
+      if (/(user|id|login|email|mail|account|member|아이디|이메일|사번)/.test(hint)) {
+        best = el;
+      } else if (!best) {
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function reportCredentials(scopeEl) {
+    try {
+      const root = scopeEl || document;
+      const pwInputs = Array.from(root.querySelectorAll('input[type="password"]')).filter(
+        (el) => el && el.value && el.value.length >= 1
+      );
+      if (!pwInputs.length) return;
+      const pwInput = pwInputs[pwInputs.length - 1];
+      const userInput = findUsernameInput(pwInput);
+      const username = userInput ? String(userInput.value || '').trim() : '';
+      const password = String(pwInput.value || '');
+      if (!username || !password) return;
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({
+          type: 'goodetc:cred-submit',
+          origin: window.location.origin,
+          username,
+          password,
+        }));
+      }
+    } catch (_e) {}
+  }
+
+  document.addEventListener('submit', (ev) => {
+    reportCredentials(ev.target);
+  }, true);
+
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest && ev.target.closest('button, input[type="submit"], a[role="button"]');
+    if (!btn) return;
+    const form = btn.form || btn.closest('form') || document;
+    if (form && form.querySelector('input[type="password"]')) {
+      setTimeout(() => reportCredentials(form), 20);
+    }
+  }, true);
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && ev.target && ev.target.type === 'password') {
+      reportCredentials(ev.target.form || document);
+    }
+  }, true);
+
+  function setNativeValue(el, value) {
+    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (proto && proto.set) {
+      proto.set.call(el, value);
+    } else {
+      el.value = value;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  window.__goodEtcFillCred = function(username, password) {
+    const pwInputs = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVisible);
+    if (!pwInputs.length) return false;
+    const pwInput = pwInputs[0];
+    const userInput = findUsernameInput(pwInput);
+    if (userInput && (!userInput.value || userInput.value === username)) {
+      setNativeValue(userInput, username);
+    }
+    if (pwInput && !pwInput.value) {
+      setNativeValue(pwInput, password);
+    }
+    return true;
+  };
+})();
+"""
+
+
+# =========================================================================
+# Native WinForms + WebView2 Multi-Tab Browser Host
+# =========================================================================
+
+THEMES: dict[str, dict[str, tuple[int, int, int]]] = {
+    "dark": {
+        "strip_bg": (11, 18, 34),
+        "nav_bg": (17, 26, 46),
+        "tab_active": (24, 38, 66),
+        "tab_hover": (20, 31, 54),
+        "tab_idle": (11, 18, 34),
+        "border": (38, 52, 82),
+        "omni_bg": (11, 18, 34),
+        "omni_border": (44, 60, 92),
+        "text": (241, 245, 249),
+        "text_muted": (148, 163, 184),
+        "text_sleep": (100, 116, 139),
+        "accent": (52, 211, 153),
+        "accent_soft": (18, 58, 52),
+        "incognito": (167, 139, 250),
+        "danger": (239, 68, 68),
+        "btn_hover": (30, 44, 74),
+        "toast_bg": (15, 23, 42),
+    },
+    "light": {
+        "strip_bg": (232, 238, 248),
+        "nav_bg": (248, 250, 253),
+        "tab_active": (255, 255, 255),
+        "tab_hover": (240, 245, 252),
+        "tab_idle": (232, 238, 248),
+        "border": (209, 219, 234),
+        "omni_bg": (255, 255, 255),
+        "omni_border": (203, 213, 225),
+        "text": (15, 23, 42),
+        "text_muted": (71, 85, 105),
+        "text_sleep": (148, 163, 184),
+        "accent": (16, 185, 129),
+        "accent_soft": (219, 246, 236),
+        "incognito": (124, 58, 237),
+        "danger": (239, 68, 68),
+        "btn_hover": (226, 234, 246),
+        "toast_bg": (15, 23, 42),
+    },
+}
+
+
+@dataclass
+class BrowserTab:
+    tab_id: int
+    title: str
+    url: str
+    pinned: bool = False
+    incognito: bool = False
+    webview: Any = None
+    core: Any = None
+    ready: bool = False
+    loading: bool = False
+    suspended: bool = False
+    muted: bool = False
+    can_go_back: bool = False
+    can_go_forward: bool = False
+    last_active: float = field(default_factory=time.monotonic)
+    rect_x: int = 0
+    rect_w: int = 0
+    close_x: int = 0
+
+
+def run_browser_host(
+    home_url: str,
+    *,
+    app_title: str = "Good ETC Studio Browser",
+    width: int = 1360,
+    height: int = 900,
+    sleep_after_seconds: int = 180,
+    icon_path: Optional[str] = None,
+) -> None:
+    """Launch the native WinForms multi-tab WebView2 lightweight browser."""
+    _enable_high_dpi()
+
+    import clr  # type: ignore
+    import webview as _pywebview  # type: ignore
+
+    webview_pkg_dir = Path(_pywebview.__file__).resolve().parent
+    lib_dir = webview_pkg_dir / "lib"
+
+    clr.AddReference("System")
+    clr.AddReference("System.Drawing")
+    clr.AddReference("System.Windows.Forms")
+    clr.AddReference(str(lib_dir / "Microsoft.Web.WebView2.Core.dll"))
+    clr.AddReference(str(lib_dir / "Microsoft.Web.WebView2.WinForms.dll"))
+
+    import System  # type: ignore
+    from System import Uri  # type: ignore
+    from System.Drawing import (  # type: ignore
+        Brush,
+        Color,
+        Font,
+        FontStyle,
+        Graphics,
+        Icon,
+        Pen,
+        Point,
+        PointF,
+        Rectangle,
+        RectangleF,
+        Size,
+        SolidBrush,
+        StringAlignment,
+        StringFormat,
+        StringTrimming,
+    )
+    from System.Drawing.Drawing2D import GraphicsPath, SmoothingMode  # type: ignore
+    from System.IO import MemoryStream  # type: ignore
+    from System.Windows.Forms import (  # type: ignore
+        Application,
+        BorderStyle,
+        Button,
+        Clipboard,
+        ContextMenuStrip,
+        Cursors,
+        DockStyle,
+        Form,
+        FormBorderStyle,
+        FormStartPosition,
+        Keys,
+        Label,
+        ListBox,
+        MouseButtons,
+        Padding,
+        Panel,
+        TextBox,
+        Timer as WinTimer,
+        ToolStripMenuItem,
+        ToolTip,
+    )
+    from Microsoft.Web.WebView2.Core import (  # type: ignore
+        CoreWebView2Environment,
+        CoreWebView2EnvironmentOptions,
+        CoreWebView2WebResourceContext,
+    )
+    from Microsoft.Web.WebView2.WinForms import WebView2  # type: ignore
+
+    Application.EnableVisualStyles()
+    try:
+        Application.SetCompatibleTextRenderingDefault(False)
+    except Exception:
+        pass
+
+    def rgb(key: str, theme_name: str) -> Any:
+        r, g, b = THEMES[theme_name][key]
+        return Color.FromArgb(r, g, b)
+
+    def _hwnd_int(ctrl: Any) -> int:
+        try:
+            h = ctrl.Handle
+            return h.ToInt64() if hasattr(h, "ToInt64") else int(h)
+        except Exception:
+            return 0
+
+    @contextlib.contextmanager
+    def rounded_path(rect: Any, radius: int) -> Any:
+        path = GraphicsPath()
+        try:
+            d = max(2, radius * 2)
+            x, y, w, h = rect.X, rect.Y, rect.Width, rect.Height
+            path.AddArc(x, y, d, d, 180, 90)
+            path.AddArc(x + w - d, y, d, d, 270, 90)
+            path.AddArc(x + w - d, y + h - d, d, d, 0, 90)
+            path.AddArc(x, y + h - d, d, d, 90, 90)
+            path.CloseFigure()
+            yield path
+        finally:
+            try:
+                path.Dispose()
+            except Exception:
+                pass
+
+    @contextlib.contextmanager
+    def top_rounded_path(rect: Any, radius: int) -> Any:
+        path = GraphicsPath()
+        try:
+            d = max(2, radius * 2)
+            x, y, w, h = rect.X, rect.Y, rect.Width, rect.Height
+            path.AddArc(x, y, d, d, 180, 90)
+            path.AddArc(x + w - d, y, d, d, 270, 90)
+            path.AddLine(x + w, y + h, x, y + h)
+            path.CloseFigure()
+            yield path
+        finally:
+            try:
+                path.Dispose()
+            except Exception:
+                pass
+
+    class DoubleBufferedPanel(Panel):
+        def __init__(self) -> None:
+            super().__init__()
+            self.DoubleBuffered = True
+            self.ResizeRedraw = True
+
+    class PillIconButton(DoubleBufferedPanel):
+        def __init__(
+            self,
+            label: str,
+            on_click: Callable[[], None],
+            *,
+            width_px: int = 32,
+            height_px: int = 28,
+            pill: bool = False,
+            font_size: float = 9.5,
+        ) -> None:
+            super().__init__()
+            self._label = label
+            self._on_click = on_click
+            self._hover = False
+            self._enabled = True
+            self._active = False
+            self._pill = pill
+            self._theme = "dark"
+            self._accent_override: str | None = None
+            self.Size = Size(width_px, height_px)
+            self.Cursor = Cursors.Hand
+            self._font = Font("Segoe UI Emoji", font_size, FontStyle.Bold)
+            self.Paint += self._on_paint
+            self.MouseEnter += self._on_enter
+            self.MouseLeave += self._on_leave
+            self.MouseClick += self._on_mouse_click
+
+        def set_state(
+            self,
+            *,
+            label: str | None = None,
+            enabled: bool | None = None,
+            active: bool | None = None,
+            theme: str | None = None,
+            accent_key: str | None = None,
+        ) -> None:
+            if label is not None:
+                self._label = label
+            if enabled is not None:
+                self._enabled = enabled
+                self.Cursor = Cursors.Hand if enabled else Cursors.Default
+            if active is not None:
+                self._active = active
+            if theme is not None:
+                self._theme = theme
+            if accent_key is not None:
+                self._accent_override = accent_key
+            self.Invalidate()
+
+        def _on_enter(self, _s: Any, _e: Any) -> None:
+            self._hover = True
+            self.Invalidate()
+
+        def _on_leave(self, _s: Any, _e: Any) -> None:
+            self._hover = False
+            self.Invalidate()
+
+        def _on_mouse_click(self, _s: Any, e: Any) -> None:
+            if self._enabled and e.Button == MouseButtons.Left:
+                self._on_click()
+
+        def _on_paint(self, _s: Any, e: Any) -> None:
+            g = e.Graphics
+            g.SmoothingMode = SmoothingMode.AntiAlias
+            rect = Rectangle(1, 1, self.Width - 2, self.Height - 2)
+            radius = (self.Height - 2) // 2 if self._pill else 7
+
+            if self._active:
+                bg_color = rgb("accent_soft", self._theme)
+                border_key = self._accent_override or "accent"
+                with rounded_path(rect, radius) as path:
+                    g.FillPath(SolidBrush(bg_color), path)
+                    g.DrawPath(Pen(rgb(border_key, self._theme), 1.0), path)
+            elif self._hover and self._enabled:
+                with rounded_path(rect, radius) as path:
+                    g.FillPath(SolidBrush(rgb("btn_hover", self._theme)), path)
+
+            if not self._enabled:
+                fg = rgb("text_sleep", self._theme)
+            elif self._active:
+                fg = rgb(self._accent_override or "accent", self._theme)
+            else:
+                fg = rgb("text", self._theme)
+
+            sf = StringFormat()
+            sf.Alignment = StringAlignment.Center
+            sf.LineAlignment = StringAlignment.Center
+            g.DrawString(
+                self._label,
+                self._font,
+                SolidBrush(fg),
+                RectangleF(0, 0, float(self.Width), float(self.Height)),
+                sf,
+            )
+
+    class GoodEtcBrowserForm(Form):
+        def __init__(self) -> None:
+            super().__init__()
+            self.Text = app_title
+            self.Width = width
+            self.Height = height
+            self.MinimumSize = Size(720, 520)
+            self.StartPosition = FormStartPosition.CenterScreen
+            self.KeyPreview = True
+            try:
+                if icon_path and Path(icon_path).is_file():
+                    self.Icon = Icon(str(icon_path))
+                elif getattr(sys, "frozen", False):
+                    extracted = Icon.ExtractAssociatedIcon(sys.executable)
+                    if extracted is not None:
+                        self.Icon = extracted
+            except Exception:
+                pass
+
+            self._theme = "dark"
+            self._adblock_on = True
+            self._blocked_count = 0
+            self._redirect_blocked_count = 0
+            self._tabs: list[BrowserTab] = []
+            self._closed_urls: list[str] = []
+            self._active_tab_id: int = -1
+            self._next_tab_id = 1
+            self._hover_tab_id: int = -1
+            self._hover_close_id: int = -1
+            self._hover_add_btn = False
+            self._add_btn_rect = Rectangle(0, 0, 28, 28)
+            self._omni_focused = False
+            self._env: Any = None
+            self._env_ready = False
+            self._pending_inits: list[BrowserTab] = []
+            self._loading_progress = 0.0
+            self._toast_text = ""
+            self._toast_until = 0.0
+            self._ram_label = "RAM ..."
+            self._bookmarks: list[dict[str, str]] = self._load_cached_bookmarks()
+            self._bookmark_rects: list[tuple[Any, dict[str, str]]] = []
+            self._bookmark_overflow: list[dict[str, str]] = []
+            self._bookmark_overflow_rect = Rectangle(0, 0, 0, 0)
+            self._hover_bookmark_idx: int = -1
+            self._hover_bookmark_overflow = False
+            self._last_bookmark_tip = ""
+            self._vault = PasswordVault()
+            self._pending_cred: Optional[dict[str, str]] = None
+
+            self._tooltip = ToolTip()
+            self._tooltip.AutoPopDelay = 4000
+            self._tooltip.InitialDelay = 350
+
+            self._font_tab = Font("Malgun Gothic", 9.0, FontStyle.Regular)
+            self._font_tab_bold = Font("Malgun Gothic", 9.0, FontStyle.Bold)
+            self._font_small = Font("Malgun Gothic", 8.2, FontStyle.Bold)
+            self._font_omni = Font("Malgun Gothic", 9.8, FontStyle.Regular)
+
+            self._build_ui()
+            self._build_tab_context_menu()
+            self._apply_theme("dark")
+
+            self.Load += self._on_form_load
+            self.KeyDown += self._on_key_down
+            self.FormClosing += self._on_form_closing
+
+            # Periodic timers (all on UI thread via WinForms Timer)
+            self._sleep_timer = WinTimer()
+            self._sleep_timer.Interval = 20000
+            self._sleep_timer.Tick += self._on_sleep_tick
+            self._sleep_timer.Start()
+
+            self._ram_timer = WinTimer()
+            self._ram_timer.Interval = 4000
+            self._ram_timer.Tick += self._on_ram_tick
+            self._ram_timer.Start()
+
+            self._anim_timer = WinTimer()
+            self._anim_timer.Interval = 35
+            self._anim_timer.Tick += self._on_anim_tick
+            self._anim_timer.Start()
+
+        # ---- UI Construction ----
+        def _build_ui(self) -> None:
+            # 1. Main Content Host (Dock.Fill — added first so Top controls stack above cleanly)
+            self._content_host = DoubleBufferedPanel()
+            self._content_host.Dock = DockStyle.Fill
+
+            # Floating toast banner inside content host bottom-right
+            self._toast_panel = DoubleBufferedPanel()
+            self._toast_panel.Visible = False
+            self._toast_panel.Size = Size(320, 34)
+            self._toast_panel.Paint += self._paint_toast
+
+            # 2. 2px Emerald Loading Bar
+            self._progress_bar = DoubleBufferedPanel()
+            self._progress_bar.Dock = DockStyle.Top
+            self._progress_bar.Height = 2
+            self._progress_bar.Paint += self._paint_progress
+
+            # 3. Navigation & Omnibox Bar (42px)
+            self._nav_bar = DoubleBufferedPanel()
+            self._nav_bar.Dock = DockStyle.Top
+            self._nav_bar.Height = 42
+            self._nav_bar.Paint += self._paint_nav_bar
+            self._nav_bar.Resize += self._layout_nav_bar
+
+            self._btn_back = PillIconButton("←", self._go_back, width_px=30)
+            self._btn_fwd = PillIconButton("→", self._go_forward, width_px=30)
+            self._btn_reload = PillIconButton("↻", self._reload_or_stop, width_px=30)
+            self._btn_home = PillIconButton("🏠", self._focus_home_tab, width_px=30)
+
+            self._omni_box = DoubleBufferedPanel()
+            self._omni_box.Height = 30
+            self._omni_box.Paint += self._paint_omni_box
+
+            self._omni_input = TextBox()
+            self._omni_input.BorderStyle = getattr(BorderStyle, "None")
+            self._omni_input.Font = self._font_omni
+            self._omni_input.GotFocus += self._on_omni_focus
+            self._omni_input.LostFocus += self._on_omni_blur
+            self._omni_input.KeyDown += self._on_omni_keydown
+            self._omni_input.MouseUp += self._on_omni_mouseup
+            self._omni_just_focused = False
+            self._omni_box.Controls.Add(self._omni_input)
+
+            self._btn_fav = PillIconButton("☆", self._add_current_to_favorites, width_px=30)
+            self._btn_key = PillIconButton("🔑", self._open_password_manager, width_px=30)
+            self._btn_adblock = PillIconButton(
+                "🛡", self._toggle_adblock, width_px=32, pill=True
+            )
+            self._btn_ram = PillIconButton(
+                "🧹 ...", self._sweep_memory, width_px=86, pill=True, font_size=8.2
+            )
+            self._btn_incog = PillIconButton("🕵", self._open_incognito_tab, width_px=30)
+            self._btn_dl = PillIconButton("↓", self._open_downloads, width_px=30)
+
+            self._tooltip.SetToolTip(self._btn_back, "뒤로 (Alt+←)")
+            self._tooltip.SetToolTip(self._btn_fwd, "앞으로 (Alt+→)")
+            self._tooltip.SetToolTip(self._btn_reload, "새로고침 / 중지 (Ctrl+R)")
+            self._tooltip.SetToolTip(self._btn_home, "Good ETC 홈 탭 (Ctrl+1)")
+            self._tooltip.SetToolTip(self._btn_fav, "Good ETC 즐겨찾기에 추가")
+            self._tooltip.SetToolTip(
+                self._btn_key, "저장된 비밀번호 관리 (Windows DPAPI 암호화)"
+            )
+            self._tooltip.SetToolTip(
+                self._btn_adblock, "광고·트래커 및 강제 리다이렉트 차단 ON/OFF"
+            )
+            self._tooltip.SetToolTip(
+                self._btn_ram, "원클릭 메모리 정리 (비활성 탭 즉시 절전)"
+            )
+            self._tooltip.SetToolTip(
+                self._btn_incog, "시크릿 탭 열기 (Ctrl+Shift+N · 기록/쿠키 미저장)"
+            )
+            self._tooltip.SetToolTip(self._btn_dl, "다운로드 목록 / 폴더 열기")
+
+            for ctrl in (
+                self._btn_back,
+                self._btn_fwd,
+                self._btn_reload,
+                self._btn_home,
+                self._omni_box,
+                self._btn_fav,
+                self._btn_key,
+                self._btn_adblock,
+                self._btn_ram,
+                self._btn_incog,
+                self._btn_dl,
+            ):
+                self._nav_bar.Controls.Add(ctrl)
+
+            # 3b. Single-Row Bookmarks Bar (30px, right below address bar)
+            self._bookmarks_bar = DoubleBufferedPanel()
+            self._bookmarks_bar.Dock = DockStyle.Top
+            self._bookmarks_bar.Height = 30
+            self._bookmarks_bar.Cursor = Cursors.Hand
+            self._bookmarks_bar.Paint += self._paint_bookmarks_bar
+            self._bookmarks_bar.MouseMove += self._on_bookmarks_mouse_move
+            self._bookmarks_bar.MouseLeave += self._on_bookmarks_mouse_leave
+            self._bookmarks_bar.MouseDown += self._on_bookmarks_mouse_down
+            self._bookmarks_overflow_menu = ContextMenuStrip()
+
+            # 3c. Password Save / Update Prompt Bar (Docked Top so it is NEVER behind WebView2)
+            self._cred_banner = DoubleBufferedPanel()
+            self._cred_banner.Dock = DockStyle.Top
+            self._cred_banner.Height = 40
+            self._cred_banner.Visible = False
+            self._cred_banner.Paint += self._paint_cred_banner
+            self._cred_banner.Resize += self._layout_cred_banner
+
+            self._cred_label = Label()
+            self._cred_label.AutoSize = False
+            self._cred_label.Font = self._font_tab_bold
+            self._cred_label.TextAlign = getattr(
+                System.Drawing.ContentAlignment, "MiddleLeft"
+            )
+            self._cred_btn_accept = PillIconButton(
+                "저장", self._accept_pending_cred, width_px=76, height_px=26, pill=True, font_size=8.6
+            )
+            self._cred_btn_accept.set_state(active=True)
+            self._cred_btn_dismiss = PillIconButton(
+                "안 함", self._dismiss_pending_cred, width_px=64, height_px=26, pill=True, font_size=8.6
+            )
+            self._cred_btn_close = PillIconButton(
+                "×", self._dismiss_pending_cred, width_px=26, height_px=26, font_size=9.5
+            )
+            for ctrl in (
+                self._cred_label,
+                self._cred_btn_accept,
+                self._cred_btn_dismiss,
+                self._cred_btn_close,
+            ):
+                self._cred_banner.Controls.Add(ctrl)
+
+            # 4. Top Tab Strip (38px)
+            self._tab_strip = DoubleBufferedPanel()
+            self._tab_strip.Dock = DockStyle.Top
+            self._tab_strip.Height = 38
+            self._tab_strip.Paint += self._paint_tab_strip
+            self._tab_strip.MouseMove += self._on_tab_mouse_move
+            self._tab_strip.MouseLeave += self._on_tab_mouse_leave
+            self._tab_strip.MouseDown += self._on_tab_mouse_down
+
+            self.Controls.Add(self._content_host)
+            self.Controls.Add(self._progress_bar)
+            self.Controls.Add(self._cred_banner)
+            self.Controls.Add(self._bookmarks_bar)
+            self.Controls.Add(self._nav_bar)
+            self.Controls.Add(self._tab_strip)
+            self._content_host.Controls.Add(self._toast_panel)
+            self._layout_nav_bar(None, None)
+            self._layout_cred_banner(None, None)
+
+        def _build_tab_context_menu(self) -> None:
+            self._ctx_tab_id = -1
+            menu = ContextMenuStrip()
+            self._mi_sleep = ToolStripMenuItem("이 탭 절전 (메모리 절약)")
+            self._mi_sleep.Click += lambda _s, _e: self._suspend_tab_by_id(self._ctx_tab_id)
+            self._mi_mute = ToolStripMenuItem("탭 소리 끄기 / 켜기")
+            self._mi_mute.Click += lambda _s, _e: self._toggle_mute_tab(self._ctx_tab_id)
+            self._mi_reload = ToolStripMenuItem("새로고침")
+            self._mi_reload.Click += lambda _s, _e: self._reload_tab_by_id(self._ctx_tab_id)
+            self._mi_dup = ToolStripMenuItem("탭 복제")
+            self._mi_dup.Click += lambda _s, _e: self._duplicate_tab_by_id(self._ctx_tab_id)
+            self._mi_close_others = ToolStripMenuItem("다른 일반 탭 모두 닫기")
+            self._mi_close_others.Click += lambda _s, _e: self._close_other_tabs(
+                self._ctx_tab_id
+            )
+            self._mi_close = ToolStripMenuItem("탭 닫기")
+            self._mi_close.Click += lambda _s, _e: self._close_tab(self._ctx_tab_id)
+
+            for item in (
+                self._mi_sleep,
+                self._mi_mute,
+                self._mi_reload,
+                self._mi_dup,
+                self._mi_close_others,
+                self._mi_close,
+            ):
+                menu.Items.Add(item)
+            self._tab_ctx_menu = menu
+
+        def _layout_nav_bar(self, _s: Any, _e: Any) -> None:
+            w = max(400, self._nav_bar.Width)
+            y = 7
+            x = 10
+            for btn in (self._btn_back, self._btn_fwd, self._btn_reload, self._btn_home):
+                btn.Location = Point(x, y)
+                x += btn.Width + 4
+            left_end = x + 6
+
+            right_btns = (
+                self._btn_dl,
+                self._btn_incog,
+                self._btn_ram,
+                self._btn_adblock,
+                self._btn_key,
+                self._btn_fav,
+            )
+            rx = w - 10
+            for btn in right_btns:
+                rx -= btn.Width
+                btn.Location = Point(rx, y)
+                rx -= 5
+            right_start = rx - 4
+
+            omni_w = max(160, right_start - left_end)
+            self._omni_box.Location = Point(left_end, 6)
+            self._omni_box.Size = Size(omni_w, 30)
+            self._omni_input.Location = Point(30, 6)
+            self._omni_input.Size = Size(max(100, omni_w - 42), 20)
+
+        def _apply_theme(self, theme_name: str) -> None:
+            self._theme = "light" if theme_name == "light" else "dark"
+            _apply_windows_dark_titlebar(_hwnd_int(self), self._theme == "dark")
+            self.BackColor = rgb("strip_bg", self._theme)
+            self._tab_strip.BackColor = rgb("strip_bg", self._theme)
+            self._nav_bar.BackColor = rgb("nav_bg", self._theme)
+            self._bookmarks_bar.BackColor = rgb("nav_bg", self._theme)
+            self._cred_banner.BackColor = rgb("accent_soft", self._theme)
+            self._cred_label.BackColor = rgb("accent_soft", self._theme)
+            self._cred_label.ForeColor = rgb("text", self._theme)
+            self._content_host.BackColor = rgb("strip_bg", self._theme)
+            self._omni_input.BackColor = rgb("omni_bg", self._theme)
+            self._omni_input.ForeColor = rgb("text", self._theme)
+            for btn in (
+                self._btn_back,
+                self._btn_fwd,
+                self._btn_reload,
+                self._btn_home,
+                self._btn_fav,
+                self._btn_key,
+                self._btn_adblock,
+                self._btn_ram,
+                self._btn_incog,
+                self._btn_dl,
+                self._cred_btn_accept,
+                self._cred_btn_dismiss,
+                self._cred_btn_close,
+            ):
+                btn.set_state(theme=self._theme)
+            self._sync_nav_buttons()
+            self._tab_strip.Invalidate()
+            self._nav_bar.Invalidate()
+            self._bookmarks_bar.Invalidate()
+            self._cred_banner.Invalidate()
+            self._omni_box.Invalidate()
+
+        # ---- Custom Painting ----
+        def _paint_tab_strip(self, _s: Any, e: Any) -> None:
+            g = e.Graphics
+            g.SmoothingMode = SmoothingMode.AntiAlias
+            g.Clear(rgb("strip_bg", self._theme))
+
+            # Bottom divider
+            g.DrawLine(
+                Pen(rgb("border", self._theme), 1.0),
+                0,
+                self._tab_strip.Height - 1,
+                self._tab_strip.Width,
+                self._tab_strip.Height - 1,
+            )
+
+            count = len(self._tabs)
+            if count == 0:
+                return
+
+            avail = max(200, self._tab_strip.Width - 52)
+            pinned_w = 136
+            other_count = max(0, count - 1)
+            other_w = (
+                min(206, max(92, (avail - pinned_w - 8) // max(1, other_count)))
+                if other_count > 0
+                else 0
+            )
+
+            x = 8
+            for tab in self._tabs:
+                tw = pinned_w if tab.pinned else other_w
+                tab.rect_x = x
+                tab.rect_w = tw
+                is_active = tab.tab_id == self._active_tab_id
+                is_hover = tab.tab_id == self._hover_tab_id
+                rect = Rectangle(x, 5, tw - 4, self._tab_strip.Height - 5)
+
+                if is_active:
+                    with top_rounded_path(rect, 8) as path:
+                        g.FillPath(SolidBrush(rgb("tab_active", self._theme)), path)
+                    accent_key = "incognito" if tab.incognito else "accent"
+                    g.FillRectangle(
+                        SolidBrush(rgb(accent_key, self._theme)),
+                        Rectangle(x + 10, self._tab_strip.Height - 3, tw - 24, 2),
+                    )
+                elif is_hover:
+                    with top_rounded_path(rect, 8) as path:
+                        g.FillPath(SolidBrush(rgb("tab_hover", self._theme)), path)
+
+                prefix = ""
+                if tab.pinned:
+                    prefix = "✦ "
+                elif tab.incognito:
+                    prefix = "◈ "
+                elif tab.suspended:
+                    prefix = "☾ "
+                elif tab.muted:
+                    prefix = "✕ "
+
+                label = f"{prefix}{tab.title or '새 탭'}"
+                fg = (
+                    rgb("text", self._theme)
+                    if is_active
+                    else rgb("text_sleep", self._theme)
+                    if tab.suspended
+                    else rgb("text_muted", self._theme)
+                )
+                sf = StringFormat()
+                sf.Trimming = StringTrimming.EllipsisCharacter
+                sf.LineAlignment = StringAlignment.Center
+                sf.FormatFlags = System.Drawing.StringFormatFlags.NoWrap
+
+                text_right_pad = 10 if tab.pinned else 26
+                text_rect = RectangleF(
+                    float(x + 10),
+                    6.0,
+                    float(max(24, tw - 4 - 10 - text_right_pad)),
+                    float(self._tab_strip.Height - 8),
+                )
+                g.DrawString(
+                    label,
+                    self._font_tab_bold if is_active else self._font_tab,
+                    SolidBrush(fg),
+                    text_rect,
+                    sf,
+                )
+
+                if not tab.pinned:
+                    cx = x + tw - 24
+                    tab.close_x = cx
+                    c_rect = Rectangle(cx, 11, 16, 16)
+                    if self._hover_close_id == tab.tab_id:
+                        with rounded_path(c_rect, 8) as cp:
+                            g.FillPath(SolidBrush(rgb("danger", self._theme)), cp)
+                        cf = Color.White
+                    else:
+                        cf = rgb("text_muted", self._theme)
+                    csf = StringFormat()
+                    csf.Alignment = StringAlignment.Center
+                    csf.LineAlignment = StringAlignment.Center
+                    g.DrawString(
+                        "×",
+                        self._font_small,
+                        SolidBrush(cf),
+                        RectangleF(float(cx), 10.0, 16.0, 17.0),
+                        csf,
+                    )
+                else:
+                    tab.close_x = -1
+
+                x += tw
+
+            # '+' New Tab Button
+            add_rect = Rectangle(x + 4, 7, 26, 26)
+            self._add_btn_rect = add_rect
+            if self._hover_add_btn:
+                with rounded_path(add_rect, 13) as ap:
+                    g.FillPath(SolidBrush(rgb("btn_hover", self._theme)), ap)
+            asf = StringFormat()
+            asf.Alignment = StringAlignment.Center
+            asf.LineAlignment = StringAlignment.Center
+            g.DrawString(
+                "+",
+                self._font_tab_bold,
+                SolidBrush(rgb("text", self._theme)),
+                RectangleF(
+                    float(add_rect.X),
+                    float(add_rect.Y - 1),
+                    float(add_rect.Width),
+                    float(add_rect.Height),
+                ),
+                asf,
+            )
+
+        def _paint_nav_bar(self, _s: Any, e: Any) -> None:
+            g = e.Graphics
+            g.Clear(rgb("nav_bg", self._theme))
+            g.DrawLine(
+                Pen(rgb("border", self._theme), 1.0),
+                0,
+                self._nav_bar.Height - 1,
+                self._nav_bar.Width,
+                self._nav_bar.Height - 1,
+            )
+
+        def _paint_omni_box(self, _s: Any, e: Any) -> None:
+            g = e.Graphics
+            g.SmoothingMode = SmoothingMode.AntiAlias
+            rect = Rectangle(1, 1, self._omni_box.Width - 2, self._omni_box.Height - 2)
+            radius = rect.Height // 2
+            with rounded_path(rect, radius) as path:
+                g.FillPath(SolidBrush(rgb("omni_bg", self._theme)), path)
+                border_key = "accent" if self._omni_focused else "omni_border"
+                pen_w = 1.6 if self._omni_focused else 1.0
+                g.DrawPath(Pen(rgb(border_key, self._theme), pen_w), path)
+
+            tab = self._active_tab()
+            url = (tab.url if tab else "") or ""
+            glyph_color_key = "text_muted"
+            if tab and tab.pinned:
+                glyph = "✦"
+                glyph_color_key = "accent"
+            elif tab and tab.incognito:
+                glyph = "◈"
+                glyph_color_key = "incognito"
+            elif url.startswith("https://"):
+                glyph = "●"
+                glyph_color_key = "accent"
+            else:
+                glyph = "○"
+            sf = StringFormat()
+            sf.Alignment = StringAlignment.Center
+            sf.LineAlignment = StringAlignment.Center
+            g.DrawString(
+                glyph,
+                self._font_small,
+                SolidBrush(rgb(glyph_color_key, self._theme)),
+                RectangleF(7.0, 0.0, 20.0, float(self._omni_box.Height)),
+                sf,
+            )
+
+        def _paint_progress(self, _s: Any, e: Any) -> None:
+            g = e.Graphics
+            g.Clear(rgb("nav_bg", self._theme))
+            if self._loading_progress > 0.01:
+                pw = int(self._progress_bar.Width * min(1.0, self._loading_progress))
+                g.FillRectangle(
+                    SolidBrush(rgb("accent", self._theme)),
+                    Rectangle(0, 0, pw, self._progress_bar.Height),
+                )
+
+        def _paint_toast(self, _s: Any, e: Any) -> None:
+            g = e.Graphics
+            g.SmoothingMode = SmoothingMode.AntiAlias
+            rect = Rectangle(1, 1, self._toast_panel.Width - 2, self._toast_panel.Height - 2)
+            with rounded_path(rect, 10) as path:
+                g.FillPath(SolidBrush(rgb("toast_bg", self._theme)), path)
+                g.DrawPath(Pen(rgb("accent", self._theme), 1.2), path)
+            sf = StringFormat()
+            sf.Alignment = StringAlignment.Center
+            sf.LineAlignment = StringAlignment.Center
+            g.DrawString(
+                self._toast_text,
+                self._font_small,
+                SolidBrush(Color.White),
+                RectangleF(
+                    8.0, 0.0, float(self._toast_panel.Width - 16), float(self._toast_panel.Height)
+                ),
+                sf,
+            )
+
+        def _show_toast(self, msg: str, seconds: float = 2.4) -> None:
+            self._toast_text = str(msg or "")
+            self._toast_until = time.monotonic() + seconds
+            tw = min(420, max(200, len(self._toast_text) * 9 + 44))
+            self._toast_panel.Size = Size(tw, 34)
+            self._toast_panel.Location = Point(
+                max(12, self._content_host.Width - tw - 18),
+                max(12, self._content_host.Height - 50),
+            )
+            self._toast_panel.Visible = True
+            self._toast_panel.BringToFront()
+            self._toast_panel.Invalidate()
+
+        # ---- WebView2 Environment & Tab Lifecycle ----
+        def _on_form_load(self, _s: Any, _e: Any) -> None:
+            _apply_windows_dark_titlebar(_hwnd_int(self), self._theme == "dark")
+            # Create pinned Good ETC Home tab first
+            self._create_tab(home_url, title="Good ETC", pinned=True, activate=True)
+            self._init_shared_environment()
+
+        def _init_shared_environment(self) -> None:
+            options = CoreWebView2EnvironmentOptions()
+            # Keep WebView2 ultra-light: disable background sync/networking & cap renderer count
+            options.AdditionalBrowserArguments = (
+                "--disable-background-networking "
+                "--disable-sync "
+                "--disable-default-apps "
+                "--disable-extensions "
+                "--renderer-process-limit=4 "
+                "--disable-features=msEdgeSidebarV2,msEdgeShoppingAssistant"
+            )
+            profile_dir = str(_default_profile_dir())
+            task = CoreWebView2Environment.CreateAsync(None, profile_dir, options)
+            awaiter = task.GetAwaiter()
+
+            def _on_env_ready() -> None:
+                try:
+                    self._env = awaiter.GetResult()
+                    self._env_ready = True
+                    pending = list(self._pending_inits)
+                    self._pending_inits.clear()
+                    for tab in pending:
+                        self._attach_webview(tab)
+                except Exception as exc:
+                    self._show_toast(f"WebView2 초기화 오류: {exc}", 5.0)
+
+            awaiter.OnCompleted(System.Action(_on_env_ready))
+
+        def _create_tab(
+            self,
+            url: str,
+            *,
+            title: str = "새 탭",
+            pinned: bool = False,
+            incognito: bool = False,
+            activate: bool = True,
+        ) -> BrowserTab:
+            tab = BrowserTab(
+                tab_id=self._next_tab_id,
+                title=title,
+                url=url,
+                pinned=pinned,
+                incognito=incognito,
+            )
+            self._next_tab_id += 1
+            self._tabs.append(tab)
+
+            wv = WebView2()
+            wv.Dock = DockStyle.Fill
+            wv.Visible = False
+            try:
+                wv.AllowExternalDrop = True
+            except Exception:
+                pass
+            tab.webview = wv
+            self._content_host.Controls.Add(wv)
+
+            if self._env_ready:
+                self._attach_webview(tab)
+            else:
+                self._pending_inits.append(tab)
+
+            if activate:
+                self._activate_tab(tab.tab_id)
+            else:
+                self._tab_strip.Invalidate()
+            return tab
+
+        def _attach_webview(self, tab: BrowserTab) -> None:
+            if not self._env or not tab.webview:
+                return
+            try:
+                if tab.incognito and hasattr(
+                    self._env, "CreateCoreWebView2ControllerOptions"
+                ):
+                    ctrl_opts = self._env.CreateCoreWebView2ControllerOptions()
+                    ctrl_opts.IsInPrivateModeEnabled = True
+                    task = tab.webview.EnsureCoreWebView2Async(self._env, ctrl_opts)
+                else:
+                    task = tab.webview.EnsureCoreWebView2Async(self._env)
+            except Exception:
+                task = tab.webview.EnsureCoreWebView2Async(self._env)
+
+            awaiter = task.GetAwaiter()
+
+            def _on_core_ready() -> None:
+                try:
+                    awaiter.GetResult()
+                except Exception:
+                    return
+                core = tab.webview.CoreWebView2
+                if core is None:
+                    return
+                tab.core = core
+                tab.ready = True
+
+                settings = core.Settings
+                settings.AreDefaultContextMenusEnabled = True
+                settings.AreBrowserAcceleratorKeysEnabled = True
+                settings.IsStatusBarEnabled = False
+                settings.IsZoomControlEnabled = True
+                # Native lightweight password autosave & autofill (ON for normal tabs, OFF for Incognito)
+                try:
+                    allow_save = not tab.incognito
+                    settings.IsPasswordAutosaveEnabled = allow_save
+                    settings.IsGeneralAutofillEnabled = allow_save
+                except Exception:
+                    pass
+
+                # Engine-level Ad & Tracker Resource Filter (skip pinned local Good ETC tab)
+                if not tab.pinned:
+                    try:
+                        core.AddWebResourceRequestedFilter(
+                            "*", CoreWebView2WebResourceContext.All
+                        )
+                        core.WebResourceRequested += (
+                            lambda s, ev, _t=tab: self._on_web_resource_requested(_t, ev)
+                        )
+                    except Exception:
+                        pass
+
+                core.NavigationStarting += (
+                    lambda s, ev, _t=tab: self._on_navigation_starting(_t, ev)
+                )
+                core.NavigationCompleted += (
+                    lambda s, ev, _t=tab: self._on_navigation_completed(_t, ev)
+                )
+                core.DocumentTitleChanged += (
+                    lambda s, ev, _t=tab: self._on_title_changed(_t)
+                )
+                core.SourceChanged += (
+                    lambda s, ev, _t=tab: self._on_source_changed(_t)
+                )
+                core.HistoryChanged += (
+                    lambda s, ev, _t=tab: self._on_history_changed(_t)
+                )
+                core.NewWindowRequested += (
+                    lambda s, ev, _t=tab: self._on_new_window_requested(_t, ev)
+                )
+                core.DownloadStarting += (
+                    lambda s, ev, _t=tab: self._on_download_starting(_t, ev)
+                )
+                if tab.pinned:
+                    try:
+                        core.AddScriptToExecuteOnDocumentCreatedAsync(
+                            "window.__GOOD_ETC_NATIVE_BROWSER__ = true;"
+                        )
+                    except Exception:
+                        pass
+                    core.WebMessageReceived += (
+                        lambda s, ev, _t=tab: self._on_home_web_message(ev)
+                    )
+                elif not tab.incognito:
+                    try:
+                        core.AddScriptToExecuteOnDocumentCreatedAsync(PASSWORD_BRIDGE_JS)
+                    except Exception:
+                        pass
+                    core.WebMessageReceived += (
+                        lambda s, ev, _t=tab: self._on_web_tab_message(_t, ev)
+                    )
+
+                if tab.url and tab.url != "about:blank":
+                    try:
+                        core.Navigate(tab.url)
+                    except Exception:
+                        pass
+
+            awaiter.OnCompleted(System.Action(_on_core_ready))
+
+        # ---- WebView2 Event Handlers ----
+        def _on_web_resource_requested(self, tab: BrowserTab, ev: Any) -> None:
+            if not self._adblock_on or not self._env:
+                return
+            try:
+                req_url = str(ev.Request.Uri or "")
+                page_host = _extract_host(tab.url)
+                if is_blocked_resource(req_url, page_host):
+                    ev.Response = self._env.CreateWebResourceResponse(
+                        MemoryStream(), 204, "No Content", ""
+                    )
+                    self._blocked_count += 1
+                    self._tooltip.SetToolTip(
+                        self._btn_adblock,
+                        f"광고·트래커 차단 켜짐 (총 {self._blocked_count}건 차단)",
+                    )
+            except Exception:
+                pass
+
+        def _on_navigation_starting(self, tab: BrowserTab, ev: Any) -> None:
+            try:
+                uri = str(ev.Uri or "")
+                is_user = bool(getattr(ev, "IsUserInitiated", True))
+                if not tab.pinned and self._adblock_on and is_suspicious_redirect(
+                    uri, tab.url, is_user_initiated=is_user
+                ):
+                    ev.Cancel = True
+                    self._redirect_blocked_count += 1
+                    self._show_toast("강제 리다이렉트 차단됨")
+                    return
+                tab.loading = True
+                if tab.tab_id == self._active_tab_id:
+                    self._loading_progress = 0.18
+                    self._sync_nav_buttons()
+            except Exception:
+                pass
+
+        def _on_navigation_completed(self, tab: BrowserTab, _ev: Any) -> None:
+            tab.loading = False
+            if tab.tab_id == self._active_tab_id:
+                self._loading_progress = 1.0
+                self._sync_nav_buttons()
+                self._sync_omnibox()
+            if not tab.pinned and not tab.incognito and tab.core:
+                self._try_autofill_tab(tab)
+
+        def _on_title_changed(self, tab: BrowserTab) -> None:
+            if not tab.core:
+                return
+            if not tab.pinned:
+                title = str(tab.core.DocumentTitle or "").strip()
+                tab.title = title or _extract_host(tab.url) or "새 탭"
+                self._tab_strip.Invalidate()
+
+        def _on_source_changed(self, tab: BrowserTab) -> None:
+            if not tab.core:
+                return
+            tab.url = str(tab.core.Source or tab.url)
+            if tab.tab_id == self._active_tab_id and not self._omni_focused:
+                self._sync_omnibox()
+
+        def _on_history_changed(self, tab: BrowserTab) -> None:
+            if not tab.core:
+                return
+            tab.can_go_back = bool(tab.core.CanGoBack)
+            tab.can_go_forward = bool(tab.core.CanGoForward)
+            if tab.tab_id == self._active_tab_id:
+                self._sync_nav_buttons()
+
+        def _on_new_window_requested(self, tab: BrowserTab, ev: Any) -> None:
+            try:
+                uri = str(ev.Uri or "")
+                is_user = bool(getattr(ev, "IsUserInitiated", True))
+                ev.Handled = True
+                if not uri:
+                    return
+                # Block non-user-initiated ad popup spam
+                if not is_user and self._adblock_on and (
+                    is_blocked_resource(uri, _extract_host(tab.url))
+                    or is_suspicious_redirect(uri, tab.url, is_user_initiated=False)
+                ):
+                    self._blocked_count += 1
+                    self._show_toast("자동 팝업 차단됨")
+                    return
+                self._create_tab(
+                    uri,
+                    title=_extract_host(uri) or "새 탭",
+                    incognito=tab.incognito,
+                    activate=True,
+                )
+            except Exception:
+                pass
+
+        def _on_download_starting(self, _tab: BrowserTab, ev: Any) -> None:
+            try:
+                orig = str(ev.ResultFilePath or "")
+                fname = Path(orig).name if orig else f"download_{int(time.time())}"
+                target = _default_downloads_dir() / fname
+                ev.ResultFilePath = str(target)
+                self._show_toast(f"다운로드 시작: {fname}")
+            except Exception:
+                pass
+
+        def _on_home_web_message(self, ev: Any) -> None:
+            try:
+                raw = str(ev.TryGetWebMessageAsString() or "")
+                msg = json.loads(raw)
+                if not isinstance(msg, dict):
+                    return
+                mtype = msg.get("type")
+                if mtype == "goodetc:open-tab":
+                    url = normalize_navigation_input(str(msg.get("url") or ""))
+                    title = str(msg.get("title") or _extract_host(url) or "새 탭")
+                    if url and url != "about:blank":
+                        self._create_tab(url, title=title, activate=True)
+                elif mtype == "goodetc:theme":
+                    self._apply_theme(str(msg.get("theme") or "dark"))
+                elif mtype == "goodetc:favorites-sync":
+                    raw_items = msg.get("items")
+                    if isinstance(raw_items, list):
+                        cleaned: list[dict[str, str]] = []
+                        for item in raw_items:
+                            if not isinstance(item, dict):
+                                continue
+                            t = str(item.get("title") or "").strip()
+                            u = normalize_navigation_input(str(item.get("url") or ""))
+                            if t and u and u != "about:blank":
+                                cleaned.append({"title": t, "url": u})
+                        self._bookmarks = cleaned
+                        self._save_cached_bookmarks(cleaned)
+                        self._bookmarks_bar.Invalidate()
+            except Exception:
+                pass
+
+        # ---- Single-Row Bookmarks Bar ----
+        def _bookmarks_cache_path(self) -> Path:
+            return _default_profile_dir().parent / "bookmarks_cache.json"
+
+        def _load_cached_bookmarks(self) -> list[dict[str, str]]:
+            try:
+                p = self._bookmarks_cache_path()
+                if not p.is_file():
+                    return []
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(data, list):
+                    return []
+                out: list[dict[str, str]] = []
+                for item in data:
+                    if isinstance(item, dict) and item.get("title") and item.get("url"):
+                        out.append({"title": str(item["title"]), "url": str(item["url"])})
+                return out
+            except Exception:
+                return []
+
+        def _save_cached_bookmarks(self, items: list[dict[str, str]]) -> None:
+            try:
+                self._bookmarks_cache_path().write_text(
+                    json.dumps(items, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+
+        def _paint_bookmarks_bar(self, _s: Any, e: Any) -> None:
+            g = e.Graphics
+            g.SmoothingMode = SmoothingMode.AntiAlias
+            g.Clear(rgb("nav_bg", self._theme))
+            g.DrawLine(
+                Pen(rgb("border", self._theme), 1.0),
+                0,
+                self._bookmarks_bar.Height - 1,
+                self._bookmarks_bar.Width,
+                self._bookmarks_bar.Height - 1,
+            )
+
+            self._bookmark_rects = []
+            self._bookmark_overflow = []
+            self._bookmark_overflow_rect = Rectangle(0, 0, 0, 0)
+
+            if not self._bookmarks:
+                sf = StringFormat()
+                sf.LineAlignment = StringAlignment.Center
+                g.DrawString(
+                    "☆ 즐겨찾기 바 — Good ETC 빠른 실행 또는 주소창 ☆ 버튼으로 사이트를 추가하세요 (Ctrl+Shift+B 숨기기)",
+                    self._font_small,
+                    SolidBrush(rgb("text_sleep", self._theme)),
+                    RectangleF(12.0, 0.0, float(max(120, self._bookmarks_bar.Width - 24)), float(self._bookmarks_bar.Height)),
+                    sf,
+                )
+                return
+
+            x = 10
+            max_x = self._bookmarks_bar.Width - 40
+            sf = StringFormat()
+            sf.Trimming = StringTrimming.EllipsisCharacter
+            sf.LineAlignment = StringAlignment.Center
+            sf.FormatFlags = System.Drawing.StringFormatFlags.NoWrap
+
+            for idx, item in enumerate(self._bookmarks):
+                title = item["title"]
+                measured = g.MeasureString(title, self._font_small)
+                chip_w = min(148, max(54, int(measured.Width) + 28))
+                if x + chip_w > max_x:
+                    self._bookmark_overflow = self._bookmarks[idx:]
+                    break
+
+                rect = Rectangle(x, 3, chip_w, 23)
+                self._bookmark_rects.append((rect, item))
+                if idx == self._hover_bookmark_idx:
+                    with rounded_path(rect, 7) as path:
+                        g.FillPath(SolidBrush(rgb("btn_hover", self._theme)), path)
+
+                # Small emerald star dot
+                dot_sf = StringFormat()
+                dot_sf.Alignment = StringAlignment.Center
+                dot_sf.LineAlignment = StringAlignment.Center
+                g.DrawString(
+                    "✦",
+                    self._font_small,
+                    SolidBrush(rgb("accent", self._theme)),
+                    RectangleF(float(x + 4), 3.0, 14.0, 23.0),
+                    dot_sf,
+                )
+                g.DrawString(
+                    title,
+                    self._font_small,
+                    SolidBrush(rgb("text", self._theme) if idx == self._hover_bookmark_idx else rgb("text_muted", self._theme)),
+                    RectangleF(float(x + 19), 3.0, float(chip_w - 23), 23.0),
+                    sf,
+                )
+                x += chip_w + 4
+
+            if self._bookmark_overflow:
+                ov_rect = Rectangle(self._bookmarks_bar.Width - 34, 3, 24, 23)
+                self._bookmark_overflow_rect = ov_rect
+                if self._hover_bookmark_overflow:
+                    with rounded_path(ov_rect, 7) as path:
+                        g.FillPath(SolidBrush(rgb("btn_hover", self._theme)), path)
+                osf = StringFormat()
+                osf.Alignment = StringAlignment.Center
+                osf.LineAlignment = StringAlignment.Center
+                g.DrawString(
+                    "»",
+                    self._font_tab_bold,
+                    SolidBrush(rgb("text", self._theme)),
+                    RectangleF(float(ov_rect.X), 2.0, float(ov_rect.Width), 23.0),
+                    osf,
+                )
+
+        def _on_bookmarks_mouse_move(self, _s: Any, e: Any) -> None:
+            new_idx = -1
+            tip = ""
+            for idx, (rect, item) in enumerate(self._bookmark_rects):
+                if rect.Contains(e.X, e.Y):
+                    new_idx = idx
+                    tip = f"{item['title']}\n{item['url']} (중간 클릭: 새 탭)"
+                    break
+            new_ov = (
+                bool(self._bookmark_overflow)
+                and self._bookmark_overflow_rect.Contains(e.X, e.Y)
+            )
+            if new_ov:
+                tip = f"나머지 즐겨찾기 {len(self._bookmark_overflow)}개 더보기"
+            if new_idx != self._hover_bookmark_idx or new_ov != self._hover_bookmark_overflow:
+                self._hover_bookmark_idx = new_idx
+                self._hover_bookmark_overflow = new_ov
+                self._bookmarks_bar.Invalidate()
+            if tip != self._last_bookmark_tip:
+                self._last_bookmark_tip = tip
+                self._tooltip.SetToolTip(self._bookmarks_bar, tip)
+
+        def _on_bookmarks_mouse_leave(self, _s: Any, _e: Any) -> None:
+            if self._hover_bookmark_idx != -1 or self._hover_bookmark_overflow:
+                self._hover_bookmark_idx = -1
+                self._hover_bookmark_overflow = False
+                self._bookmarks_bar.Invalidate()
+
+        def _on_bookmarks_mouse_down(self, _s: Any, e: Any) -> None:
+            if self._bookmark_overflow and self._bookmark_overflow_rect.Contains(e.X, e.Y):
+                menu = self._bookmarks_overflow_menu
+                menu.Items.Clear()
+                for item in self._bookmark_overflow:
+                    mi = ToolStripMenuItem(item["title"])
+                    mi.ToolTipText = item["url"]
+                    mi.Click += lambda _ms, _me, _it=item: self._open_bookmark(_it, force_new_tab=False)
+                    menu.Items.Add(mi)
+                menu.Show(self._bookmarks_bar, Point(self._bookmark_overflow_rect.X, self._bookmarks_bar.Height))
+                return
+
+            for rect, item in self._bookmark_rects:
+                if rect.Contains(e.X, e.Y):
+                    force_new = e.Button == MouseButtons.Middle
+                    if e.Button in (MouseButtons.Left, MouseButtons.Middle):
+                        self._open_bookmark(item, force_new_tab=force_new)
+                    return
+
+        def _open_bookmark(self, item: dict[str, str], *, force_new_tab: bool = False) -> None:
+            url = item.get("url", "")
+            title = item.get("title", "") or _extract_host(url) or "새 탭"
+            if not url:
+                return
+            tab = self._active_tab()
+            if force_new_tab or not tab or tab.pinned:
+                self._create_tab(url, title=title, activate=True)
+            else:
+                self._navigate_active(url)
+
+        # ---- Password Save / Update Banner & DPAPI Vault Manager ----
+        def _layout_cred_banner(self, _s: Any, _e: Any) -> None:
+            w = max(400, self._cred_banner.Width)
+            y = 7
+            rx = w - 12
+            for btn in (self._cred_btn_close, self._cred_btn_dismiss, self._cred_btn_accept):
+                rx -= btn.Width
+                btn.Location = Point(rx, y)
+                rx -= 6
+            self._cred_label.Location = Point(14, 4)
+            self._cred_label.Size = Size(max(120, rx - 20), 32)
+
+        def _paint_cred_banner(self, _s: Any, e: Any) -> None:
+            g = e.Graphics
+            g.Clear(rgb("accent_soft", self._theme))
+            g.DrawLine(
+                Pen(rgb("accent", self._theme), 1.5),
+                0,
+                self._cred_banner.Height - 1,
+                self._cred_banner.Width,
+                self._cred_banner.Height - 1,
+            )
+
+        def _on_web_tab_message(self, tab: BrowserTab, ev: Any) -> None:
+            if tab.incognito:
+                return
+            try:
+                raw = str(ev.TryGetWebMessageAsString() or "")
+                msg = json.loads(raw)
+                if not isinstance(msg, dict) or msg.get("type") != "goodetc:cred-submit":
+                    return
+                origin = normalize_credential_origin(str(msg.get("origin") or tab.url))
+                username = str(msg.get("username") or "").strip()
+                password = str(msg.get("password") or "")
+                if not origin or not username or not password:
+                    return
+                kind = self._vault.classify(origin, username, password)
+                if kind == "unchanged":
+                    return
+                self._show_cred_prompt(kind, origin, username, password)
+            except Exception:
+                pass
+
+        def _try_autofill_tab(self, tab: BrowserTab) -> None:
+            try:
+                matches = self._vault.find_for_origin(tab.url)
+                if not matches or not tab.core:
+                    return
+                entry = matches[0]
+                u_js = json.dumps(str(entry.get("username") or ""))
+                p_js = json.dumps(str(entry.get("password") or ""))
+                tab.core.ExecuteScriptAsync(
+                    f"window.__goodEtcFillCred && window.__goodEtcFillCred({u_js}, {p_js});"
+                )
+            except Exception:
+                pass
+
+        def _show_cred_prompt(self, kind: str, origin: str, username: str, password: str) -> None:
+            host = _extract_host(origin) or origin
+            self._pending_cred = {
+                "kind": kind,
+                "origin": origin,
+                "host": host,
+                "username": username,
+                "password": password,
+            }
+            if kind == "updated":
+                self._cred_label.Text = (
+                    f"🔑 [{host}] 비밀번호가 변경되었습니다. 새 비밀번호로 업데이트할까요? (ID: {username})"
+                )
+                self._cred_btn_accept.set_state(label="업데이트", active=True)
+                self._cred_btn_dismiss.set_state(label="유지")
+            else:
+                self._cred_label.Text = (
+                    f"🔑 [{host}] 로그인 정보를 암호화해 기억할까요? (ID: {username})"
+                )
+                self._cred_btn_accept.set_state(label="저장", active=True)
+                self._cred_btn_dismiss.set_state(label="안 함")
+            self._cred_banner.Visible = True
+            self._layout_cred_banner(None, None)
+            self._cred_banner.Invalidate()
+
+        def _accept_pending_cred(self) -> None:
+            cred = self._pending_cred
+            self._pending_cred = None
+            self._cred_banner.Visible = False
+            if not cred:
+                return
+            self._vault.save_credential(cred["origin"], cred["username"], cred["password"])
+            action = "업데이트" if cred["kind"] == "updated" else "저장"
+            self._show_toast(f"🔑 {cred['host']} 비밀번호 {action} 완료 (DPAPI 암호화)")
+
+        def _dismiss_pending_cred(self) -> None:
+            self._pending_cred = None
+            self._cred_banner.Visible = False
+
+        def _open_password_manager(self) -> None:
+            dlg = Form()
+            dlg.Text = "Good ETC 저장된 비밀번호 관리 (Windows DPAPI 암호화)"
+            dlg.Width = 540
+            dlg.Height = 400
+            dlg.StartPosition = FormStartPosition.CenterParent
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog
+            dlg.MaximizeBox = False
+            dlg.MinimizeBox = False
+            dlg.BackColor = rgb("nav_bg", self._theme)
+            dlg.ForeColor = rgb("text", self._theme)
+            _apply_windows_dark_titlebar(_hwnd_int(dlg), self._theme == "dark")
+
+            info = Label()
+            info.Text = "현재 Windows 사용자 계정으로 암호화되어 로컬에만 안전하게 보관됩니다."
+            info.Location = Point(16, 12)
+            info.Size = Size(495, 22)
+            info.Font = self._font_small
+            info.ForeColor = rgb("text_muted", self._theme)
+            dlg.Controls.Add(info)
+
+            lb = ListBox()
+            lb.Location = Point(16, 40)
+            lb.Size = Size(495, 220)
+            lb.Font = self._font_tab
+            lb.BackColor = rgb("omni_bg", self._theme)
+            lb.ForeColor = rgb("text", self._theme)
+            lb.BorderStyle = BorderStyle.FixedSingle
+            dlg.Controls.Add(lb)
+
+            pw_preview = Label()
+            pw_preview.Text = "항목을 선택하면 자동완성·비밀번호 확인·삭제가 가능합니다."
+            pw_preview.Location = Point(16, 268)
+            pw_preview.Size = Size(495, 22)
+            pw_preview.Font = self._font_small
+            pw_preview.ForeColor = rgb("accent", self._theme)
+            dlg.Controls.Add(pw_preview)
+
+            state = {"entries": self._vault.all_entries(), "revealed": False}
+
+            def _refresh() -> None:
+                lb.Items.Clear()
+                state["entries"] = self._vault.all_entries()
+                state["revealed"] = False
+                if not state["entries"]:
+                    lb.Items.Add("(저장된 로그인 정보가 없습니다)")
+                    pw_preview.Text = "웹사이트 로그인 시 상단에 저장/변경 배너가 자동으로 표시됩니다."
+                else:
+                    for e_item in state["entries"]:
+                        lb.Items.Add(f"{e_item.get('host', '')}   |   ID: {e_item.get('username', '')}")
+
+            def _selected() -> Optional[dict[str, Any]]:
+                idx = lb.SelectedIndex
+                if 0 <= idx < len(state["entries"]):
+                    return state["entries"][idx]
+                return None
+
+            def _on_fill(_s: Any, _e: Any) -> None:
+                item = _selected()
+                tab = self._active_tab()
+                if not item or not tab or not tab.core:
+                    return
+                u_js = json.dumps(str(item.get("username") or ""))
+                p_js = json.dumps(str(item.get("password") or ""))
+                tab.core.ExecuteScriptAsync(
+                    f"window.__goodEtcFillCred && window.__goodEtcFillCred({u_js}, {p_js});"
+                )
+                self._show_toast(f"🔑 {item.get('host', '')} 자동완성 적용됨")
+                dlg.Close()
+
+            def _on_reveal(_s: Any, _e: Any) -> None:
+                item = _selected()
+                if not item:
+                    return
+                state["revealed"] = not state["revealed"]
+                if state["revealed"]:
+                    pw_preview.Text = f"ID: {item['username']}   /   PW: {item['password']}"
+                else:
+                    pw_preview.Text = f"ID: {item['username']}   /   PW: {'•' * len(str(item['password']))}"
+
+            def _on_copy(_s: Any, _e: Any) -> None:
+                item = _selected()
+                if not item:
+                    return
+                try:
+                    Clipboard.SetText(str(item["password"]))
+                    pw_preview.Text = "비밀번호를 클립보드에 복사했습니다."
+                except Exception:
+                    pass
+
+            def _on_delete(_s: Any, _e: Any) -> None:
+                item = _selected()
+                if not item:
+                    return
+                self._vault.delete_credential(str(item["origin"]), str(item["username"]))
+                _refresh()
+
+            def _on_clear_all(_s: Any, _e: Any) -> None:
+                self._vault.clear_all()
+                _refresh()
+
+            btn_specs = [
+                ("이 탭 채우기", 16, 94, _on_fill),
+                ("비번 보기", 116, 86, _on_reveal),
+                ("비번 복사", 208, 86, _on_copy),
+                ("선택 삭제", 300, 86, _on_delete),
+                ("전체 삭제", 392, 119, _on_clear_all),
+            ]
+            for label_txt, bx, bw, handler in btn_specs:
+                b = Button()
+                b.Text = label_txt
+                b.Location = Point(bx, 304)
+                b.Size = Size(bw, 32)
+                b.Font = self._font_small
+                b.BackColor = rgb("tab_active", self._theme)
+                b.ForeColor = rgb("text", self._theme)
+                b.FlatStyle = getattr(System.Windows.Forms.FlatStyle, "Flat")
+                b.Click += handler
+                dlg.Controls.Add(b)
+
+            _refresh()
+            dlg.ShowDialog(self)
+
+        # ---- Tab Management & Memory Suspension ----
+        def _active_tab(self) -> BrowserTab | None:
+            for t in self._tabs:
+                if t.tab_id == self._active_tab_id:
+                    return t
+            return None
+
+        def _find_tab(self, tab_id: int) -> BrowserTab | None:
+            for t in self._tabs:
+                if t.tab_id == tab_id:
+                    return t
+            return None
+
+        def _activate_tab(self, tab_id: int) -> None:
+            target = self._find_tab(tab_id)
+            if not target:
+                return
+            self._active_tab_id = tab_id
+            target.last_active = time.monotonic()
+
+            for t in self._tabs:
+                if t.webview:
+                    t.webview.Visible = t.tab_id == tab_id
+            if target.webview:
+                target.webview.BringToFront()
+            if self._toast_panel.Visible:
+                self._toast_panel.BringToFront()
+
+            if target.suspended and target.core:
+                try:
+                    target.core.Resume()
+                except Exception:
+                    pass
+                target.suspended = False
+
+            self._sync_nav_buttons()
+            self._sync_omnibox()
+            self._tab_strip.Invalidate()
+
+        def _close_tab(self, tab_id: int) -> None:
+            idx = next((i for i, t in enumerate(self._tabs) if t.tab_id == tab_id), -1)
+            if idx < 0:
+                return
+            tab = self._tabs[idx]
+            if tab.pinned:
+                return
+            if tab.url and not tab.incognito and tab.url != "about:blank":
+                self._closed_urls.append(tab.url)
+                if len(self._closed_urls) > 20:
+                    self._closed_urls.pop(0)
+            self._tabs.pop(idx)
+            if tab.webview:
+                try:
+                    self._content_host.Controls.Remove(tab.webview)
+                    tab.webview.Dispose()
+                except Exception:
+                    pass
+            if self._active_tab_id == tab_id and self._tabs:
+                next_tab = self._tabs[min(idx, len(self._tabs) - 1)]
+                self._activate_tab(next_tab.tab_id)
+            else:
+                self._tab_strip.Invalidate()
+
+        def _close_other_tabs(self, keep_id: int) -> None:
+            to_close = [
+                t.tab_id for t in self._tabs if not t.pinned and t.tab_id != keep_id
+            ]
+            for tid in to_close:
+                self._close_tab(tid)
+
+        def _suspend_tab(self, tab: BrowserTab) -> bool:
+            if tab.pinned or tab.tab_id == self._active_tab_id or tab.suspended:
+                return False
+            if not tab.core or not tab.ready:
+                return False
+            try:
+                if tab.webview:
+                    tab.webview.Visible = False
+                task = tab.core.TrySuspendAsync()
+                awaiter = task.GetAwaiter()
+
+                def _done() -> None:
+                    try:
+                        if awaiter.GetResult():
+                            tab.suspended = True
+                            self._tab_strip.Invalidate()
+                    except Exception:
+                        pass
+
+                awaiter.OnCompleted(System.Action(_done))
+                return True
+            except Exception:
+                return False
+
+        def _suspend_tab_by_id(self, tab_id: int) -> None:
+            t = self._find_tab(tab_id)
+            if t and self._suspend_tab(t):
+                self._show_toast(f"'{t.title}' 탭 절전 완료")
+
+        def _toggle_mute_tab(self, tab_id: int) -> None:
+            t = self._find_tab(tab_id)
+            if not t or not t.core:
+                return
+            try:
+                t.muted = not t.muted
+                t.core.IsMuted = t.muted
+                self._tab_strip.Invalidate()
+            except Exception:
+                pass
+
+        def _reload_tab_by_id(self, tab_id: int) -> None:
+            t = self._find_tab(tab_id)
+            if t and t.core:
+                try:
+                    t.core.Reload()
+                except Exception:
+                    pass
+
+        def _duplicate_tab_by_id(self, tab_id: int) -> None:
+            t = self._find_tab(tab_id)
+            if t and t.url:
+                self._create_tab(
+                    t.url, title=t.title, incognito=t.incognito, activate=True
+                )
+
+        def _sweep_memory(self) -> None:
+            count = 0
+            for t in self._tabs:
+                if self._suspend_tab(t):
+                    count += 1
+            if count > 0:
+                self._show_toast(f"비활성 탭 {count}개 절전 완료 (메모리 절약)")
+            else:
+                self._show_toast("이미 모든 비활성 탭이 절전 상태입니다")
+
+        # ---- Navigation & Toolbar Actions ----
+        def _sync_nav_buttons(self) -> None:
+            tab = self._active_tab()
+            self._btn_back.set_state(enabled=bool(tab and tab.can_go_back))
+            self._btn_fwd.set_state(enabled=bool(tab and tab.can_go_forward))
+            self._btn_reload.set_state(label="✕" if (tab and tab.loading) else "↻")
+            self._btn_fav.set_state(enabled=bool(tab and not tab.pinned and tab.url))
+            self._btn_adblock.set_state(active=self._adblock_on)
+            self._btn_ram.set_state(label=f"🧹 {self._ram_label}")
+
+        def _sync_omnibox(self) -> None:
+            tab = self._active_tab()
+            if not tab:
+                self._omni_input.Text = ""
+            elif tab.pinned:
+                self._omni_input.Text = "good-etc://home"
+            else:
+                self._omni_input.Text = tab.url if tab.url != "about:blank" else ""
+            self._omni_box.Invalidate()
+
+        def _go_back(self) -> None:
+            t = self._active_tab()
+            if t and t.core and t.core.CanGoBack:
+                t.core.GoBack()
+
+        def _go_forward(self) -> None:
+            t = self._active_tab()
+            if t and t.core and t.core.CanGoForward:
+                t.core.GoForward()
+
+        def _reload_or_stop(self) -> None:
+            t = self._active_tab()
+            if not t or not t.core:
+                return
+            if t.loading:
+                t.core.Stop()
+            else:
+                t.core.Reload()
+
+        def _focus_home_tab(self) -> None:
+            if self._tabs:
+                self._activate_tab(self._tabs[0].tab_id)
+
+        def _toggle_adblock(self) -> None:
+            self._adblock_on = not self._adblock_on
+            self._sync_nav_buttons()
+            self._show_toast(
+                "광고·트래커·강제 리다이렉트 차단 ON"
+                if self._adblock_on
+                else "광고·트래커 차단 OFF"
+            )
+
+        def _open_incognito_tab(self) -> None:
+            self._create_tab(
+                "https://www.google.com",
+                title="시크릿 탭",
+                incognito=True,
+                activate=True,
+            )
+            self._focus_omnibox()
+
+        def _open_downloads(self) -> None:
+            t = self._active_tab()
+            if t and t.core and hasattr(t.core, "OpenDefaultDownloadDialog"):
+                try:
+                    t.core.OpenDefaultDownloadDialog()
+                    return
+                except Exception:
+                    pass
+            try:
+                os.startfile(str(_default_downloads_dir()))
+            except Exception:
+                pass
+
+        def _add_current_to_favorites(self) -> None:
+            tab = self._active_tab()
+            if not tab or tab.pinned or not tab.url or tab.url == "about:blank":
+                return
+            home_tab = self._tabs[0] if self._tabs else None
+            if not home_tab or not home_tab.core:
+                return
+            payload = json.dumps(
+                {"title": tab.title or _extract_host(tab.url), "url": tab.url},
+                ensure_ascii=False,
+            )
+            js = (
+                "window.dispatchEvent(new CustomEvent('goodetc:browser-add-favorite',"
+                f"{{detail:{payload}}}));"
+            )
+            try:
+                home_tab.core.ExecuteScriptAsync(js)
+                self._show_toast(f"즐겨찾기 추가: {tab.title[:24]}")
+            except Exception:
+                pass
+
+        def _focus_omnibox(self) -> None:
+            self._omni_input.Focus()
+            self._omni_input.SelectAll()
+
+        # ---- Omnibox & Tab Strip Mouse/Keyboard Events ----
+        def _on_omni_focus(self, _s: Any, _e: Any) -> None:
+            self._omni_focused = True
+            self._omni_just_focused = True
+            self._omni_input.SelectAll()
+            self._omni_box.Invalidate()
+
+        def _on_omni_mouseup(self, _s: Any, _e: Any) -> None:
+            if self._omni_just_focused:
+                self._omni_just_focused = False
+                self._omni_input.SelectAll()
+
+        def _on_omni_blur(self, _s: Any, _e: Any) -> None:
+            self._omni_focused = False
+            self._omni_just_focused = False
+            self._omni_box.Invalidate()
+
+        def _on_omni_keydown(self, _s: Any, e: Any) -> None:
+            if e.KeyCode == Keys.Enter:
+                e.SuppressKeyPress = True
+                raw = str(self._omni_input.Text or "").strip()
+                if raw in {"good-etc://home", "home"}:
+                    self._focus_home_tab()
+                    return
+                url = normalize_navigation_input(raw)
+                tab = self._active_tab()
+                if not tab or tab.pinned:
+                    self._create_tab(url, title=_extract_host(url) or "새 탭", activate=True)
+                elif tab.core:
+                    tab.url = url
+                    tab.core.Navigate(url)
+                    tab.webview.Focus()
+            elif e.KeyCode == Keys.Escape:
+                e.SuppressKeyPress = True
+                self._sync_omnibox()
+                tab = self._active_tab()
+                if tab and tab.webview:
+                    tab.webview.Focus()
+
+        def _hit_test_tab(self, x: int, y: int) -> tuple[int, bool]:
+            for t in self._tabs:
+                if t.rect_x <= x <= t.rect_x + t.rect_w - 4:
+                    in_close = (
+                        not t.pinned
+                        and t.close_x >= 0
+                        and t.close_x <= x <= t.close_x + 16
+                        and 10 <= y <= 28
+                    )
+                    return t.tab_id, in_close
+            return -1, False
+
+        def _on_tab_mouse_move(self, _s: Any, e: Any) -> None:
+            tid, in_close = self._hit_test_tab(e.X, e.Y)
+            in_add = self._add_btn_rect.Contains(e.X, e.Y)
+            changed = (
+                tid != self._hover_tab_id
+                or (tid if in_close else -1) != self._hover_close_id
+                or in_add != self._hover_add_btn
+            )
+            if changed:
+                self._hover_tab_id = tid
+                self._hover_close_id = tid if in_close else -1
+                self._hover_add_btn = in_add
+                self._tab_strip.Cursor = (
+                    Cursors.Hand if (tid != -1 or in_add) else Cursors.Default
+                )
+                self._tab_strip.Invalidate()
+
+        def _on_tab_mouse_leave(self, _s: Any, _e: Any) -> None:
+            self._hover_tab_id = -1
+            self._hover_close_id = -1
+            self._hover_add_btn = False
+            self._tab_strip.Invalidate()
+
+        def _on_tab_mouse_down(self, _s: Any, e: Any) -> None:
+            if self._add_btn_rect.Contains(e.X, e.Y) and e.Button == MouseButtons.Left:
+                self._create_tab("https://www.google.com", title="새 탭", activate=True)
+                self._focus_omnibox()
+                return
+
+            tid, in_close = self._hit_test_tab(e.X, e.Y)
+            if tid == -1:
+                return
+            if e.Button == MouseButtons.Left:
+                if in_close:
+                    self._close_tab(tid)
+                else:
+                    self._activate_tab(tid)
+            elif e.Button == MouseButtons.Middle:
+                self._close_tab(tid)
+            elif e.Button == MouseButtons.Right:
+                tab = self._find_tab(tid)
+                if not tab:
+                    return
+                self._ctx_tab_id = tid
+                self._mi_sleep.Enabled = (not tab.pinned) and (tid != self._active_tab_id)
+                self._mi_close.Enabled = not tab.pinned
+                self._mi_dup.Enabled = not tab.pinned
+                self._tab_ctx_menu.Show(self._tab_strip, Point(e.X, e.Y))
+
+        def _on_key_down(self, _s: Any, e: Any) -> None:
+            if e.Control and e.Shift and e.KeyCode == Keys.N:
+                e.SuppressKeyPress = True
+                self._open_incognito_tab()
+            elif e.Control and e.Shift and e.KeyCode == Keys.B:
+                e.SuppressKeyPress = True
+                self._bookmarks_bar.Visible = not self._bookmarks_bar.Visible
+                self._show_toast(
+                    "즐겨찾기 바 표시" if self._bookmarks_bar.Visible else "즐겨찾기 바 숨김 (Ctrl+Shift+B)"
+                )
+            elif e.Control and e.Shift and e.KeyCode == Keys.T:
+                e.SuppressKeyPress = True
+                if self._closed_urls:
+                    url = self._closed_urls.pop()
+                    self._create_tab(url, title=_extract_host(url) or "새 탭", activate=True)
+            elif e.Control and e.KeyCode == Keys.T:
+                e.SuppressKeyPress = True
+                self._create_tab("https://www.google.com", title="새 탭", activate=True)
+                self._focus_omnibox()
+            elif e.Control and e.KeyCode == Keys.W:
+                e.SuppressKeyPress = True
+                if self._active_tab_id != -1:
+                    self._close_tab(self._active_tab_id)
+            elif e.Control and e.KeyCode == Keys.L:
+                e.SuppressKeyPress = True
+                self._focus_omnibox()
+            elif (e.Control and e.KeyCode == Keys.R) or e.KeyCode == Keys.F5:
+                e.SuppressKeyPress = True
+                self._reload_or_stop()
+            elif e.Control and e.KeyCode == Keys.Tab and len(self._tabs) > 1:
+                e.SuppressKeyPress = True
+                idx = next(
+                    (i for i, t in enumerate(self._tabs) if t.tab_id == self._active_tab_id),
+                    0,
+                )
+                delta = -1 if e.Shift else 1
+                nxt = self._tabs[(idx + delta) % len(self._tabs)]
+                self._activate_tab(nxt.tab_id)
+            elif e.Alt and e.KeyCode == Keys.Left:
+                e.SuppressKeyPress = True
+                self._go_back()
+            elif e.Alt and e.KeyCode == Keys.Right:
+                e.SuppressKeyPress = True
+                self._go_forward()
+            elif e.Alt and e.KeyCode == Keys.D:
+                e.SuppressKeyPress = True
+                self._focus_omnibox()
+            elif e.Control and Keys.D1 <= e.KeyCode <= Keys.D9:
+                idx = int(e.KeyCode) - int(Keys.D1)
+                if 0 <= idx < len(self._tabs):
+                    e.SuppressKeyPress = True
+                    self._activate_tab(self._tabs[idx].tab_id)
+
+        # ---- Periodic Timers ----
+        def _on_sleep_tick(self, _s: Any, _e: Any) -> None:
+            now = time.monotonic()
+            for t in self._tabs:
+                if (
+                    not t.pinned
+                    and t.tab_id != self._active_tab_id
+                    and not t.suspended
+                    and (now - t.last_active) >= sleep_after_seconds
+                ):
+                    self._suspend_tab(t)
+
+        def _on_ram_tick(self, _s: Any, _e: Any) -> None:
+            def _measure() -> None:
+                val = format_ram_mb(get_process_tree_ram_bytes())
+                self._ram_label = val
+                try:
+                    if not self.IsDisposed and self.IsHandleCreated:
+                        self.BeginInvoke(
+                            System.Action(
+                                lambda: self._btn_ram.set_state(label=f"🧹 {self._ram_label}")
+                            )
+                        )
+                except Exception:
+                    pass
+
+            threading.Thread(target=_measure, daemon=True).start()
+
+        def _on_anim_tick(self, _s: Any, _e: Any) -> None:
+            tab = self._active_tab()
+            if tab and tab.loading:
+                if self._loading_progress < 0.88:
+                    self._loading_progress += (0.88 - self._loading_progress) * 0.12
+                self._progress_bar.Invalidate()
+            elif self._loading_progress > 0.0:
+                self._loading_progress = 0.0
+                self._progress_bar.Invalidate()
+
+            if self._toast_panel.Visible and time.monotonic() >= self._toast_until:
+                self._toast_panel.Visible = False
+
+        def _on_form_closing(self, _s: Any, _e: Any) -> None:
+            self._sleep_timer.Stop()
+            self._ram_timer.Stop()
+            self._anim_timer.Stop()
+            for t in self._tabs:
+                if t.webview:
+                    try:
+                        t.webview.Dispose()
+                    except Exception:
+                        pass
+
+    from System.Threading import ApartmentState, Thread as DotNetThread, ThreadStart  # type: ignore
+
+    sta_error: list[BaseException] = []
+
+    def _log_ui_exception(exc: Any) -> None:
+        try:
+            log_path = _default_profile_dir().parent / "browser_error.log"
+            with log_path.open("a", encoding="utf-8") as f:
+                f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {exc}\n")
+                if isinstance(exc, BaseException):
+                    f.write(traceback.format_exc() + "\n")
+        except Exception:
+            pass
+
+    def _run_on_sta() -> None:
+        try:
+            Application.ThreadException += lambda _s, ev: _log_ui_exception(
+                getattr(ev, "Exception", ev)
+            )
+            form = GoodEtcBrowserForm()
+            Application.Run(form)
+        except BaseException as exc:
+            _log_ui_exception(exc)
+            sta_error.append(exc)
+
+    if DotNetThread.CurrentThread.GetApartmentState() == ApartmentState.STA:
+        _run_on_sta()
+    else:
+        t = DotNetThread(ThreadStart(_run_on_sta))
+        t.SetApartmentState(ApartmentState.STA)
+        t.Start()
+        t.Join()
+
+    if sta_error:
+        raise sta_error[0]

@@ -21,9 +21,19 @@ $HomeData = "--add-data=$((Join-Path $RootDir 'index.html')):."
 $AppData = "--add-data=$((Join-Path $RootDir 'app')):app"
 $GameData = "--add-data=$((Join-Path $RootDir 'game')):game"
 $ScreensaverDir = Join-Path $RootDir 'screensaver'
+$AssetsDir = Join-Path $LauncherDir 'assets'
+$IconFile = Join-Path $AssetsDir 'good_etc_icon.ico'
 $ExtraDataArgs = @()
 if (Test-Path $ScreensaverDir) {
   $ExtraDataArgs += "--add-data=$($ScreensaverDir):screensaver"
+}
+if (Test-Path $AssetsDir) {
+  $ExtraDataArgs += "--add-data=$($AssetsDir):pylauncher/assets"
+}
+$IconArgs = @()
+if (Test-Path $IconFile) {
+  $IconArgs += "--icon"
+  $IconArgs += $IconFile
 }
 
 $PythonExe = "py"
@@ -45,6 +55,7 @@ if ($LASTEXITCODE -ne 0) {
   --onefile `
   --windowed `
   --name GoodETC_Launcher `
+  @IconArgs `
   --paths "$RootDir" `
   $HomeData `
   $AppData `

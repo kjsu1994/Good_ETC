@@ -208,6 +208,10 @@
     const grid = document.getElementById("fav-grid");
     if (!grid) return;
     const favs = loadFavorites();
+    App.postToNativeBrowser?.({
+      type: "goodetc:favorites-sync",
+      items: favs.map((x) => ({ title: x.title, url: x.url })),
+    });
 
     document
       .getElementById("btn-fav-edit-mode")
@@ -242,7 +246,20 @@
 
     grid.querySelectorAll("[data-fav-id]").forEach((card) => {
       card.addEventListener("click", async (e) => {
-        if (!favMode) return;
+        if (!favMode) {
+          if (
+            window.chrome &&
+            window.chrome.webview &&
+            typeof window.chrome.webview.postMessage === "function"
+          ) {
+            e.preventDefault();
+            const href = card.getAttribute("href") || "";
+            const name =
+              card.querySelector(".fav-card-name")?.textContent?.trim() || "";
+            App.openExternalUrl(href, name);
+          }
+          return;
+        }
         e.preventDefault();
         const id = card.dataset.favId;
         const list = loadFavorites();
@@ -365,7 +382,31 @@
         engine.value === "naver"
           ? `https://search.naver.com/search.naver?query=${encodeURIComponent(q)}`
           : `https://www.google.com/search?q=${encodeURIComponent(q)}`;
-      window.open(url, "_blank", "noopener,noreferrer");
+      App.openExternalUrl(url, q);
+    });
+
+    window.addEventListener("goodetc:browser-add-favorite", (ev) => {
+      const detail = ev.detail || {};
+      const url = App.normalizeUrl(detail.url || "");
+      if (!url) return;
+      const title =
+        String(detail.title || url)
+          .trim()
+          .slice(0, 40) || url;
+      const list = loadFavorites();
+      if (list.some((x) => App.normalizeUrl(x.url) === url)) {
+        UI.showToast(`이미 즐겨찾기에 있는 주소입니다.`, "info");
+        return;
+      }
+      list.push({
+        id: `fav_${Date.now()}`,
+        title,
+        url,
+        icon: "globe",
+      });
+      saveFavorites(list);
+      renderQuickLaunch();
+      UI.showToast(`'${title}' 즐겨찾기에 추가했습니다.`, "success");
     });
 
     document.getElementById("btn-fav-add")?.addEventListener("click", () => {

@@ -32,8 +32,8 @@ if str(APP_ROOT) not in sys.path:
 from game.server import ArenaServer, get_primary_lan_ip
 
 
-APP_TITLE = "IMT Dashboard v5.0"
-APP_WIDTH = 1280
+APP_TITLE = "Good ETC Studio Browser"
+APP_WIDTH = 1360
 APP_HEIGHT = 900
 
 
@@ -199,6 +199,39 @@ def run_pywebview(server: LauncherServer) -> None:
     webview.start()
 
 
+def resolve_icon_path() -> str | None:
+    candidates = [
+        resource_root() / "pylauncher" / "assets" / "good_etc_icon.ico",
+        Path(__file__).resolve().parent / "assets" / "good_etc_icon.ico",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def run_native_browser(server: LauncherServer) -> None:
+    if os.name != "nt":
+        run_pywebview(server)
+        return
+    try:
+        from pylauncher.browser_host import run_browser_host
+
+        run_browser_host(
+            server.home_view_url,
+            app_title=APP_TITLE,
+            width=APP_WIDTH,
+            height=APP_HEIGHT,
+            icon_path=resolve_icon_path(),
+        )
+    except Exception as exc:
+        safe_print(
+            f"[Good ETC] Native browser host fallback to classic window: {exc}",
+            error=True,
+        )
+        run_pywebview(server)
+
+
 def run_until_stopped() -> None:
     try:
         while True:
@@ -223,7 +256,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--browser",
         action="store_true",
-        help="Open in the default browser instead of pywebview.",
+        help="Open in the default browser instead of the built-in browser.",
+    )
+    parser.add_argument(
+        "--classic",
+        action="store_true",
+        help="Use classic single-window pywebview instead of multi-tab browser host.",
     )
     parser.add_argument(
         "--no-window",
@@ -250,8 +288,10 @@ def main() -> None:
         elif args.browser:
             webbrowser.open(server.home_view_url)
             run_until_stopped()
-        else:
+        elif args.classic:
             run_pywebview(server)
+        else:
+            run_native_browser(server)
     except OSError as exc:
         safe_print(f"Failed to start launcher: {exc}", error=True)
         raise SystemExit(1)

@@ -62,7 +62,7 @@
     density: "normal", // compact | normal | comfy
     ambient: 75,
     contentWidth: 1240,
-    layoutMode: "bento", // bento | single
+    layoutMode: "single", // bento | single
     weatherCity: "seoul",
     railCollapsed: false,
     customContextMenu: true,
@@ -76,7 +76,7 @@
       density: "normal",
       ambient: 75,
       contentWidth: 1240,
-      layoutMode: "bento",
+      layoutMode: "single",
     },
     compact: {
       label: "컴팩트 집중",
@@ -541,10 +541,38 @@
     return "light";
   }
 
+  function postToNativeBrowser(payload) {
+    try {
+      if (
+        window.__GOOD_ETC_NATIVE_BROWSER__ === true &&
+        window.chrome &&
+        window.chrome.webview &&
+        typeof window.chrome.webview.postMessage === "function"
+      ) {
+        window.chrome.webview.postMessage(JSON.stringify(payload));
+        return true;
+      }
+    } catch (_err) {
+      // ignore outside native browser host
+    }
+    return false;
+  }
+
+  function openExternalUrl(rawUrl, title = "") {
+    const url = normalizeUrl(rawUrl);
+    if (!url) return false;
+    if (postToNativeBrowser({ type: "goodetc:open-tab", url, title })) {
+      return true;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    return true;
+  }
+
   function applyTheme(theme) {
     const next = theme === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", next);
     storage.set(STORAGE_KEYS.theme, next);
+    postToNativeBrowser({ type: "goodetc:theme", theme: next });
     window.dispatchEvent(
       new CustomEvent("goodetc:theme-changed", { detail: { theme: next } }),
     );
@@ -925,6 +953,8 @@
     encodeBase64Text,
     decodeBase64Text,
     normalizeUrl,
+    postToNativeBrowser,
+    openExternalUrl,
     gameLauncherParams,
     gameIsLauncherShell,
     isPrivateLanHost,
