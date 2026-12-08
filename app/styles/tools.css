@@ -294,6 +294,26 @@
   gap: 8px;
 }
 
+.api-req-pane:not(.hidden) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.api-req-pane > textarea.field {
+  flex: 1 0 auto;
+  width: 100%;
+  min-height: clamp(280px, 42dvh, 520px);
+  resize: vertical;
+}
+
+.api-req-pane > .api-history-list {
+  flex: 1;
+  max-height: clamp(280px, 46dvh, 540px);
+}
+
 .api-history-list {
   display: flex;
   flex-direction: column;

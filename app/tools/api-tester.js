@@ -1153,10 +1153,10 @@
             </div>
           </div>
           <div class="form-grid-2" style="gap:8px;">
-            <textarea id="api-clone-query" class="field is-mono" style="min-height:66px;" placeholder="Query (한 줄에 하나씩 key=value)"></textarea>
-            <textarea id="api-clone-headers" class="field is-mono" style="min-height:66px;" placeholder="Headers (Key: Value)"></textarea>
+            <textarea id="api-clone-query" class="field is-mono" style="min-height:108px;" placeholder="Query (한 줄에 하나씩 key=value)"></textarea>
+            <textarea id="api-clone-headers" class="field is-mono" style="min-height:108px;" placeholder="Headers (Key: Value)"></textarea>
           </div>
-          <textarea id="api-clone-body" class="field is-mono" style="min-height:68px;" placeholder="Body (GET/HEAD/OPTIONS 전송 시 자동 생략)"></textarea>
+          <textarea id="api-clone-body" class="field is-mono" style="min-height:110px;" placeholder="Body (GET/HEAD/OPTIONS 전송 시 자동 생략)"></textarea>
         </div>
 
         <div id="api-curl-drawer" class="pane-box hidden anim-panel" style="padding:12px;">
@@ -1167,7 +1167,7 @@
               <button type="button" class="btn btn-sm" id="btn-api-curl-close">닫기</button>
             </div>
           </div>
-          <textarea id="api-curl-input" class="field is-mono" style="min-height:84px;" placeholder="curl 'https://api.example.com/v1/items?page=1' -X POST -H 'Authorization: Bearer ...' --data-raw '{&quot;name&quot;:&quot;test&quot;}'"></textarea>
+          <textarea id="api-curl-input" class="field is-mono" style="min-height:130px;" placeholder="curl 'https://api.example.com/v1/items?page=1' -X POST -H 'Authorization: Bearer ...' --data-raw '{&quot;name&quot;:&quot;test&quot;}'"></textarea>
         </div>
 
         <div class="api-url-bar">
@@ -1193,13 +1193,13 @@
               <button type="button" class="pill-tab" data-rtab="collections">저장됨</button>
               <button type="button" class="pill-tab" data-rtab="history">히스토리</button>
             </div>
-            <div data-rpane="query" class="anim-panel">
-              <textarea id="api-query" class="field is-mono" style="min-height:190px;" placeholder="한 줄에 하나씩 key=value 또는 key: value"></textarea>
+            <div data-rpane="query" class="api-req-pane anim-panel">
+              <textarea id="api-query" class="field is-mono" placeholder="한 줄에 하나씩 key=value 또는 key: value"></textarea>
             </div>
-            <div data-rpane="headers" class="hidden anim-panel">
-              <textarea id="api-headers" class="field is-mono" style="min-height:190px;" placeholder="Accept: application/json"></textarea>
+            <div data-rpane="headers" class="api-req-pane hidden anim-panel">
+              <textarea id="api-headers" class="field is-mono" placeholder="Accept: application/json"></textarea>
             </div>
-            <div data-rpane="auth" class="hidden anim-panel" style="display:flex;flex-direction:column;gap:8px;">
+            <div data-rpane="auth" class="api-req-pane hidden anim-panel">
               <select id="api-auth-type" class="field">
                 <option value="none">인증 없음</option>
                 <option value="bearer">Bearer Token</option>
@@ -1213,7 +1213,7 @@
                 <input id="api-basic-pass" type="password" class="field" placeholder="비밀번호" />
               </div>
             </div>
-            <div data-rpane="body" class="hidden anim-panel" style="display:flex;flex-direction:column;gap:8px;">
+            <div data-rpane="body" class="api-req-pane hidden anim-panel">
               <div style="display:flex;gap:8px;align-items:center;">
                 <select id="api-body-type" class="field" style="flex:1;">
                   <option value="json">JSON (application/json)</option>
@@ -1222,21 +1222,21 @@
                 </select>
                 <button type="button" class="btn btn-sm" id="btn-api-format-body">JSON 정렬</button>
               </div>
-              <textarea id="api-body" class="field is-mono" style="min-height:160px;" placeholder='{"key":"value"}'></textarea>
+              <textarea id="api-body" class="field is-mono" placeholder='{"key":"value"}'></textarea>
             </div>
-            <div data-rpane="collections" class="hidden anim-panel" style="display:flex;flex-direction:column;gap:8px;">
+            <div data-rpane="collections" class="api-req-pane hidden anim-panel">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <span class="badge">자주 쓰는 요청 컬렉션 (로컬 저장)</span>
                 <button type="button" class="btn btn-sm btn-primary" id="btn-api-save-col-inline">+ 현재 요청 저장</button>
               </div>
-              <div id="api-col-list" class="api-history-list" style="max-height:240px;"></div>
+              <div id="api-col-list" class="api-history-list"></div>
             </div>
-            <div data-rpane="history" class="hidden anim-panel" style="display:flex;flex-direction:column;gap:8px;">
+            <div data-rpane="history" class="api-req-pane hidden anim-panel">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <span class="badge">최근 요청 (민감 헤더 마스킹)</span>
                 <button type="button" class="btn btn-sm btn-danger" id="btn-api-clear-hist">기록 비우기</button>
               </div>
-              <div id="api-history-list" class="api-history-list" style="max-height:240px;"></div>
+              <div id="api-history-list" class="api-history-list"></div>
             </div>
           </div>
 

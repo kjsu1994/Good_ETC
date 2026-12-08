@@ -219,10 +219,11 @@ class SecurityAuditTest(unittest.TestCase):
         # Rule-group deduplication keeps score realistic (> 40 instead of 0)
         self.assertGreater(res["score"], 40)
 
-        # Long high-entropy token in query must still be HIGH
+        # Long high-entropy token in query must still be HIGH with masked URL and clear evidence
+        secret_tok = "AbCdEf1234567890GhIjKlMnOpQr9999"
         high_tok_res = audit_http_entry(
             {
-                "url": "https://gw.example.com/api?token=AbCdEf1234567890GhIjKlMnOpQr9999",
+                "url": f"https://gw.example.com/api?token={secret_tok}",
                 "status": 200,
                 "mime_type": "application/json",
                 "response_headers": {},
@@ -230,6 +231,28 @@ class SecurityAuditTest(unittest.TestCase):
         )
         high_ids = {f["id"]: f["severity"] for f in high_tok_res["findings"]}
         self.assertEqual(high_ids.get("query_sensitive_param"), "high")
+        q_finding = next(f for f in high_tok_res["findings"] if f["id"] == "query_sensitive_param")
+        self.assertIn("영숫자 토큰 형태 감지", q_finding["evidence"])
+        self.assertIn("token=***", q_finding["url"])
+        self.assertNotIn(secret_tok, json.dumps(high_tok_res, ensure_ascii=False))
+
+    def test_passive_header_penalty_cap_and_score_breakdown(self) -> None:
+        # Missing only passive security headers on HTML should not plummet to F
+        summary = summarize_session_audit(
+            [
+                {
+                    "url": "https://app.example.com/index.html",
+                    "status": 200,
+                    "mime_type": "text/html",
+                    "response_headers": {"Server": "nginx/1.24.0"},
+                }
+            ],
+            page_url="https://app.example.com/index.html",
+        )
+        self.assertEqual(summary["counts"]["high"], 0)
+        self.assertGreaterEqual(summary["score"], 76)
+        self.assertIn("보안헤더", summary["score_breakdown"])
+        self.assertIn("상한 -24", summary["score_breakdown"])
 
 
 if __name__ == "__main__":

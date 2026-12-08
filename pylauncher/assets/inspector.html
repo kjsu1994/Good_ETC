@@ -991,6 +991,12 @@
       return list.map((f) => {
         const sev = String(f.severity || "info").toLowerCase();
         const sevCls = ["high", "medium", "low", "info"].includes(sev) ? "sec-" + sev : "sec-info";
+        const urls = Array.isArray(f.affected_urls) && f.affected_urls.length
+          ? f.affected_urls
+          : (f.url ? [f.url] : []);
+        const urlPreview = urls.length
+          ? urls.slice(0, 2).map((u) => esc(u)).join(", ") + (urls.length > 2 ? ` 외 ${urls.length - 2}건` : "")
+          : "";
         return `
           <div class="sec-card">
             <div class="sec-card-head">
@@ -1000,6 +1006,7 @@
             </div>
             ${f.evidence ? `<div class="sec-card-meta"><b>근거:</b> ${esc(f.evidence)}</div>` : ""}
             ${f.remediation ? `<div class="sec-card-meta"><b>조치:</b> ${esc(f.remediation)}</div>` : ""}
+            ${urlPreview ? `<div class="sec-card-meta" style="font-family:var(--mono);font-size:10.5px;word-break:break-all;opacity:.9;"><b>관련 URL:</b> ${urlPreview}</div>` : ""}
             ${f.owasp ? `<div class="sec-card-meta" style="opacity:.8;"><b>OWASP:</b> ${esc(f.owasp)}</div>` : ""}
           </div>`;
       }).join("");
@@ -1035,6 +1042,7 @@
             ${tpList.length ? `<span class="sec-chip sec-info">외부 참고 ${tpList.length}건</span>` : ""}
           </div>
           <div class="sec-card-meta" style="margin-top:5px;">대상: ${esc(S.pageUrl || "(현재 탭)")} · 내 도메인 ${sum.first_party_requests ?? sum.total_requests ?? 0}건 / 외부 ${sum.third_party_requests || 0}건</div>
+          ${sum.score_breakdown ? `<div class="sec-card-meta" style="margin-top:3px;opacity:.88;">${esc(sum.score_breakdown)} · 패시브 설정 점검 점수(실제 침해 가능성과 다를 수 있음)</div>` : ""}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button id="btn-sec-scan" class="pill-btn is-primary">🛡 현재 페이지 DOM 스캔</button>

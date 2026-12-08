@@ -14,7 +14,7 @@ import json
 import re
 import time
 from typing import Any
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
 SEVERITY_PENALTY = {"high": 18, "medium": 10, "low": 4, "info": 0}
@@ -233,6 +233,55 @@ def _audit_jwt_tokens(entry: dict[str, Any], url: str) -> list[dict[str, Any]]:
     return findings
 
 
+_PASSIVE_HEADER_GROUPS = frozenset(
+    {
+        "missing_hsts",
+        "weak_hsts",
+        "missing_nosniff",
+        "missing_csp",
+        "weak_csp_unsafe",
+        "missing_clickjacking_defense",
+        "server_version_disclosure",
+    }
+)
+_PASSIVE_HEADER_PENALTY_CAP = 24
+
+
+def _mask_url_for_display(raw_url: str) -> str:
+    """Return URL with sensitive query values replaced by '***' so raw tokens never appear in UI/reports."""
+    s = str(raw_url or "").strip()
+    if not s or "?" not in s:
+        return s
+    try:
+        p = urlparse(s)
+        if not p.query:
+            return s
+        masked_pairs: list[tuple[str, str]] = []
+        changed = False
+        for k, v in parse_qsl(p.query, keep_blank_values=True):
+            ks = k.strip()
+            vs = v.strip()
+            is_sensitive = (
+                bool(vs)
+                and not _BENIGN_CURSOR_QUERY_KEYS.match(ks)
+                and (
+                    bool(_SENSITIVE_QUERY_KEYS.search(ks))
+                    or bool(_JWT_REGEX.search(vs))
+                )
+            )
+            if is_sensitive:
+                masked_pairs.append((k, "***"))
+                changed = True
+            else:
+                masked_pairs.append((k, v))
+        if not changed:
+            return s
+        new_query = urlencode(masked_pairs, doseq=True, safe="*")
+        return urlunparse((p.scheme, p.netloc, p.path, p.params, new_query, p.fragment))
+    except Exception:
+        return s
+
+
 def _rule_group_key(finding_id: str) -> str:
     fid = str(finding_id or "").lower()
     for prefix in (
@@ -247,10 +296,15 @@ def _rule_group_key(finding_id: str) -> str:
     return fid
 
 
-def score_findings(findings: list[dict[str, Any]]) -> tuple[int, str, dict[str, int]]:
-    """Compute security score/grade while preventing duplicate penalty inflation per rule group."""
+def score_findings_detail(findings: list[dict[str, Any]]) -> tuple[int, str, dict[str, int], str]:
+    """Compute security score, grade, counts, and a concise breakdown string.
+
+    Prevents both per-rule-group duplicate inflation and passive security header
+    accumulation from dropping a site to F solely due to missing response headers.
+    """
     counts = {"high": 0, "medium": 0, "low": 0, "info": 0}
     group_max_penalty: dict[str, int] = {}
+    group_max_sev: dict[str, str] = {}
     high_groups: set[str] = set()
 
     for f in findings:
@@ -262,10 +316,41 @@ def score_findings(findings: list[dict[str, Any]]) -> tuple[int, str, dict[str, 
         pen = SEVERITY_PENALTY.get(sev, 0)
         if pen > group_max_penalty.get(grp, 0):
             group_max_penalty[grp] = pen
+            group_max_sev[grp] = sev
         if sev == "high":
             high_groups.add(grp)
 
-    score = max(0, min(100, 100 - sum(group_max_penalty.values())))
+    header_raw_pen = sum(
+        pen for grp, pen in group_max_penalty.items() if grp in _PASSIVE_HEADER_GROUPS
+    )
+    header_pen = min(_PASSIVE_HEADER_PENALTY_CAP, header_raw_pen)
+    header_grp_cnt = sum(
+        1 for grp, pen in group_max_penalty.items() if grp in _PASSIVE_HEADER_GROUPS and pen > 0
+    )
+
+    other_high_pen = sum(
+        pen
+        for grp, pen in group_max_penalty.items()
+        if grp not in _PASSIVE_HEADER_GROUPS and group_max_sev.get(grp) == "high"
+    )
+    other_high_cnt = sum(
+        1
+        for grp, pen in group_max_penalty.items()
+        if grp not in _PASSIVE_HEADER_GROUPS and group_max_sev.get(grp) == "high" and pen > 0
+    )
+    other_non_high_pen = sum(
+        pen
+        for grp, pen in group_max_penalty.items()
+        if grp not in _PASSIVE_HEADER_GROUPS and group_max_sev.get(grp) != "high"
+    )
+    other_non_high_cnt = sum(
+        1
+        for grp, pen in group_max_penalty.items()
+        if grp not in _PASSIVE_HEADER_GROUPS and group_max_sev.get(grp) != "high" and pen > 0
+    )
+
+    total_pen = header_pen + other_high_pen + other_non_high_pen
+    score = max(0, min(100, 100 - total_pen))
     if len(high_groups) >= 2 or score < 50:
         grade = "F"
     elif len(high_groups) == 1 or score < 65:
@@ -276,13 +361,33 @@ def score_findings(findings: list[dict[str, Any]]) -> tuple[int, str, dict[str, 
         grade = "B"
     else:
         grade = "A"
+
+    parts: list[str] = []
+    if other_high_cnt:
+        parts.append(f"High {other_high_cnt}그룹(-{other_high_pen})")
+    if header_grp_cnt:
+        cap_note = f", 상한 -{_PASSIVE_HEADER_PENALTY_CAP}" if header_raw_pen > _PASSIVE_HEADER_PENALTY_CAP else ""
+        parts.append(f"보안헤더 {header_grp_cnt}종(-{header_pen}{cap_note})")
+    if other_non_high_cnt:
+        parts.append(f"기타 {other_non_high_cnt}그룹(-{other_non_high_pen})")
+    if parts:
+        breakdown = f"기본 100 − {' − '.join(parts)} = {score}점"
+    else:
+        breakdown = "감점 항목 없음 (100점)"
+    return score, grade, counts, breakdown
+
+
+def score_findings(findings: list[dict[str, Any]]) -> tuple[int, str, dict[str, int]]:
+    """Compute security score/grade while preventing duplicate penalty inflation per rule group."""
+    score, grade, counts, _ = score_findings_detail(findings)
     return score, grade, counts
 
 
 def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
     """Passively audit a single captured HTTP/HTTPS request+response entry."""
-    url = str(entry.get("url") or "").strip()
-    parsed = urlparse(url)
+    raw_url = str(entry.get("url") or "").strip()
+    url = _mask_url_for_display(raw_url)
+    parsed = urlparse(raw_url)
     scheme = (parsed.scheme or "").lower()
     is_https = scheme == "https"
     is_local = _is_local_or_private_host(parsed.hostname or "")
@@ -324,31 +429,42 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
     # 2. URL Query Sensitive Parameter Exposure (differentiates clear secrets vs ambiguous token names)
     if parsed.query:
         high_keys: list[str] = []
+        high_reasons: list[str] = []
         ambiguous_keys: list[str] = []
         for k, v in parse_qsl(parsed.query, keep_blank_values=True):
             ks = k.strip()
             vs = v.strip()
             if not vs or _BENIGN_CURSOR_QUERY_KEYS.match(ks):
                 continue
+            is_jwt = bool(_JWT_REGEX.search(vs))
             if _HIGH_CONFIDENCE_QUERY_KEYS.search(ks):
                 high_keys.append(ks)
+                if is_jwt:
+                    high_reasons.append(f"{ks}(JWT 형식 eyJ... 감지)")
+                else:
+                    high_reasons.append(f"{ks}(민감 키명·길이 {len(vs)}자)")
             elif _AMBIGUOUS_TOKEN_QUERY_KEYS.search(ks):
-                looks_like_secret = bool(_JWT_REGEX.search(vs)) or (
+                looks_like_secret = is_jwt or (
                     len(vs) >= 24 and bool(re.search(r"[A-Za-z]", vs)) and bool(re.search(r"\d", vs))
                 )
                 if looks_like_secret:
                     high_keys.append(ks)
+                    if is_jwt:
+                        high_reasons.append(f"{ks}(JWT 형식 eyJ... 감지)")
+                    else:
+                        high_reasons.append(f"{ks}(길이 {len(vs)}자 영숫자 토큰 형태 감지)")
                 else:
                     ambiguous_keys.append(ks)
         if high_keys:
             uniq_keys = ", ".join(dict.fromkeys(high_keys))
+            uniq_reasons = ", ".join(dict.fromkeys(high_reasons))
             findings.append(
                 _make_finding(
                     "query_sensitive_param",
                     "정보 노출",
                     "high",
                     f"URL 쿼리스트링에 민감 파라미터 포함 ({uniq_keys})",
-                    f"URL 파라미터명 감지: {uniq_keys} (서버 로그·브라우저 히스토리·Referer에 노출 위험)",
+                    f"판정 근거: {uniq_reasons} — 단순 이름 매칭이 아닌 토큰/민감 값 형태로 감지됨 (서버 로그·브라우저 히스토리·Referer 유출 위험)",
                     "비밀번호·인증 토큰·API 키는 URL 쿼리가 아닌 POST Body 또는 Authorization 헤더로 전달하세요.",
                     "A02:2021 Cryptographic Failures",
                     url,
@@ -625,11 +741,12 @@ def audit_http_entry(entry: dict[str, Any]) -> dict[str, Any]:
     findings.extend(_audit_jwt_tokens(entry, url))
 
     findings.sort(key=lambda x: SEVERITY_ORDER.get(x["severity"], 9))
-    score, grade, counts = score_findings(findings)
+    score, grade, counts, breakdown = score_findings_detail(findings)
     return {
         "score": score,
         "grade": grade,
         "counts": counts,
+        "score_breakdown": breakdown,
         "protocol": scheme.upper() or "UNKNOWN",
         "is_local": is_local,
         "findings": findings,
@@ -732,12 +849,13 @@ def summarize_session_audit(
         merged_third.values(),
         key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["category"], x["title"]),
     )
-    score, grade, counts = score_findings(first_findings)
+    score, grade, counts, breakdown = score_findings_detail(first_findings)
     _, _, third_counts = score_findings(third_findings)
     return {
         "score": score,
         "grade": grade,
         "counts": counts,
+        "score_breakdown": breakdown,
         "third_party_counts": third_counts,
         "total_requests": len(entries or []),
         "first_party_requests": first_req_count,
@@ -757,6 +875,11 @@ def format_security_report_markdown(summary: dict[str, Any], page_url: str = "")
         "",
         f"- **대상 페이지**: {page_url or '(미지정)'}",
         f"- **내 도메인 보안 등급**: **{summary.get('grade', 'A')}** ({summary.get('score', 100)} / 100점)",
+        *(
+            [f"- **점수 산출 내역**: {summary['score_breakdown']} (패시브 설정 점검 기준)"]
+            if summary.get("score_breakdown")
+            else []
+        ),
         f"- **분석 요청 수**: 총 {summary.get('total_requests', 0)}건 (내 도메인 {summary.get('first_party_requests', summary.get('total_requests', 0))}건 · 외부 리소스 {summary.get('third_party_requests', 0)}건)",
         f"- **내 도메인 탐지 요약**: High {counts.get('high', 0)} · Medium {counts.get('medium', 0)} · Low {counts.get('low', 0)} · Info {counts.get('info', 0)}",
     ]
