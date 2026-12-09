@@ -92,6 +92,48 @@ class ActiveVulnProbeEngine:
 
         return findings
 
+    def _test_xss(self, target_url: str) -> List[Dict[str, Any]]:
+        findings = []
+        parsed_url = urllib.parse.urlparse(target_url)
+        query_params = urllib.parse.parse_qs(parsed_url.query)
+
+        if not query_params:
+            return findings
+
+        for param in query_params:
+            for payload in self.probe_config.xss_payloads:
+                if self.cancel_flag():
+                    return findings
+
+                test_params = query_params.copy()
+                test_params[param] = [payload]
+                query_string = urllib.parse.urlencode(test_params, doseq=True)
+                test_url = urllib.parse.urlunparse((
+                    parsed_url.scheme, parsed_url.netloc, parsed_url.path,
+                    parsed_url.params, query_string, parsed_url.fragment
+                ))
+
+                try:
+                    resp = requests.get(
+                        test_url,
+                        headers=self.config.headers,
+                        verify=self.config.verify_ssl,
+                        timeout=self.probe_config.timeout
+                    )
+                    # 응답 본문에 페이로드가 필터링(인코딩)되지 않고 그대로 반영되는지 확인
+                    if payload in resp.text:
+                        findings.append({
+                            "type": "Cross-Site Scripting (XSS)",
+                            "parameter": param,
+                            "payload": payload,
+                            "url": test_url,
+                            "severity": "Medium"
+                        })
+                except requests.RequestException as e:
+                    logger.debug(f"XSS probe failed for {test_url}: {e}")
+
+        return findings
+
     def run_probes(
             self,
             crawl_results: Dict[str, Any],
@@ -133,6 +175,10 @@ class ActiveVulnProbeEngine:
             # SQL 인젝션 프로브 수행
             sqli_results = self._test_sql_injection(url)
             all_findings.extend(sqli_results)
+
+            # XSS 프로브 수행 (추가)
+            xss_results = self._test_xss(url)
+            all_findings.extend(xss_results)
 
         if on_progress:
             on_progress(

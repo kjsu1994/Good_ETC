@@ -116,6 +116,15 @@ python -m unittest discover -s tests/unit -p "test\_\*.py"
 
 \---
 
+
+## 프로세스 트리 전체 강제 종료
+taskkill /F /T /IM GoodETC_Launcher.exe 2>$null
+Start-Sleep -Seconds 2
+
+## 잔여 폴더 삭제 후 재빌드
+Remove-Item -LiteralPath "C:\Good_ETC\pylauncher\dist\GoodETC_Launcher" -Recurse -Force
+.\pylauncher\build.ps1
+
 ## 보안 및 운영 주의사항
 
 * **허용된 대상만 점검**: `api-tester.js`와 `pylauncher/security\_audit.py`는 본인 소유의 로컬·개발·스테이징 환경 검증을 목적으로 설계되었습니다. 사전 허가되지 않은 외부 시스템에 대한 스캔이나 대량 요청은 금지됩니다.
