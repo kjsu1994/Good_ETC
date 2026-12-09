@@ -77,18 +77,29 @@ class ActiveProbeConfig:
 class ActiveVulnProbeEngine:
     """서버에 직접 페이로드를 주입하며 취약점을 검사하는 액티브 프로빙 엔진"""
 
-    def __init__(self, config: SurfaceAuditConfig, probe_config: ActiveProbeConfig, cancel_flag: Callable[[], bool]) -> None:
+    def __init__(self, config: SurfaceAuditConfig,
+            probe_config: ActiveProbeConfig,
+            cancel_flag: Callable[[], bool],
+    ) -> None:
         self.config = config
         self.probe_config = probe_config
         self.cancel_flag = cancel_flag
 
     def _test_sql_injection(self, target_url: str) -> List[Dict[str, Any]]:
-        findings = []
+        findings: List[Dict[str, Any]] = []
         parsed_url = urllib.parse.urlparse(target_url)
         query_params = urllib.parse.parse_qs(parsed_url.query)
 
         if not query_params:
-            return findings # 파라미터가 없으면 GET 방식 인젝션 테스트 스킵
+            return findings  # 파라미터가 없으면 GET 방식 인젝션 테스트 스킵
+
+        db_errors = [
+            "sql syntax",
+            "mysql_fetch",
+            "syntax error",
+            "ora-01756",
+            "unclosed quotation mark",
+        ]
 
         for param in query_params:
             for payload in self.probe_config.sqli_payloads:
@@ -101,8 +112,12 @@ class ActiveVulnProbeEngine:
 
                 query_string = urllib.parse.urlencode(test_params, doseq=True)
                 test_url = urllib.parse.urlunparse((
-                    parsed_url.scheme, parsed_url.netloc, parsed_url.path,
-                    parsed_url.params, query_string, parsed_url.fragment
+                    parsed_url.scheme,
+                    parsed_url.netloc,
+                    parsed_url.path,
+                    parsed_url.params,
+                    query_string,
+                    parsed_url.fragment,
                 ))
 
                 try:
@@ -110,18 +125,17 @@ class ActiveVulnProbeEngine:
                         test_url,
                         headers=self.config.headers,
                         verify=self.config.verify_ssl,
-                        timeout=self.probe_config.timeout
+                        timeout=self.probe_config.timeout,
                     )
 
                     # 간단한 DB 에러 시그니처 매칭 탐지
-                    db_errors = ["sql syntax", "mysql_fetch", "syntax error", "ora-01756", "unclosed quotation mark"]
                     if any(err in resp.text.lower() for err in db_errors):
                         findings.append({
                             "type": "SQL Injection",
                             "parameter": param,
                             "payload": payload,
                             "url": test_url,
-                            "severity": "High"
+                            "severity": "High",
                         })
                 except requests.RequestException as e:
                     logger.debug(f"Active probe request failed for {test_url}: {e}")
@@ -129,7 +143,7 @@ class ActiveVulnProbeEngine:
         return findings
 
     def _test_xss(self, target_url: str) -> List[Dict[str, Any]]:
-        findings = []
+        findings: List[Dict[str, Any]] = []
         parsed_url = urllib.parse.urlparse(target_url)
         query_params = urllib.parse.parse_qs(parsed_url.query)
 
@@ -145,8 +159,12 @@ class ActiveVulnProbeEngine:
                 test_params[param] = [payload]
                 query_string = urllib.parse.urlencode(test_params, doseq=True)
                 test_url = urllib.parse.urlunparse((
-                    parsed_url.scheme, parsed_url.netloc, parsed_url.path,
-                    parsed_url.params, query_string, parsed_url.fragment
+                    parsed_url.scheme,
+                    parsed_url.netloc,
+                    parsed_url.path,
+                    parsed_url.params,
+                    query_string,
+                    parsed_url.fragment,
                 ))
 
                 try:
@@ -154,7 +172,7 @@ class ActiveVulnProbeEngine:
                         test_url,
                         headers=self.config.headers,
                         verify=self.config.verify_ssl,
-                        timeout=self.probe_config.timeout
+                        timeout=self.probe_config.timeout,
                     )
                     # 응답 본문에 페이로드가 필터링(인코딩)되지 않고 그대로 반영되는지 확인
                     if payload in resp.text:
@@ -163,7 +181,7 @@ class ActiveVulnProbeEngine:
                             "parameter": param,
                             "payload": payload,
                             "url": test_url,
-                            "severity": "Medium"
+                            "severity": "Medium",
                         })
                 except requests.RequestException as e:
                     logger.debug(f"XSS probe failed for {test_url}: {e}")
@@ -225,136 +243,82 @@ class ActiveVulnProbeEngine:
 
         return findings
 
-def _test_post_injection(
-        self,
-        target_url: str,
-        post_data: Dict[str, Any],
-        *,
-        as_json: bool = False,
-) -> List[Dict[str, Any]]:
-    findings: List[Dict[str, Any]] = []
-    if not isinstance(post_data, dict) or not post_data:
-        return findings
+    def run_probes(
+            self,
+            crawl_results: Dict[str, Any],
+            on_progress: Optional[Callable[[str, int, str], None]] = None,
+    ) -> Dict[str, Any]:
+        if not self.probe_config.enabled:
+            return {"status": "disabled", "findings": []}
 
-    headers = dict(self.config.headers or {})
-    ct_val = str(headers.get("Content-Type") or headers.get("content-type") or "").lower()
-    use_json = as_json or ("application/json" in ct_val)
+        if on_progress:
+            on_progress("active_probe", 0, "Starting advanced active vulnerability scanning (GET & POST)...")
 
-    db_errors = [
-        "sql syntax",
-        "mysql_fetch",
-        "syntax error",
-        "ora-01756",
-        "unclosed quotation mark",
-    ]
+        all_findings: List[Dict[str, Any]] = []
 
-    for param in post_data:
-        for payload in self.probe_config.sqli_payloads:
+        targets = crawl_results.get("targets") or []
+        if not targets:
+            targets = [{"url": self.config.target_url, "method": "GET"}]
+
+        for t in targets:
             if self.cancel_flag():
-                return findings
+                break
 
-            test_data = dict(post_data)
-            test_data[param] = payload
+            base_u = str(t.get("url") or "").strip()
+            method = str(t.get("method") or "GET").upper()
+            q_params = t.get("query_params") or {}
+            raw_post = t.get("form_data")
+            if raw_post is None:
+                raw_post = t.get("body_params")
 
-            try:
-                resp = requests.post(
-                    target_url,
-                    json=test_data if use_json else None,
-                    data=None if use_json else test_data,
-                    headers=headers,
-                    verify=self.config.verify_ssl,
-                    timeout=self.probe_config.timeout,
-                )
+            if not base_u:
+                continue
 
-                body_low = (resp.text or "").lower()
-                if any(err in body_low for err in db_errors):
-                    findings.append({
-                        "type": "SQL Injection (POST)",
-                        "parameter": param,
-                        "payload": payload,
-                        "url": target_url,
-                        "severity": "High",
-                    })
-            except requests.RequestException as e:
-                logger.debug(f"POST active probe failed for {target_url}: {e}")
-
-    return findings
-
-def run_probes(
-        self,
-        crawl_results: Dict[str, Any],
-        on_progress: Optional[Callable[[str, int, str], None]] = None,
-) -> Dict[str, Any]:
-    if not self.probe_config.enabled:
-        return {"status": "disabled", "findings": []}
-
-    if on_progress:
-        on_progress("active_probe", 0, "Starting advanced active vulnerability scanning (GET & POST)...")
-
-    all_findings: List[Dict[str, Any]] = []
-
-    targets = crawl_results.get("targets") or []
-    if not targets:
-        targets = [{"url": self.config.target_url, "method": "GET"}]
-
-    for t in targets:
-        if self.cancel_flag():
-            break
-
-        base_u = str(t.get("url") or "").strip()
-        method = str(t.get("method") or "GET").upper()
-        q_params = t.get("query_params") or {}
-        raw_post = t.get("form_data")
-        if raw_post is None:
-            raw_post = t.get("body_params")
-
-        if not base_u:
-            continue
-
-        # 1. GET 방식 프로빙
-        if method == "GET" or q_params:
-            if q_params:
-                qs = urllib.parse.urlencode(
-                    {k: (v[0] if isinstance(v, list) and v else "1") for k, v in q_params.items()}
-                )
-                sep = "&" if "?" in base_u else "?"
-                test_url = f"{base_u}{sep}{qs}"
-            else:
-                test_url = base_u
-
-            all_findings.extend(self._test_sql_injection(test_url))
-            all_findings.extend(self._test_xss(test_url))
-
-        # 2. POST 방식 프로빙
-        if method == "POST" or raw_post:
-            if isinstance(raw_post, dict):
-                post_payload = {k: (v if v else "test") for k, v in raw_post.items()}
-            elif isinstance(raw_post, (list, tuple)):
-                post_payload = {str(k): "test" for k in raw_post if str(k).strip()}
-            else:
-                post_payload = {}
-
-            if post_payload:
-                c_type = str(t.get("content_type") or "")
-                all_findings.extend(
-                    self._test_post_injection(
-                        base_u,
-                        post_payload,
-                        as_json=("application/json" in c_type.lower()),
+            # 1. GET 방식 프로빙
+            if method == "GET" or q_params:
+                if q_params:
+                    qs = urllib.parse.urlencode(
+                        {k: (v[0] if isinstance(v, list) and v else "1") for k, v in q_params.items()}
                     )
-                )
+                    sep = "&" if "?" in base_u else "?"
+                    test_url = f"{base_u}{sep}{qs}"
+                else:
+                    test_url = base_u
 
-    if on_progress:
-        on_progress(
-            "active_probe",
-            100,
-            f"Active probe completed. Found {len(all_findings)} potential issues.",
-        )
+                all_findings.extend(self._test_sql_injection(test_url))
+                all_findings.extend(self._test_xss(test_url))
 
-    return {
-        "status": "completed",
-        "findings": all_findings,
-    }
+            # 2. POST 방식 프로빙
+            if method == "POST" or raw_post:
+                if isinstance(raw_post, dict):
+                    post_payload = {k: (v if v else "test") for k, v in raw_post.items()}
+                elif isinstance(raw_post, (list, tuple)):
+                    post_payload = {str(k): "test" for k in raw_post if str(k).strip()}
+                else:
+                    post_payload = {}
+
+                if post_payload:
+                    c_type = str(t.get("content_type") or "")
+                    all_findings.extend(
+                        self._test_post_injection(
+                            base_u,
+                            post_payload,
+                            as_json=("application/json" in c_type.lower()),
+                        )
+                    )
+
+        if on_progress:
+            on_progress(
+                "active_probe",
+                100,
+                f"Active probe completed. Found {len(all_findings)} potential issues.",
+            )
+
+        return {
+            "status": "completed",
+            "findings": all_findings,
+        }
+
 
 class SurfaceAuditOrchestrator:
     """Combines read-only discovery, passive auditing, and active vulnerability fuzzing."""
@@ -411,7 +375,7 @@ class SurfaceAuditOrchestrator:
             }
         )
 
-        # 4. 액티브 취약점 프로빙 (신규 추가)
+        # 4. 액티브 취약점 프로빙
         active_engine = ActiveVulnProbeEngine(self.config, self.active_config, self.cancel_flag)
         active_audit = active_engine.run_probes(crawl_res, on_progress=on_progress)
 
@@ -419,5 +383,5 @@ class SurfaceAuditOrchestrator:
             "baseline": baseline,
             "crawl": crawl_res,
             "passive_audit": passive,
-            "active_audit": active_audit, # 결과에 액티브 프로빙 리포트 병합
+            "active_audit": active_audit,
         }

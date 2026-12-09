@@ -117,6 +117,7 @@ python -m unittest discover -s tests/unit -p "test\_\*.py"
 \---
 
 
+## 개발 후 실행하기 ---------------
 ## 프로세스 트리 전체 강제 종료
 taskkill /F /T /IM GoodETC_Launcher.exe 2>$null
 Start-Sleep -Seconds 2
