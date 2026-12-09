@@ -5801,423 +5801,175 @@ def run_browser_host(
                     return cand.read_text(encoding="utf-8")
             return "<html><body style='background:#0b1222;color:#f1f5f9;font-family:sans-serif;padding:24px'>inspector.html not found</body></html>"
 
-        def _open_dev_inspector(self) -> None:
-            tab = self._active_tab()
-            if not tab or not tab.core:
-                self._show_toast("활성 탭이 준비된 뒤 개발자 인스펙터를 열어주세요.")
-                return
-            self._enable_dev_network_capture(tab)
+        crawl_state = {"running": False, "cancelled": False}
 
-            dlg = Form()
-            dlg.Text = f"Good ETC 시나리오 · API 인스펙터 — {tab.title or tab.url}"
-            dlg.Width = 1080
-            dlg.Height = 680
-            dlg.MinimumSize = Size(820, 520)
-            dlg.StartPosition = FormStartPosition.CenterParent
-            dlg.BackColor = rgb("strip_bg", self._theme)
-            try:
-                if self.Icon is not None:
-                    dlg.Icon = self.Icon
-            except Exception:
-                pass
-            _apply_windows_dark_titlebar(_hwnd_int(dlg), self._theme == "dark")
+        def _extract_tab_auth_headers(
+                cur_tab: Optional[BrowserTab], target_url: str
+        ) -> dict[str, str]:
+            """워커 스레드에서 안전하게 현재 탭의 Cookie 및 Authorization 헤더를 추출."""
+            headers: dict[str, str] = {"User-Agent": BROWSER_UA}
+            if not cur_tab or not cur_tab.core or cur_tab.incognito:
+                return headers
 
-            wv = WebView2()
-            wv.Dock = DockStyle.Fill
-            dlg.Controls.Add(wv)
+            # 1. 캡처된 트래픽에서 동일 호스트의 Authorization 헤더 추출
+            target_host = _extract_host(target_url)
+            for req in reversed(cur_tab.dev_requests):
+                if _extract_host(str(req.get("url") or "")) != target_host:
+                    continue
+                req_hdrs = req.get("request_headers") or {}
+                for k, v in req_hdrs.items():
+                    if k.lower() == "authorization" and v:
+                        headers["Authorization"] = str(v)
+                        break
+                if "Authorization" in headers:
+                    break
 
-            state: dict[str, Any] = {
-                "recording": True,
-                "mask_sensitive": True,
-                "ready": False,
-                "last_sig": None,
-                "target_tab_id": str(tab.tab_id) if tab else "",
-            }
+            # 2. UI(STA) 스레드에 위임해 WebView2 CookieManager에서 비동기 쿠키 추출
+            done_ev = threading.Event()
+            cookie_pairs: list[str] = []
 
-            def _resolve_target_tab() -> Optional[BrowserTab]:
-                tid = str(state.get("target_tab_id") or "")
-                for t in self._tabs:
-                    if not t.pinned and str(t.tab_id) == tid:
-                        return t
-                for t in self._tabs:
-                    if not t.pinned:
-                        state["target_tab_id"] = str(t.tab_id)
-                        return t
-                return tab
-
-            def _serialize_requests(cur_tab: BrowserTab) -> list[dict[str, Any]]:
-                mask = bool(state["mask_sensitive"])
-                out: list[dict[str, Any]] = []
-                for e in list(cur_tab.dev_requests):
-                    parsed = urlparse(str(e.get("url") or ""))
-                    out.append(
-                        {
-                            "request_id": str(e.get("request_id") or ""),
-                            "method": str(e.get("method") or "GET"),
-                            "url": str(e.get("url") or ""),
-                            "page_url": str(e.get("page_url") or ""),
-                            "status": int(e.get("status") or 0),
-                            "mime_type": str(e.get("mime_type") or ""),
-                            "ts": str(e.get("ts") or ""),
-                            "action_id": str(e.get("action_id") or "init"),
-                            "action_label": str(e.get("action_label") or "초기 페이지 로드"),
-                            "action_ts": str(e.get("action_ts") or ""),
-                            "is_api": is_relevant_dev_request(
-                                str(e.get("url") or ""),
-                                str(e.get("resource_type") or ""),
-                                str(e.get("mime_type") or ""),
-                            ),
-                            "query_pairs": list(parse_qsl(parsed.query, keep_blank_values=True)),
-                            "request_headers": sanitize_headers_for_export(
-                                e.get("request_headers"), mask_sensitive=mask
-                            ),
-                            "response_headers": sanitize_headers_for_export(
-                                e.get("response_headers"), mask_sensitive=mask
-                            ),
-                            "request_body": pretty_format_body(str(e.get("request_body") or "")),
-                            "response_body": pretty_format_body(str(e.get("response_body") or "")),
-                            "curl": build_curl_command(e, mask_sensitive=mask),
-                            "full_text": format_request_detail_text(e, mask_sensitive=mask),
-                            "security": audit_http_entry(e),
-                        }
-                    )
-                return out
-
-            def _push_ui(payload: dict[str, Any]) -> None:
-                if not state["ready"] or dlg.IsDisposed or not wv.CoreWebView2:
-                    return
-                js = f"window.__inspectorReceive && window.__inspectorReceive({json.dumps(payload, ensure_ascii=False)});"
+            def _fetch_on_ui() -> None:
                 try:
-                    wv.CoreWebView2.ExecuteScriptAsync(js)
-                except Exception:
-                    pass
-
-            def _sync_requests(force: bool = False) -> None:
-                if not state["ready"] or dlg.IsDisposed:
-                    return
-                if not state["recording"] and not force:
-                    return
-                cur_tab = _resolve_target_tab()
-                if cur_tab and cur_tab.core and not cur_tab.dev_cdp_enabled:
-                    self._enable_dev_network_capture(cur_tab)
-                reqs = list(cur_tab.dev_requests if cur_tab else [])
-                acts = list(cur_tab.dev_actions if cur_tab else [])
-                dom_f = list(cur_tab.dev_dom_findings if cur_tab else [])
-
-                web_tabs = [t for t in self._tabs if not t.pinned]
-                tabs_payload = [
-                    {
-                        "tab_id": str(t.tab_id),
-                        "title": (t.title or _extract_host(t.url) or "새 탭")[:32],
-                        "url": t.url or "",
-                        "req_count": len(t.dev_requests),
-                        "inspecting": bool(cur_tab and t.tab_id == cur_tab.tab_id),
-                        "active_in_browser": bool(t.tab_id == self._active_tab_id),
-                        "color_idx": idx % 6,
-                    }
-                    for idx, t in enumerate(web_tabs)
-                ]
-                tabs_sig = tuple(
-                    (x["tab_id"], x["title"], x["req_count"], x["inspecting"], x["active_in_browser"])
-                    for x in tabs_payload
-                )
-                sig = (
-                    cur_tab.tab_id if cur_tab else "",
-                    tabs_sig,
-                    len(reqs),
-                    len(acts),
-                    len(dom_f),
-                    acts[-1]["id"] if acts else "",
-                    reqs[-1]["request_id"] if reqs else "",
-                    reqs[-1]["status"] if reqs else 0,
-                    len(reqs[-1].get("response_body") or "") if reqs else 0,
-                    len(reqs[-1].get("cookie_flags") or []) if reqs else 0,
-                    state["mask_sensitive"],
-                    state["recording"],
-                )
-                if not force and sig == state["last_sig"]:
-                    return
-                state["last_sig"] = sig
-                _push_ui(
-                    {
-                        "theme": self._theme,
-                        "recording": state["recording"],
-                        "mask": state["mask_sensitive"],
-                        "target_tab_id": str(cur_tab.tab_id) if cur_tab else "",
-                        "tabs": tabs_payload,
-                        "page_url": cur_tab.url if cur_tab else "",
-                        "actions": acts,
-                        "requests": _serialize_requests(cur_tab) if cur_tab else [],
-                        "security_summary": summarize_session_audit(
-                            reqs, dom_f, page_url=cur_tab.url if cur_tab else ""
-                        ),
-                    }
-                )
-
-            def _find_entry(req_id: str) -> Optional[dict[str, Any]]:
-                cur_tab = _resolve_target_tab()
-                if not cur_tab:
-                    return None
-                return cur_tab.dev_req_by_id.get(req_id)
-
-            def _load_resp_body(req_id: str) -> None:
-                cur_tab = _resolve_target_tab()
-                entry = _find_entry(req_id)
-                if not entry or entry.get("body_loaded") or not cur_tab or not cur_tab.core:
-                    return
-                entry["body_loaded"] = True
-                try:
-                    t_body = cur_tab.core.CallDevToolsProtocolMethodAsync(
-                        "Network.getResponseBody",
-                        json.dumps({"requestId": req_id}),
-                    )
-                    aw = t_body.GetAwaiter()
+                    cm = getattr(cur_tab.core, "CookieManager", None)
+                    if cm is None:
+                        done_ev.set()
+                        return
+                    task = cm.GetCookiesAsync(target_url or cur_tab.url)
+                    awaiter = task.GetAwaiter()
 
                     def _on_done() -> None:
                         try:
-                            res = json.loads(str(aw.GetResult() or "{}"))
-                            body_str = str(res.get("body") or "")
-                            if res.get("base64Encoded"):
-                                body_str = "(바이너리 Base64 응답)"
-                            elif len(body_str) > 80000:
-                                body_str = body_str[:80000] + "\n... (80KB 초과 생략)"
-                            entry["response_body"] = body_str
-                            if not dlg.IsDisposed:
-                                dlg.BeginInvoke(System.Action(lambda: _sync_requests(force=True)))
+                            raw_list = awaiter.GetResult()
+                            if raw_list is not None:
+                                for ck in raw_list:
+                                    name = str(getattr(ck, "Name", "") or "")
+                                    val = str(getattr(ck, "Value", "") or "")
+                                    if name:
+                                        cookie_pairs.append(f"{name}={val}")
                         except Exception:
                             pass
-
-                    aw.OnCompleted(System.Action(_on_done))
-                except Exception:
-                    pass
-
-            def _replay_entry(req_id: str) -> None:
-                entry = _find_entry(req_id)
-                if not entry:
-                    return
-                mask = bool(state["mask_sensitive"])
-                url = str(entry.get("url") or "")
-                method = str(entry.get("method") or "GET").upper()
-                headers = sanitize_headers_for_export(
-                    entry.get("request_headers"), mask_sensitive=mask
-                )
-                body_str = str(entry.get("request_body") or "")
-
-                def _worker() -> None:
-                    from urllib.error import HTTPError
-                    from urllib.request import Request, urlopen
-
-                    t0 = time.monotonic()
-                    status_code = 0
-                    resp_text = ""
-                    try:
-                        send_hdrs = {
-                            k: v
-                            for k, v in headers.items()
-                            if k.lower() not in ("host", "content-length", "accept-encoding", "connection")
-                        }
-                        data_bytes = body_str.encode("utf-8") if body_str else None
-                        req = Request(url, data=data_bytes, headers=send_hdrs, method=method)
-                        with urlopen(req, timeout=20) as resp:
-                            status_code = int(getattr(resp, "status", 200) or 200)
-                            resp_text = resp.read(131072).decode("utf-8", errors="replace")
-                    except HTTPError as he:
-                        status_code = int(he.code or 0)
-                        try:
-                            resp_text = he.read(131072).decode("utf-8", errors="replace")
-                        except Exception:
-                            resp_text = str(he)
-                    except Exception as exc:
-                        resp_text = f"로컬 HTTP 재실행 오류: {exc}"
-                    elapsed = int((time.monotonic() - t0) * 1000)
-                    if not dlg.IsDisposed:
-                        dlg.BeginInvoke(
-                            System.Action(
-                                lambda: _push_ui(
-                                    {
-                                        "replayResult": {
-                                            "request_id": req_id,
-                                            "status": status_code,
-                                            "elapsed_ms": elapsed,
-                                            "body": resp_text,
-                                        },
-                                        "toast": f"▶ 재실행 완료: HTTP {status_code} ({elapsed}ms)",
-                                    }
-                                )
-                            )
-                        )
-
-                threading.Thread(target=_worker, daemon=True).start()
-
-            crawl_state = {"running": False, "cancelled": False}
-
-            # 👇 여기서부터 추가 (들여쓰기 12칸)
-            def _extract_tab_auth_headers(cur_tab: Optional[BrowserTab], target_url: str) -> dict[str, str]:
-                """워커 스레드에서 안전하게 현재 탭의 Cookie 및 Authorization 헤더를 추출."""
-                headers: dict[str, str] = {"User-Agent": BROWSER_UA}
-                if not cur_tab or not cur_tab.core or cur_tab.incognito:
-                    return headers
-
-                # 1. 캡처된 트래픽에서 동일 호스트의 Authorization 헤더 추출 (JWT/Bearer 대응)
-                target_host = _extract_host(target_url)
-                for req in reversed(cur_tab.dev_requests):
-                    if _extract_host(str(req.get("url") or "")) != target_host:
-                        continue
-                    req_hdrs = req.get("request_headers") or {}
-                    for k, v in req_hdrs.items():
-                        if k.lower() == "authorization" and v:
-                            headers["Authorization"] = str(v)
-                            break
-                    if "Authorization" in headers:
-                        break
-
-                # 2. UI(STA) 스레드에 위임해 WebView2 CookieManager에서 비동기 쿠키 추출
-                done_ev = threading.Event()
-                cookie_pairs: list[str] = []
-
-                def _fetch_on_ui() -> None:
-                    try:
-                        cm = getattr(cur_tab.core, "CookieManager", None)
-                        if cm is None:
+                        finally:
                             done_ev.set()
-                            return
-                        task = cm.GetCookiesAsync(target_url or cur_tab.url)
-                        awaiter = task.GetAwaiter()
 
-                        def _on_done() -> None:
-                            try:
-                                raw_list = awaiter.GetResult()
-                                if raw_list is not None:
-                                    for ck in raw_list:
-                                        name = str(getattr(ck, "Name", "") or "")
-                                        val = str(getattr(ck, "Value", "") or "")
-                                        if name:
-                                            cookie_pairs.append(f"{name}={val}")
-                            except Exception:
-                                pass
-                            finally:
-                                done_ev.set()
-
-                        awaiter.OnCompleted(System.Action(_on_done))
-                    except Exception:
-                        done_ev.set()
-
-                try:
-                    if not dlg.IsDisposed and dlg.IsHandleCreated:
-                        dlg.BeginInvoke(System.Action(_fetch_on_ui))
-                        done_ev.wait(timeout=3.0)
+                    awaiter.OnCompleted(System.Action(_on_done))
                 except Exception:
-                    pass
+                    done_ev.set()
 
-                if cookie_pairs:
-                    headers["Cookie"] = "; ".join(cookie_pairs)
-                return headers
-            # 👆 여기까지 추가
+            try:
+                if not dlg.IsDisposed and dlg.IsHandleCreated:
+                    dlg.BeginInvoke(System.Action(_fetch_on_ui))
+                    done_ev.wait(timeout=3.0)
+            except Exception:
+                pass
 
-            def _start_crawl_job(payload: dict[str, Any]) -> None:
-                if crawl_state["running"]:
-                    _push_ui({"toast": "이미 사이트 탐색/자동 점검이 진행 중입니다"})
-                    return
-                target_url = str(payload.get("target_url") or "").strip()
-                if not target_url.startswith(("http://", "https://")):
-                    _push_ui({"toast": "http:// 또는 https:// 주소를 입력해 주세요"})
-                    return
-                crawl_state["running"] = True
-                crawl_state["cancelled"] = False
-                cur_tab = _resolve_target_tab()
+            if cookie_pairs:
+                headers["Cookie"] = "; ".join(cookie_pairs)
+            return headers
 
-                def _push_async(data: dict[str, Any]) -> None:
-                    if not dlg.IsDisposed:
-                        try:
-                            dlg.BeginInvoke(System.Action(lambda _d=data: _push_ui(_d)))
-                        except Exception:
-                            pass
+        def _start_crawl_job(payload: dict[str, Any]) -> None:
+            if crawl_state["running"]:
+                _push_ui({"toast": "이미 사이트 탐색/자동 점검이 진행 중입니다"})
+                return
+            target_url = str(payload.get("target_url") or "").strip()
+            if not target_url.startswith(("http://", "https://")):
+                _push_ui({"toast": "http:// 또는 https:// 주소를 입력해 주세요"})
+                return
+            crawl_state["running"] = True
+            crawl_state["cancelled"] = False
+            cur_tab = _resolve_target_tab()
 
-                def _worker() -> None:
+            def _push_async(data: dict[str, Any]) -> None:
+                if not dlg.IsDisposed:
                     try:
-                        # 현재 탭에 캡처된 쿠키/인증 헤더가 있으면 전달 (요청 payload 우선)
-                        req_payload = dict(payload)
-                        req_payload.setdefault("active_probe", True)
-                        auto_headers = _extract_tab_auth_headers(cur_tab, target_url)
-                        merged_headers = dict(auto_headers)
-                        merged_headers.update(req_payload.get("headers") or {})
-                        req_payload["headers"] = merged_headers
+                        dlg.BeginInvoke(System.Action(lambda _d=data: _push_ui(_d)))
+                    except Exception:
+                        pass
 
-                        full_res = handle_auto_audit_request(
-                            req_payload,
-                            cancel_flag=lambda: bool(crawl_state["cancelled"] or dlg.IsDisposed),
-                            on_progress=lambda stg, pct, msg_txt: _push_async(
-                                {
-                                    "crawlProgress": {
-                                        "running": True,
-                                        "stage": stg,
-                                        "pct": int(pct),
-                                        "message": str(msg_txt),
-                                    }
+            def _worker() -> None:
+                try:
+                    req_payload = dict(payload)
+                    req_payload.setdefault("active_probe", True)
+
+                    # 현재 탭의 로그인 쿠키 + Authorization 헤더 자동 주입 (명시 헤더 우선)
+                    auto_headers = _extract_tab_auth_headers(cur_tab, target_url)
+                    merged_headers = dict(auto_headers)
+                    merged_headers.update(req_payload.get("headers") or {})
+                    req_payload["headers"] = merged_headers
+
+                    full_res = handle_auto_audit_request(
+                        req_payload,
+                        cancel_flag=lambda: bool(crawl_state["cancelled"] or dlg.IsDisposed),
+                        on_progress=lambda stg, pct, msg_txt: _push_async(
+                            {
+                                "crawlProgress": {
+                                    "running": True,
+                                    "stage": stg,
+                                    "pct": int(pct),
+                                    "message": str(msg_txt),
                                 }
-                            ),
-                        )
+                            }
+                        ),
+                    )
 
-                        crawl_res = dict(full_res.get("crawl") or {})
-                        crawl_res["cancelled"] = bool(crawl_state["cancelled"])
-                        crawl_res["baseline"] = full_res.get("baseline")
-                        crawl_res["passive_audit"] = full_res.get("passive_audit")
-                        crawl_res["active_audit"] = full_res.get("active_audit")
+                    crawl_res = dict(full_res.get("crawl") or {})
+                    crawl_res["cancelled"] = bool(crawl_state["cancelled"])
+                    crawl_res["baseline"] = full_res.get("baseline")
+                    crawl_res["passive_audit"] = full_res.get("passive_audit")
+                    crawl_res["active_audit"] = full_res.get("active_audit")
 
-                        active_findings = list(
-                            (full_res.get("active_audit") or {}).get("findings") or []
-                        )
-                        ep_cnt = int((crawl_res.get("stats") or {}).get("endpoints_found", 0))
+                    active_findings = list(
+                        (full_res.get("active_audit") or {}).get("findings") or []
+                    )
+                    ep_cnt = int((crawl_res.get("stats") or {}).get("endpoints_found", 0))
 
-                        # 액티브 프로빙 탐지 결과를 인스펙터 보안 탭에 자동 병합
-                        if cur_tab and active_findings:
-                            normalized = _normalize_active_findings_for_inspector(active_findings)
-                            existing = [
-                                f for f in cur_tab.dev_dom_findings
-                                if not str(f.get("id") or "").startswith("active_probe_")
-                            ]
-                            cur_tab.dev_dom_findings = (existing + normalized)[:60]
+                    if cur_tab and active_findings:
+                        normalized = _normalize_active_findings_for_inspector(active_findings)
+                        existing = [
+                            f for f in cur_tab.dev_dom_findings
+                            if not str(f.get("id") or "").startswith("active_probe_")
+                        ]
+                        cur_tab.dev_dom_findings = (existing + normalized)[:60]
 
-                        def _finish_on_ui() -> None:
-                            _push_ui(
-                                {
-                                    "crawlProgress": {
-                                        "running": False,
-                                        "stage": "CANCELLED" if crawl_res["cancelled"] else "DONE",
-                                        "pct": 100,
-                                        "message": (
-                                            f"탐색 {'중지됨' if crawl_res['cancelled'] else '완료'} · "
-                                            f"엔드포인트 {ep_cnt}건 · 액티브 탐지 {len(active_findings)}건"
-                                        ),
-                                    },
-                                    "crawlResult": crawl_res,
-                                    "autoAuditResult": full_res,
-                                    "toast": (
-                                        f"🛡 자동 분석 완료 (엔드포인트 {ep_cnt}개, "
-                                        f"액티브 이슈 {len(active_findings)}건)"
-                                    ),
-                                }
-                            )
-                            _sync_requests(force=True)
-
-                        if not dlg.IsDisposed:
-                            dlg.BeginInvoke(System.Action(_finish_on_ui))
-                    except Exception as exc:
-                        _push_async(
+                    def _finish_on_ui() -> None:
+                        _push_ui(
                             {
                                 "crawlProgress": {
                                     "running": False,
-                                    "stage": "ERROR",
-                                    "pct": 0,
-                                    "message": f"자동 분석 오류: {exc}",
+                                    "stage": "CANCELLED" if crawl_res["cancelled"] else "DONE",
+                                    "pct": 100,
+                                    "message": (
+                                        f"탐색 {'중지됨' if crawl_res['cancelled'] else '완료'} · "
+                                        f"엔드포인트 {ep_cnt}건 · 액티브 탐지 {len(active_findings)}건"
+                                    ),
                                 },
-                                "toast": f"자동 분석 오류: {exc}",
+                                "crawlResult": crawl_res,
+                                "autoAuditResult": full_res,
+                                "toast": (
+                                    f"🛡 자동 분석 완료 (엔드포인트 {ep_cnt}개, "
+                                    f"액티브 이슈 {len(active_findings)}건)"
+                                ),
                             }
                         )
-                    finally:
-                        crawl_state["running"] = False
+                        _sync_requests(force=True)
 
-                threading.Thread(target=_worker, daemon=True).start()
+                    if not dlg.IsDisposed:
+                        dlg.BeginInvoke(System.Action(_finish_on_ui))
+                except Exception as exc:
+                    _push_async(
+                        {
+                            "crawlProgress": {
+                                "running": False,
+                                "stage": "ERROR",
+                                "pct": 0,
+                                "message": f"자동 분석 오류: {exc}",
+                            },
+                            "toast": f"자동 분석 오류: {exc}",
+                        }
+                    )
+                finally:
+                    crawl_state["running"] = False
+
+            threading.Thread(target=_worker, daemon=True).start()
 
             def _on_ui_msg(_s: Any, ev: Any) -> None:
                 try:
