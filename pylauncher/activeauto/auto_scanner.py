@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional
+import logging
+from typing import Any, Callable, Dict, List, Optional
+import urllib.parse
+import requests
 
 try:
     from pylauncher.activeauto.discovery import discover_surface
@@ -11,6 +14,8 @@ except ImportError:
     from activeauto.discovery import discover_surface  # type: ignore
     from activeauto.target_crawler import CrawlConfig, TargetCrawler  # type: ignore
     from security_audit import audit_http_entry  # type: ignore
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -24,19 +29,113 @@ class SurfaceAuditConfig:
     headers: Dict[str, str] = field(default_factory=dict)
 
 
-class PassiveSurfaceOrchestrator:
-    """Combines read-only surface discovery with passive security auditing."""
+@dataclass
+class ActiveProbeConfig:
+    enabled: bool = True
+    timeout: float = 5.0
+    # 기본 테스트용 샘플 페이로드 (실무 확장 시 분리 권장)
+    sqli_payloads: List[str] = field(default_factory=lambda: ["' OR '1'=='1", "'; --", "1' AND '1'='1"])
+    xss_payloads: List[str] = field(default_factory=lambda: ["<script>alert(1)</script>", "\"><script>alert(1)</script>"])
+
+
+class ActiveVulnProbeEngine:
+    """서버에 직접 페이로드를 주입하며 취약점을 검사하는 액티브 프로빙 엔진"""
+
+    def __init__(self, config: SurfaceAuditConfig, probe_config: ActiveProbeConfig, cancel_flag: Callable[[], bool]) -> None:
+        self.config = config
+        self.probe_config = probe_config
+        self.cancel_flag = cancel_flag
+
+    def _test_sql_injection(self, target_url: str) -> List[Dict[str, Any]]:
+        findings = []
+        parsed_url = urllib.parse.urlparse(target_url)
+        query_params = urllib.parse.parse_qs(parsed_url.query)
+
+        if not query_params:
+            return findings # 파라미터가 없으면 GET 방식 인젝션 테스트 스킵
+
+        for param in query_params:
+            for payload in self.probe_config.sqli_payloads:
+                if self.cancel_flag():
+                    return findings
+
+                # 기존 파라미터에 페이로드 주입
+                test_params = query_params.copy()
+                test_params[param] = [payload]
+
+                query_string = urllib.parse.urlencode(test_params, doseq=True)
+                test_url = urllib.parse.urlunparse((
+                    parsed_url.scheme, parsed_url.netloc, parsed_url.path,
+                    parsed_url.params, query_string, parsed_url.fragment
+                ))
+
+                try:
+                    resp = requests.get(
+                        test_url,
+                        headers=self.config.headers,
+                        verify=self.config.verify_ssl,
+                        timeout=self.probe_config.timeout
+                    )
+
+                    # 간단한 DB 에러 시그니처 매칭 탐지
+                    db_errors = ["sql syntax", "mysql_fetch", "syntax error", "ORA-01756", "unclosed quotation mark"]
+                    if any(err in resp.text.lower() for err in db_errors):
+                        findings.append({
+                            "type": "SQL Injection",
+                            "parameter": param,
+                            "payload": payload,
+                            "url": test_url,
+                            "severity": "High"
+                        })
+                except requests.RequestException as e:
+                    logger.debug(f"Active probe request failed for {test_url}: {e}")
+
+        return findings
+
+    def run_probes(self, crawl_results: Dict[str, Any], on_progress: Optional[Callable[[str, int, str], None]] = None) -> Dict[str, Any]:
+        if not self.probe_config.enabled:
+            return {"status": "disabled", "findings": []}
+
+        if on_progress:
+            on_progress("active_probe", 0, "Starting active vulnerability scanning...")
+
+        all_findings = []
+
+        # 크롤링 결과에서 수집된 URL 리스트 추출 (구조에 따라 조정 필요)
+        discovered_urls = crawl_results.get("discovered_urls", [self.config.target_url])
+
+        for url in discovered_urls:
+            if self.cancel_flag():
+                break
+
+            # SQL 인젝션 프로브 수행
+            sqli_results = self._test_sql_injection(url)
+            all_findings.extend(sqli_results)
+
+        if on_progress:
+            on_progress("active_probe", 100, f"Active probe completed. Found {len(all_findings)} potential issues.")
+
+        return {
+            "status": "completed",
+            "findings": all_findings
+        }
+
+
+class SurfaceAuditOrchestrator:
+    """Combines read-only discovery, passive auditing, and active vulnerability fuzzing."""
 
     def __init__(
-        self,
-        config: SurfaceAuditConfig,
-        cancel_flag: Optional[Callable[[], bool]] = None,
+            self,
+            config: SurfaceAuditConfig,
+            active_config: Optional[ActiveProbeConfig] = None,
+            cancel_flag: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.config = config
+        self.active_config = active_config or ActiveProbeConfig()
         self.cancel_flag = cancel_flag or (lambda: False)
 
     def _collect_baseline(
-        self, on_progress: Optional[Callable[[str, int, str], None]] = None
+            self, on_progress: Optional[Callable[[str, int, str], None]] = None
     ) -> Dict[str, Any]:
         return discover_surface(
             root_url=self.config.target_url,
@@ -46,10 +145,13 @@ class PassiveSurfaceOrchestrator:
         )
 
     def run(
-        self, on_progress: Optional[Callable[[str, int, str], None]] = None
+            self, on_progress: Optional[Callable[[str, int, str], None]] = None
     ) -> Dict[str, Any]:
+        # 1. Baseline 수집
         baseline = self._collect_baseline(on_progress=on_progress)
-        crawl_res = TargetCrawler(
+
+        # 2. 웹 크롤링을 통한 서피스 확장
+        crawler = TargetCrawler(
             CrawlConfig(
                 start_url=self.config.target_url,
                 max_pages=self.config.max_pages,
@@ -60,8 +162,10 @@ class PassiveSurfaceOrchestrator:
                 verify_ssl=self.config.verify_ssl,
             ),
             cancel_flag=self.cancel_flag,
-        ).run(on_progress=on_progress)
+        )
+        crawl_res = crawler.run(on_progress=on_progress)
 
+        # 3. 패시브 감사 수행
         snap = baseline.get("baseline") or {}
         passive = audit_http_entry(
             {
@@ -71,8 +175,14 @@ class PassiveSurfaceOrchestrator:
                 "response_headers": snap.get("headers") or {},
             }
         )
+
+        # 4. 액티브 취약점 프로빙 (신규 추가)
+        active_engine = ActiveVulnProbeEngine(self.config, self.active_config, self.cancel_flag)
+        active_audit = active_engine.run_probes(crawl_res, on_progress=on_progress)
+
         return {
             "baseline": baseline,
             "crawl": crawl_res,
             "passive_audit": passive,
+            "active_audit": active_audit, # 결과에 액티브 프로빙 리포트 병합
         }
