@@ -6053,7 +6053,7 @@ def run_browser_host(
 
             def _start_crawl_job(payload: dict[str, Any]) -> None:
                 if crawl_state["running"]:
-                    _push_ui({"toast": "이미 사이트 탐색이 진행 중입니다"})
+                    _push_ui({"toast": "이미 사이트 탐색/자동 점검이 진행 중입니다"})
                     return
                 target_url = str(payload.get("target_url") or "").strip()
                 if not target_url.startswith(("http://", "https://")):
@@ -6061,6 +6061,7 @@ def run_browser_host(
                     return
                 crawl_state["running"] = True
                 crawl_state["cancelled"] = False
+                cur_tab = _resolve_target_tab()
 
                 def _push_async(data: dict[str, Any]) -> None:
                     if not dlg.IsDisposed:
@@ -6071,19 +6072,13 @@ def run_browser_host(
 
                 def _worker() -> None:
                     try:
-                        cfg = CrawlConfig(
-                            start_url=target_url,
-                            max_pages=max(1, min(100, int(payload.get("max_pages", 25)))),
-                            max_depth=max(1, min(5, int(payload.get("max_depth", 2)))),
-                            delay_ms=max(0, min(2000, int(payload.get("delay_ms", 80)))),
-                            probe_openapi=bool(payload.get("probe_openapi", True)),
-                            verify_ssl=bool(payload.get("verify_ssl", True)),
-                        )
-                        crawler = TargetCrawler(
-                            cfg,
+                        # 현재 탭에 캡처된 쿠키/인증 헤더가 있으면 전달 (요청 payload 우선)
+                        req_payload = dict(payload)
+                        req_payload.setdefault("active_probe", True)
+
+                        full_res = handle_auto_audit_request(
+                            req_payload,
                             cancel_flag=lambda: bool(crawl_state["cancelled"] or dlg.IsDisposed),
-                        )
-                        res = crawler.run(
                             on_progress=lambda stg, pct, msg_txt: _push_async(
                                 {
                                     "crawlProgress": {
@@ -6093,22 +6088,53 @@ def run_browser_host(
                                         "message": str(msg_txt),
                                     }
                                 }
+                            ),
+                        )
+
+                        crawl_res = dict(full_res.get("crawl") or {})
+                        crawl_res["cancelled"] = bool(crawl_state["cancelled"])
+                        crawl_res["baseline"] = full_res.get("baseline")
+                        crawl_res["passive_audit"] = full_res.get("passive_audit")
+                        crawl_res["active_audit"] = full_res.get("active_audit")
+
+                        active_findings = list(
+                            (full_res.get("active_audit") or {}).get("findings") or []
+                        )
+                        ep_cnt = int((crawl_res.get("stats") or {}).get("endpoints_found", 0))
+
+                        # 액티브 프로빙 탐지 결과를 인스펙터 보안 탭에 자동 병합
+                        if cur_tab and active_findings:
+                            normalized = _normalize_active_findings_for_inspector(active_findings)
+                            existing = [
+                                f for f in cur_tab.dev_dom_findings
+                                if not str(f.get("id") or "").startswith("active_probe_")
+                            ]
+                            cur_tab.dev_dom_findings = (existing + normalized)[:60]
+
+                        def _finish_on_ui() -> None:
+                            _push_ui(
+                                {
+                                    "crawlProgress": {
+                                        "running": False,
+                                        "stage": "CANCELLED" if crawl_res["cancelled"] else "DONE",
+                                        "pct": 100,
+                                        "message": (
+                                            f"탐색 {'중지됨' if crawl_res['cancelled'] else '완료'} · "
+                                            f"엔드포인트 {ep_cnt}건 · 액티브 탐지 {len(active_findings)}건"
+                                        ),
+                                    },
+                                    "crawlResult": crawl_res,
+                                    "autoAuditResult": full_res,
+                                    "toast": (
+                                        f"🛡 자동 분석 완료 (엔드포인트 {ep_cnt}개, "
+                                        f"액티브 이슈 {len(active_findings)}건)"
+                                    ),
+                                }
                             )
-                        )
-                        res["cancelled"] = bool(crawl_state["cancelled"])
-                        ep_cnt = int((res.get("stats") or {}).get("endpoints_found", 0))
-                        _push_async(
-                            {
-                                "crawlProgress": {
-                                    "running": False,
-                                    "stage": "CANCELLED" if res["cancelled"] else "DONE",
-                                    "pct": 100,
-                                    "message": f"탐색 {'중지됨' if res['cancelled'] else '완료'} · 엔드포인트 {ep_cnt}건",
-                                },
-                                "crawlResult": res,
-                                "toast": f"🧭 사이트 탐색 완료 ({ep_cnt}개 엔드포인트 발견)",
-                            }
-                        )
+                            _sync_requests(force=True)
+
+                        if not dlg.IsDisposed:
+                            dlg.BeginInvoke(System.Action(_finish_on_ui))
                     except Exception as exc:
                         _push_async(
                             {
@@ -6116,9 +6142,9 @@ def run_browser_host(
                                     "running": False,
                                     "stage": "ERROR",
                                     "pct": 0,
-                                    "message": f"탐색 오류: {exc}",
+                                    "message": f"자동 분석 오류: {exc}",
                                 },
-                                "toast": f"탐색 오류: {exc}",
+                                "toast": f"자동 분석 오류: {exc}",
                             }
                         )
                     finally:
@@ -6323,11 +6349,11 @@ def run_browser_host(
                         except Exception:
                             pass
                         _push_ui({"toast": "✨ AI 어시스턴트에서 보안 수정 가이드를 생성합니다"})
-                    elif mtype == "start-crawl":
+                    elif mtype in ("start-crawl", "start-auto-audit"):
                         _start_crawl_job(msg)
-                    elif mtype == "cancel-crawl":
+                    elif mtype in ("cancel-crawl", "cancel-auto-audit"):
                         crawl_state["cancelled"] = True
-                        _push_ui({"toast": "⏹ 사이트 탐색 중지를 요청했습니다"})
+                        _push_ui({"toast": "⏹ 자동 분석 중지를 요청했습니다"})
                     elif mtype == "send-discovered-api":
                         t_url = str(msg.get("url") or "").strip()
                         t_method = str(msg.get("method") or "GET").upper()
@@ -7679,15 +7705,25 @@ def run_browser_host(
 
 try:
     from pylauncher.activeauto.target_crawler import CrawlConfig, TargetCrawler
+    from pylauncher.activeauto.auto_scanner import (
+        ActiveProbeConfig,
+        SurfaceAuditConfig,
+        SurfaceAuditOrchestrator,
+    )
 except ImportError:
     from activeauto.target_crawler import CrawlConfig, TargetCrawler  # type: ignore
+    from activeauto.auto_scanner import (  # type: ignore
+        ActiveProbeConfig,
+        SurfaceAuditConfig,
+        SurfaceAuditOrchestrator,
+    )
 
 
 def handle_crawl_request(
-    payload: dict,
-    *,
-    cancel_flag: Optional[Callable[[], bool]] = None,
-    on_progress: Optional[Callable[[str, int, str], None]] = None,
+        payload: dict,
+        *,
+        cancel_flag: Optional[Callable[[], bool]] = None,
+        on_progress: Optional[Callable[[str, int, str], None]] = None,
 ) -> dict:
     config = CrawlConfig(
         start_url=payload["target_url"],
@@ -7700,3 +7736,57 @@ def handle_crawl_request(
     )
     crawler = TargetCrawler(config, cancel_flag=cancel_flag)
     return crawler.run(on_progress=on_progress)
+
+
+def handle_auto_audit_request(
+        payload: dict,
+        *,
+        cancel_flag: Optional[Callable[[], bool]] = None,
+        on_progress: Optional[Callable[[str, int, str], None]] = None,
+) -> dict:
+    """auto_scanner.SurfaceAuditOrchestrator 실행 브리지 (Discovery + Passive + Active)."""
+    surface_cfg = SurfaceAuditConfig(
+        target_url=payload["target_url"],
+        max_pages=max(1, min(100, int(payload.get("max_pages", 25)))),
+        max_depth=max(1, min(5, int(payload.get("max_depth", 2)))),
+        delay_ms=max(0, min(2000, int(payload.get("delay_ms", 100)))),
+        probe_openapi=bool(payload.get("probe_openapi", True)),
+        verify_ssl=bool(payload.get("verify_ssl", True)),
+        headers=payload.get("headers") or {},
+    )
+    active_cfg = ActiveProbeConfig(
+        enabled=bool(payload.get("active_probe", True)),
+        timeout=float(payload.get("probe_timeout", 5.0)),
+    )
+    orchestrator = SurfaceAuditOrchestrator(
+        config=surface_cfg,
+        active_config=active_cfg,
+        cancel_flag=cancel_flag,
+    )
+    return orchestrator.run(on_progress=on_progress)
+
+
+def _normalize_active_findings_for_inspector(
+        active_findings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """ActiveVulnProbeEngine 결과를 인스펙터 보안 탭(summarize_session_audit) 포맷으로 변환."""
+    normalized: list[dict[str, Any]] = []
+    for idx, f in enumerate(active_findings):
+        vuln_type = str(f.get("type") or "Active Vulnerability")
+        param = str(f.get("parameter") or "")
+        payload_val = str(f.get("payload") or "")
+        url = str(f.get("url") or "")
+        sev = str(f.get("severity") or "high").lower()
+        normalized.append(
+            {
+                "id": f"active_probe_{idx}_{param}",
+                "category": "액티브 취약점 점검",
+                "severity": sev if sev in ("critical", "high", "medium", "low", "info") else "high",
+                "title": f"[{vuln_type}] 파라미터 '{param}' 취약점 의심",
+                "evidence": f"Payload: {payload_val} | URL: {url}",
+                "remediation": "파라미터 바인딩(Prepared Statement) 및 서버 측 입력값 검증/이스케이프를 적용하세요.",
+                "owasp": "A03:2021 Injection",
+                "url": url,
+            }
+        )
+    return normalized

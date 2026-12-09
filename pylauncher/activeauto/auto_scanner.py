@@ -92,18 +92,40 @@ class ActiveVulnProbeEngine:
 
         return findings
 
-    def run_probes(self, crawl_results: Dict[str, Any], on_progress: Optional[Callable[[str, int, str], None]] = None) -> Dict[str, Any]:
+    def run_probes(
+            self,
+            crawl_results: Dict[str, Any],
+            on_progress: Optional[Callable[[str, int, str], None]] = None,
+    ) -> Dict[str, Any]:
         if not self.probe_config.enabled:
             return {"status": "disabled", "findings": []}
 
         if on_progress:
             on_progress("active_probe", 0, "Starting active vulnerability scanning...")
 
-        all_findings = []
+        all_findings: List[Dict[str, Any]] = []
 
-        # 크롤링 결과에서 수집된 URL 리스트 추출 (구조에 따라 조정 필요)
-        discovered_urls = crawl_results.get("discovered_urls", [self.config.target_url])
+        # === [교체되는 부분] targets에서 쿼리 파라미터 포함 URL 복원 ===
+        discovered_urls: List[str] = []
+        for t in crawl_results.get("targets", []):
+            base_u = str(t.get("url") or "").strip()
+            q_params = t.get("query_params") or {}
+            if not base_u:
+                continue
+            if q_params:
+                qs = urllib.parse.urlencode(
+                    {k: (v[0] if isinstance(v, list) and v else "1") for k, v in q_params.items()}
+                )
+                sep = "&" if "?" in base_u else "?"
+                discovered_urls.append(f"{base_u}{sep}{qs}")
+            else:
+                discovered_urls.append(base_u)
 
+        if not discovered_urls:
+            discovered_urls = [self.config.target_url]
+        # ==========================================================
+
+        # 아래 반복문과 진행률 보고는 기존 그대로 유지
         for url in discovered_urls:
             if self.cancel_flag():
                 break
@@ -113,11 +135,15 @@ class ActiveVulnProbeEngine:
             all_findings.extend(sqli_results)
 
         if on_progress:
-            on_progress("active_probe", 100, f"Active probe completed. Found {len(all_findings)} potential issues.")
+            on_progress(
+                "active_probe",
+                100,
+                f"Active probe completed. Found {len(all_findings)} potential issues.",
+            )
 
         return {
             "status": "completed",
-            "findings": all_findings
+            "findings": all_findings,
         }
 
 
