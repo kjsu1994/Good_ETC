@@ -6049,6 +6049,83 @@ def run_browser_host(
 
                 threading.Thread(target=_worker, daemon=True).start()
 
+            crawl_state = {"running": False, "cancelled": False}
+
+            def _start_crawl_job(payload: dict[str, Any]) -> None:
+                if crawl_state["running"]:
+                    _push_ui({"toast": "이미 사이트 탐색이 진행 중입니다"})
+                    return
+                target_url = str(payload.get("target_url") or "").strip()
+                if not target_url.startswith(("http://", "https://")):
+                    _push_ui({"toast": "http:// 또는 https:// 주소를 입력해 주세요"})
+                    return
+                crawl_state["running"] = True
+                crawl_state["cancelled"] = False
+
+                def _push_async(data: dict[str, Any]) -> None:
+                    if not dlg.IsDisposed:
+                        try:
+                            dlg.BeginInvoke(System.Action(lambda _d=data: _push_ui(_d)))
+                        except Exception:
+                            pass
+
+                def _worker() -> None:
+                    try:
+                        cfg = CrawlConfig(
+                            start_url=target_url,
+                            max_pages=max(1, min(100, int(payload.get("max_pages", 25)))),
+                            max_depth=max(1, min(5, int(payload.get("max_depth", 2)))),
+                            delay_ms=max(0, min(2000, int(payload.get("delay_ms", 80)))),
+                            probe_openapi=bool(payload.get("probe_openapi", True)),
+                            verify_ssl=bool(payload.get("verify_ssl", True)),
+                        )
+                        crawler = TargetCrawler(
+                            cfg,
+                            cancel_flag=lambda: bool(crawl_state["cancelled"] or dlg.IsDisposed),
+                        )
+                        res = crawler.run(
+                            on_progress=lambda stg, pct, msg_txt: _push_async(
+                                {
+                                    "crawlProgress": {
+                                        "running": True,
+                                        "stage": stg,
+                                        "pct": int(pct),
+                                        "message": str(msg_txt),
+                                    }
+                                }
+                            )
+                        )
+                        res["cancelled"] = bool(crawl_state["cancelled"])
+                        ep_cnt = int((res.get("stats") or {}).get("endpoints_found", 0))
+                        _push_async(
+                            {
+                                "crawlProgress": {
+                                    "running": False,
+                                    "stage": "CANCELLED" if res["cancelled"] else "DONE",
+                                    "pct": 100,
+                                    "message": f"탐색 {'중지됨' if res['cancelled'] else '완료'} · 엔드포인트 {ep_cnt}건",
+                                },
+                                "crawlResult": res,
+                                "toast": f"🧭 사이트 탐색 완료 ({ep_cnt}개 엔드포인트 발견)",
+                            }
+                        )
+                    except Exception as exc:
+                        _push_async(
+                            {
+                                "crawlProgress": {
+                                    "running": False,
+                                    "stage": "ERROR",
+                                    "pct": 0,
+                                    "message": f"탐색 오류: {exc}",
+                                },
+                                "toast": f"탐색 오류: {exc}",
+                            }
+                        )
+                    finally:
+                        crawl_state["running"] = False
+
+                threading.Thread(target=_worker, daemon=True).start()
+
             def _on_ui_msg(_s: Any, ev: Any) -> None:
                 try:
                     msg = json.loads(str(ev.TryGetWebMessageAsString() or "{}"))
@@ -6246,6 +6323,54 @@ def run_browser_host(
                         except Exception:
                             pass
                         _push_ui({"toast": "✨ AI 어시스턴트에서 보안 수정 가이드를 생성합니다"})
+                    elif mtype == "start-crawl":
+                        _start_crawl_job(msg)
+                    elif mtype == "cancel-crawl":
+                        crawl_state["cancelled"] = True
+                        _push_ui({"toast": "⏹ 사이트 탐색 중지를 요청했습니다"})
+                    elif mtype == "send-discovered-api":
+                        t_url = str(msg.get("url") or "").strip()
+                        t_method = str(msg.get("method") or "GET").upper()
+                        q_params = msg.get("query_params") or {}
+                        b_params = msg.get("body_params") or []
+                        c_type = str(msg.get("content_type") or "")
+                        if t_url:
+                            if isinstance(q_params, dict) and q_params:
+                                q_parts = []
+                                for qk, qvals in q_params.items():
+                                    val0 = qvals[0] if isinstance(qvals, list) and qvals else ""
+                                    q_parts.append(f"{qk}={val0}")
+                                sep = "&" if "?" in t_url else "?"
+                                t_url = t_url + sep + "&".join(q_parts)
+                            sample_body = ""
+                            hdr_lines = ""
+                            if b_params and t_method not in ("GET", "HEAD"):
+                                if "x-www-form-urlencoded" in c_type.lower():
+                                    hdr_lines = "Content-Type: application/x-www-form-urlencoded"
+                                    sample_body = "&".join(f"{k}=" for k in b_params)
+                                else:
+                                    hdr_lines = "Content-Type: application/json"
+                                    sample_body = json.dumps(
+                                        {str(k): "" for k in b_params},
+                                        ensure_ascii=False,
+                                        indent=2,
+                                    )
+                            self._dispatch_home_event(
+                                "goodetc:browser-send-api",
+                                {
+                                    "method": t_method,
+                                    "url": t_url,
+                                    "headers": hdr_lines,
+                                    "body": sample_body,
+                                },
+                            )
+                            self._focus_home_tab()
+                            try:
+                                self.Activate()
+                                self.BringToFront()
+                            except Exception:
+                                pass
+                            _push_ui({"toast": f"🚀 {t_method} 엔드포인트를 API 스튜디오로 전송했습니다"})
                     elif mtype in ("export-postman", "copy-multi-curl", "copy-api-md") and cur_tab:
                         id_set = set(str(x) for x in (msg.get("ids") or []))
                         selected = [r for r in cur_tab.dev_requests if str(r.get("request_id") or "") in id_set]
@@ -7550,3 +7675,28 @@ def run_browser_host(
 
     if sta_error:
         raise sta_error[0]
+
+
+try:
+    from pylauncher.activeauto.target_crawler import CrawlConfig, TargetCrawler
+except ImportError:
+    from activeauto.target_crawler import CrawlConfig, TargetCrawler  # type: ignore
+
+
+def handle_crawl_request(
+    payload: dict,
+    *,
+    cancel_flag: Optional[Callable[[], bool]] = None,
+    on_progress: Optional[Callable[[str, int, str], None]] = None,
+) -> dict:
+    config = CrawlConfig(
+        start_url=payload["target_url"],
+        max_pages=int(payload.get("max_pages", 30)),
+        max_depth=int(payload.get("max_depth", 2)),
+        delay_ms=int(payload.get("delay_ms", 100)),
+        headers=payload.get("headers") or {},
+        probe_openapi=bool(payload.get("probe_openapi", True)),
+        verify_ssl=bool(payload.get("verify_ssl", True)),
+    )
+    crawler = TargetCrawler(config, cancel_flag=cancel_flag)
+    return crawler.run(on_progress=on_progress)

@@ -650,6 +650,75 @@
   }
   .sec-card-title { font: 700 12.5px var(--sans); color: var(--text); }
   .sec-card-meta { font: 500 11px var(--sans); color: var(--text-dim); margin-top: 3px; line-height: 1.5; }
+  .crawl-controls {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    margin-bottom: 10px;
+  }
+  .crawl-input {
+    flex: 1;
+    min-width: 220px;
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font: 500 12px var(--mono);
+    outline: none;
+  }
+  .crawl-input:focus { border-color: var(--accent); }
+  .crawl-num {
+    width: 62px;
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+    font: 600 12px var(--mono);
+  }
+  .crawl-prog-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    overflow: hidden;
+    margin-top: 6px;
+  }
+  .crawl-prog-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent), var(--sky));
+    transition: width 0.2s ease;
+  }
+  .ep-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    margin-bottom: 6px;
+    flex-wrap: wrap;
+  }
+  .ep-path {
+    flex: 1;
+    min-width: 160px;
+    font: 600 12px var(--mono);
+    color: var(--text);
+    word-break: break-all;
+  }
+  .ep-params {
+    width: 100%;
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
 
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -721,6 +790,7 @@
         <button class="d-tab" data-tab="respbody">응답 바디</button>
         <button class="d-tab" data-tab="curl">cURL</button>
         <button class="d-tab" data-tab="security" id="tab-security">🛡 보안 진단</button>
+        <button class="d-tab" data-tab="discover" id="tab-discover">🧭 사이트 탐색</button>
       </div>
       <div class="detail-body" id="detail-body">
         <div class="empty-state">
@@ -756,6 +826,14 @@
     requests: [],
     pageUrl: "",
     securitySummary: null,
+    crawlUrl: "",
+    crawlMaxPages: 25,
+    crawlMaxDepth: 2,
+    crawlOpenApi: true,
+    crawlFilterParamOnly: false,
+    crawlSearch: "",
+    crawlProgress: { running: false, stage: "", pct: 0, message: "" },
+    crawlResult: null,
     selectedId: "",
     targetTabId: "",
     tabs: [],
@@ -1066,11 +1144,156 @@
     if (bAi) bAi.onclick = () => postHost({ type: "ai-security-fix" });
   }
 
+  function renderDiscoverTab() {
+    const bodyEl = document.getElementById("detail-body");
+    const defaultUrl = S.crawlUrl || (S.pageUrl && /^https?:\/\//i.test(S.pageUrl) ? S.pageUrl : "");
+    const prog = S.crawlProgress || { running: false, stage: "", pct: 0, message: "" };
+    const res = S.crawlResult;
+    const stats = (res && res.stats) || null;
+    const allTargets = (res && Array.isArray(res.targets)) ? res.targets : [];
+    const q = (S.crawlSearch || "").trim().toLowerCase();
+    const filtered = allTargets.filter((t) => {
+      const hasParams = (t.query_params && Object.keys(t.query_params).length > 0) || (Array.isArray(t.body_params) && t.body_params.length > 0);
+      if (S.crawlFilterParamOnly && !hasParams) return false;
+      if (q) {
+        const hay = `${t.method || ""} ${t.path || ""} ${t.url || ""} ${(t.body_params || []).join(" ")} ${Object.keys(t.query_params || {}).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    S.lastTabCopyText = filtered.map((t) => `${t.method} ${t.url}`).join("\n");
+
+    const progHtml = (prog.running || prog.message) ? `
+      <div class="sec-card" style="margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font:600 11.5px var(--sans);">
+          <span>${esc(prog.stage || "READY")} · ${esc(prog.message || "")}</span>
+          <span style="font-family:var(--mono);color:var(--accent);">${prog.pct || 0}%</span>
+        </div>
+        <div class="crawl-prog-bar"><div class="crawl-prog-fill" style="width:${Math.max(0, Math.min(100, prog.pct || 0))}%;"></div></div>
+      </div>` : "";
+
+    const statsHtml = stats ? `
+      <div class="sec-hero" style="margin-bottom:10px;padding:10px 12px;">
+        <span class="sec-chip sec-ok">페이지 ${stats.pages_crawled || 0}</span>
+        <span class="sec-chip sec-low">JS ${stats.js_scanned || 0}</span>
+        <span class="sec-chip sec-medium">Form ${stats.forms_found || 0}</span>
+        <span class="sec-chip sec-info">엔드포인트 ${stats.endpoints_found || 0}</span>
+        <span class="sec-chip sec-info">파라미터 포함 ${stats.parameterized_endpoints || 0}</span>
+        ${(stats.openapi_specs && stats.openapi_specs.length) ? `<span class="sec-chip sec-ok">OpenAPI ${stats.openapi_specs.length}건</span>` : ""}
+        <div class="spacer"></div>
+        <span style="font:500 11px var(--mono);color:var(--text-dim);">${res.elapsed_sec || 0}s</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
+        <input id="crawl-filter-q" class="crawl-input" style="min-width:180px;" placeholder="발견된 경로·메서드·파라미터 검색..." value="${esc(S.crawlSearch)}" />
+        <label style="display:inline-flex;align-items:center;gap:5px;font:600 11.5px var(--sans);cursor:pointer;">
+          <input type="checkbox" id="crawl-param-only" ${S.crawlFilterParamOnly ? "checked" : ""} /> 파라미터 있는 API만 (${stats.parameterized_endpoints || 0})
+        </label>
+      </div>` : "";
+
+    const listHtml = res
+      ? (filtered.length
+          ? filtered.map((t, idx) => {
+              const qKeys = Object.keys(t.query_params || {});
+              const bKeys = Array.isArray(t.body_params) ? t.body_params : [];
+              const chips = [
+                ...qKeys.map((k) => `<span class="sec-chip sec-low">?${esc(k)}</span>`),
+                ...bKeys.map((k) => `<span class="sec-chip sec-medium">body:${esc(k)}</span>`),
+                ...(t.sources || []).slice(0, 1).map((src) => `<span class="sec-chip sec-info" title="${esc(src)}">${esc(String(src).split(":")[0])}</span>`),
+              ].join("");
+              return `
+                <div class="ep-row">
+                  <span class="m-badge ${methodClass(t.method)}">${esc(t.method)}</span>
+                  <span class="ep-path" title="${esc(t.url)}">${esc(t.path || t.url)}</span>
+                  <button type="button" class="pill-btn is-primary" data-crawl-send="${idx}" style="padding:3px 9px;font-size:11px;">🚀 API 스튜디오</button>
+                  ${chips ? `<div class="ep-params">${chips}</div>` : ""}
+                </div>`;
+            }).join("")
+          : `<div class="sec-card" style="color:var(--text-dim);">조건에 맞는 엔드포인트가 없습니다.</div>`)
+      : `<div class="sec-card" style="color:var(--text-dim);line-height:1.6;">
+          <b>🧭 읽기 전용 사이트·API 표면 탐색기</b><br/>
+          현재 개발 중인 HTTP/HTTPS 사이트의 HTML 링크, Form, 인라인/외부 JS 호출(<code>fetch</code>·<code>axios</code>·<code>$.ajax</code>), OpenAPI/Swagger 명세를 자동으로 수집해 목록화합니다.<br/>
+          수집된 엔드포인트는 <b>[🚀 API 스튜디오]</b> 버튼으로 바로 불러와 테스트할 수 있습니다.
+        </div>`;
+
+    bodyEl.innerHTML = `
+      <div class="crawl-controls">
+        <input id="crawl-url-input" class="crawl-input" placeholder="https://example.com 또는 http://127.0.0.1:8080" value="${esc(defaultUrl)}" />
+        <label style="font:600 11px var(--sans);color:var(--text-dim);">페이지 <input id="crawl-max-pages" class="crawl-num" type="number" min="1" max="100" value="${S.crawlMaxPages}" /></label>
+        <label style="font:600 11px var(--sans);color:var(--text-dim);">깊이 <input id="crawl-max-depth" class="crawl-num" type="number" min="1" max="5" value="${S.crawlMaxDepth}" /></label>
+        <label style="display:inline-flex;align-items:center;gap:4px;font:600 11px var(--sans);cursor:pointer;">
+          <input id="crawl-openapi" type="checkbox" ${S.crawlOpenApi ? "checked" : ""} /> OpenAPI
+        </label>
+        ${prog.running
+          ? `<button id="btn-crawl-stop" class="pill-btn is-warn">⏹ 중지</button>`
+          : `<button id="btn-crawl-start" class="pill-btn is-primary">🧭 사이트 탐색 시작</button>`}
+      </div>
+      ${progHtml}
+      ${statsHtml}
+      <div id="crawl-list">${listHtml}</div>`;
+
+    const urlInput = document.getElementById("crawl-url-input");
+    const maxPagesEl = document.getElementById("crawl-max-pages");
+    const maxDepthEl = document.getElementById("crawl-max-depth");
+    const openApiEl = document.getElementById("crawl-openapi");
+    if (urlInput) urlInput.oninput = (e) => { S.crawlUrl = e.target.value; };
+    if (maxPagesEl) maxPagesEl.onchange = (e) => { S.crawlMaxPages = Math.max(1, Math.min(100, Number(e.target.value) || 25)); };
+    if (maxDepthEl) maxDepthEl.onchange = (e) => { S.crawlMaxDepth = Math.max(1, Math.min(5, Number(e.target.value) || 2)); };
+    if (openApiEl) openApiEl.onchange = (e) => { S.crawlOpenApi = Boolean(e.target.checked); };
+
+    const startBtn = document.getElementById("btn-crawl-start");
+    if (startBtn) {
+      startBtn.onclick = () => {
+        const target = (urlInput ? urlInput.value : defaultUrl).trim();
+        S.crawlUrl = target;
+        if (!/^https?:\/\//i.test(target)) {
+          showToast("http:// 또는 https:// 시작 주소를 입력하세요");
+          return;
+        }
+        S.crawlProgress = { running: true, stage: "START", pct: 5, message: "탐색을 시작합니다..." };
+        renderDiscoverTab();
+        postHost({
+          type: "start-crawl",
+          target_url: target,
+          max_pages: S.crawlMaxPages,
+          max_depth: S.crawlMaxDepth,
+          probe_openapi: S.crawlOpenApi,
+        });
+      };
+    }
+    const stopBtn = document.getElementById("btn-crawl-stop");
+    if (stopBtn) stopBtn.onclick = () => postHost({ type: "cancel-crawl" });
+
+    const fq = document.getElementById("crawl-filter-q");
+    if (fq) fq.oninput = (e) => { S.crawlSearch = e.target.value || ""; renderDiscoverTab(); };
+    const fp = document.getElementById("crawl-param-only");
+    if (fp) fp.onchange = (e) => { S.crawlFilterParamOnly = Boolean(e.target.checked); renderDiscoverTab(); };
+
+    bodyEl.querySelectorAll("[data-crawl-send]").forEach((btn) => {
+      btn.onclick = () => {
+        const ep = filtered[Number(btn.dataset.crawlSend)];
+        if (!ep) return;
+        postHost({
+          type: "send-discovered-api",
+          method: ep.method,
+          url: ep.url,
+          query_params: ep.query_params || {},
+          body_params: ep.body_params || [],
+          content_type: ep.content_type || "",
+        });
+      };
+    });
+  }
+
   function renderDetail() {
     const entry = S.requests.find((r) => r.request_id === S.selectedId);
     const bodyEl = document.getElementById("detail-body");
     if (S.activeTab === "security") {
       renderSecurityTab(entry);
+      return;
+    }
+    if (S.activeTab === "discover") {
+      renderDiscoverTab();
       return;
     }
     if (!entry) return;
@@ -1224,7 +1447,18 @@
     if (Array.isArray(msg.requests)) {
       S.requests = msg.requests;
       renderTimeline();
-      if (S.selectedId || S.activeTab === "security") renderDetail();
+      if (S.selectedId || S.activeTab === "security" || S.activeTab === "discover") renderDetail();
+    }
+    if (msg.crawlProgress && typeof msg.crawlProgress === "object") {
+      S.crawlProgress = msg.crawlProgress;
+      if (S.activeTab === "discover") renderDiscoverTab();
+    }
+    if (msg.crawlResult && typeof msg.crawlResult === "object") {
+      S.crawlResult = msg.crawlResult;
+      const cnt = (S.crawlResult.stats && S.crawlResult.stats.endpoints_found) || 0;
+      const tabDisc = document.getElementById("tab-discover");
+      if (tabDisc) tabDisc.textContent = cnt ? `🧭 사이트 탐색 (${cnt})` : "🧭 사이트 탐색";
+      if (S.activeTab === "discover") renderDiscoverTab();
     }
     if (msg.replayResult && S.selectedId === msg.replayResult.request_id) {
       S.activeTab = "respbody";

@@ -93,6 +93,9 @@ if ($HasEmbeddedFfmpeg) {
   --paths "$LauncherDir" `
   --hidden-import pylauncher.browser_host `
   --hidden-import pylauncher.security_audit `
+  --hidden-import pylauncher.activeauto.target_crawler `
+  --hidden-import pylauncher.activeauto.discovery `
+  --hidden-import pylauncher.activeauto.auto_scanner `
   --hidden-import game.server `
   --hidden-import clr `
   --hidden-import webview `
