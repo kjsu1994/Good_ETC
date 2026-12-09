@@ -43,8 +43,7 @@ class ActiveProbeConfig:
         "1' AND '1'='1",
 
         # SQL 주석 및 공백 우회 (WAF 우회용)
-        "'+OR+'1'='1",
-        "'%20OR%20'1'='1",
+        "'/**/OR/**/'1'='1",
         "' UNION SELECT NULL, NULL--",
 
         # 숫자형 인젝션 테스트
@@ -115,7 +114,7 @@ class ActiveVulnProbeEngine:
                     )
 
                     # 간단한 DB 에러 시그니처 매칭 탐지
-                    db_errors = ["sql syntax", "mysql_fetch", "syntax error", "ORA-01756", "unclosed quotation mark"]
+                    db_errors = ["sql syntax", "mysql_fetch", "syntax error", "ora-01756", "unclosed quotation mark"]
                     if any(err in resp.text.lower() for err in db_errors):
                         findings.append({
                             "type": "SQL Injection",

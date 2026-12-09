@@ -6051,6 +6051,69 @@ def run_browser_host(
 
             crawl_state = {"running": False, "cancelled": False}
 
+            # 👇 여기서부터 추가 (들여쓰기 12칸)
+            def _extract_tab_auth_headers(cur_tab: Optional[BrowserTab], target_url: str) -> dict[str, str]:
+                """워커 스레드에서 안전하게 현재 탭의 Cookie 및 Authorization 헤더를 추출."""
+                headers: dict[str, str] = {"User-Agent": BROWSER_UA}
+                if not cur_tab or not cur_tab.core or cur_tab.incognito:
+                    return headers
+
+                # 1. 캡처된 트래픽에서 동일 호스트의 Authorization 헤더 추출 (JWT/Bearer 대응)
+                target_host = _extract_host(target_url)
+                for req in reversed(cur_tab.dev_requests):
+                    if _extract_host(str(req.get("url") or "")) != target_host:
+                        continue
+                    req_hdrs = req.get("request_headers") or {}
+                    for k, v in req_hdrs.items():
+                        if k.lower() == "authorization" and v:
+                            headers["Authorization"] = str(v)
+                            break
+                    if "Authorization" in headers:
+                        break
+
+                # 2. UI(STA) 스레드에 위임해 WebView2 CookieManager에서 비동기 쿠키 추출
+                done_ev = threading.Event()
+                cookie_pairs: list[str] = []
+
+                def _fetch_on_ui() -> None:
+                    try:
+                        cm = getattr(cur_tab.core, "CookieManager", None)
+                        if cm is None:
+                            done_ev.set()
+                            return
+                        task = cm.GetCookiesAsync(target_url or cur_tab.url)
+                        awaiter = task.GetAwaiter()
+
+                        def _on_done() -> None:
+                            try:
+                                raw_list = awaiter.GetResult()
+                                if raw_list is not None:
+                                    for ck in raw_list:
+                                        name = str(getattr(ck, "Name", "") or "")
+                                        val = str(getattr(ck, "Value", "") or "")
+                                        if name:
+                                            cookie_pairs.append(f"{name}={val}")
+                            except Exception:
+                                pass
+                            finally:
+                                done_ev.set()
+
+                        awaiter.OnCompleted(System.Action(_on_done))
+                    except Exception:
+                        done_ev.set()
+
+                try:
+                    if not dlg.IsDisposed and dlg.IsHandleCreated:
+                        dlg.BeginInvoke(System.Action(_fetch_on_ui))
+                        done_ev.wait(timeout=3.0)
+                except Exception:
+                    pass
+
+                if cookie_pairs:
+                    headers["Cookie"] = "; ".join(cookie_pairs)
+                return headers
+            # 👆 여기까지 추가
+
             def _start_crawl_job(payload: dict[str, Any]) -> None:
                 if crawl_state["running"]:
                     _push_ui({"toast": "이미 사이트 탐색/자동 점검이 진행 중입니다"})
@@ -6075,6 +6138,10 @@ def run_browser_host(
                         # 현재 탭에 캡처된 쿠키/인증 헤더가 있으면 전달 (요청 payload 우선)
                         req_payload = dict(payload)
                         req_payload.setdefault("active_probe", True)
+                        auto_headers = _extract_tab_auth_headers(cur_tab, target_url)
+                        merged_headers = dict(auto_headers)
+                        merged_headers.update(req_payload.get("headers") or {})
+                        req_payload["headers"] = merged_headers
 
                         full_res = handle_auto_audit_request(
                             req_payload,
