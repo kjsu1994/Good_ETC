@@ -499,13 +499,15 @@
   .detail-tabs {
     display: flex;
     align-items: center;
-    gap: 4px;
+    flex-wrap: wrap;
+    gap: 2px 4px;
     padding: 8px 14px 0;
     border-bottom: 1px solid var(--border);
     background: var(--surface-2);
+    flex-shrink: 0;
   }
   .d-tab {
-    padding: 7px 13px;
+    padding: 7px 10px;
     border: none;
     background: transparent;
     color: var(--text-muted);
@@ -513,6 +515,8 @@
     cursor: pointer;
     border-bottom: 2px solid transparent;
     transition: all 0.14s;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .d-tab:hover { color: var(--text); }
   .d-tab.active {
@@ -737,6 +741,7 @@
       <span class="rec-dot"></span><span id="rec-txt">기록 중</span>
     </button>
     <button id="btn-step" class="pill-btn" title="수동으로 새 시나리오 스텝 구분선 추가">+ 스텝 구분</button>
+    <button id="btn-open-discover" class="pill-btn is-active" title="현재 사이트의 링크·Form·JS API·OpenAPI 엔드포인트 자동 탐색">🧭 사이트 탐색</button>
     <div class="seg" id="filter-seg">
       <button data-mode="api" class="active">API/XHR</button>
       <button data-mode="all">전체</button>
@@ -1483,6 +1488,16 @@
     const name = prompt("새 시나리오 스텝 이름을 입력하세요:", "수동 체크포인트");
     if (name && name.trim()) postHost({ type: "add-step", label: name.trim() });
   };
+  const btnOpenDiscover = document.getElementById("btn-open-discover");
+  if (btnOpenDiscover) {
+    btnOpenDiscover.onclick = () => {
+      S.activeTab = "discover";
+      document.querySelectorAll("#detail-tabs .d-tab").forEach((x) =>
+        x.classList.toggle("active", x.dataset.tab === "discover")
+      );
+      renderDetail();
+    };
+  }
   document.getElementById("btn-mask").onclick = () => postHost({ type: "toggle-mask" });
   document.getElementById("btn-clear").onclick = () => {
     S.selectedId = "";
